@@ -1,7 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
   <!-- Nafaq "Tube": a tunnel seen head-on (نفق = tunnel). The bowl is the
-       floor of ن (nūn), three lining segments close the bore, and the dot is
-       the light at the end. 24-unit grid. Ring: violet-400, dot: white. -->
-  <path fill="#a684ff" d="M2 12A10 10 0 0 0 22 12H18.5A6.5 6.5 0 0 1 5.5 12ZM2.021 11.355A10 10 0 0 1 6.452 3.68L7.284 4.928A8.5 8.5 0 0 0 3.518 11.451ZM7.569 3.035A10 10 0 0 1 16.431 3.035L15.766 4.38A8.5 8.5 0 0 0 8.234 4.38ZM17.548 3.68A10 10 0 0 1 21.979 11.355L20.482 11.451A8.5 8.5 0 0 0 16.716 4.928Z"/>
+       floor of ن (nūn), seven lining segments close the bore, and the dot is
+       the light at the end. 24-unit grid. Ring r 10 / 8.5 about 12,12; the
+       lining gaps are parallel-sided 1.2-unit slots and the bowl gap is also
+       1.2 units (docs/design/nafaq-logo-motion.html, lining(7)). Bowl, the
+       seven cells and the dot stay separate paths: NafaqMark.vue animates
+       them. Ring: violet-400, dot: white. -->
+  <path fill="#a684ff" d="M2 12A10 10 0 0 0 22 12H18.5A6.5 6.5 0 0 1 5.5 12Z"/>
+  <path fill="#a684ff" d="M2.072 10.8A10 10 0 0 1 2.933 7.783L4.255 8.497A8.5 8.5 0 0 0 3.585 10.8Z"/>
+  <path fill="#a684ff" d="M3.503 6.727A10 10 0 0 1 5.517 4.386L6.421 5.587A8.5 8.5 0 0 0 4.826 7.442Z"/>
+  <path fill="#a684ff" d="M6.476 3.664A10 10 0 0 1 9.283 2.376L9.604 3.845A8.5 8.5 0 0 0 7.38 4.865Z"/>
+  <path fill="#a684ff" d="M10.456 2.12A10 10 0 0 1 13.544 2.12L13.223 3.589A8.5 8.5 0 0 0 10.777 3.589Z"/>
+  <path fill="#a684ff" d="M14.717 2.376A10 10 0 0 1 17.524 3.664L16.62 4.865A8.5 8.5 0 0 0 14.396 3.845Z"/>
+  <path fill="#a684ff" d="M18.483 4.386A10 10 0 0 1 20.497 6.727L19.174 7.442A8.5 8.5 0 0 0 17.579 5.587Z"/>
+  <path fill="#a684ff" d="M21.067 7.783A10 10 0 0 1 21.928 10.8L20.415 10.8A8.5 8.5 0 0 0 19.745 8.497Z"/>
   <path fill="#ffffff" d="M12 9.5L14.5 12L12 14.5L9.5 12Z"/>
 </svg>
