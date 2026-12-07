@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useEventListener, useIntervalFn, useMediaQuery, useWakeLock } from "@vueuse/core";
+import { useElementSize, useEventListener, useIntervalFn, useMediaQuery, useWakeLock } from "@vueuse/core";
 import { platform } from "@tauri-apps/plugin-os";
 import { useNodeRuntime } from "~/composables/useNodeRuntime";
 import type { AndroidAudioRoute } from "~/composables/useMedia";
@@ -70,6 +70,9 @@ const callDuration = ref("0:00");
 const localVideoEl = useTemplateRef<HTMLVideoElement>("local-video");
 const lobbyVideoEl = useTemplateRef<HTMLVideoElement>("lobby-video");
 const fullscreenTarget = useTemplateRef<HTMLElement>("fullscreen-target");
+// md–lg: the chat panel overlays the stage and stops above the dock row.
+const dockRow = useTemplateRef<HTMLElement>("dock-row");
+const { height: dockRowHeight } = useElementSize(dockRow, undefined, { box: "border-box" });
 const isFullscreen = ref(false);
 const selfViewCollapsed = ref(false);
 let cleaned = false;
@@ -338,8 +341,8 @@ function onVisibilityChange() {
 useEventListener(document, "fullscreenchange", onFullscreenChange);
 useEventListener(document, "visibilitychange", onVisibilityChange);
 
-// ── Leaving /call always means leaving the call — no confirmation prompt,
-// the decision is unambiguous. Torn down before navigation resolves so the
+// ── Leaving /call always means leaving the call. The guard never prompts;
+// only the desktop key rail asks "Leave the call?" first (AppRail). Torn down before navigation resolves so the
 // backend session and call state are already reset by the time onUnmounted
 // (or a fresh mount of /call) runs. endCall (not terminateCall) so leaving
 // while still ringing the callee cancels the invite on their side too. ──
@@ -491,10 +494,15 @@ async function flipCamera() {
     <template v-if="isLobby">
       <div class="flex min-h-0 flex-1 flex-col">
         <div class="min-h-0 flex-1 overflow-y-auto">
-          <div class="mx-auto flex min-h-full w-full max-w-md flex-col justify-center gap-4 px-[18px] pt-3 pb-4">
+          <!-- Phones and md: one centred column. lg: the preview on the left,
+               status / callee / mic (and the ticket) in a 360px column on the
+               right; the `contents` wrappers only group them from lg. -->
+          <div
+            class="mx-auto flex min-h-full w-full max-w-md flex-col justify-center gap-4 px-[18px] pt-3 pb-4 md:max-w-[480px] lg:grid lg:max-w-[1080px] lg:grid-cols-[minmax(0,1fr)_360px] lg:content-center lg:gap-x-7 lg:gap-y-6 lg:px-7"
+          >
 
             <!-- Kind + encryption -->
-            <div class="flex items-center justify-between">
+            <div class="flex items-center justify-between lg:col-span-2">
               <span class="label flex items-center gap-2">
                 <StatusLed color="primary" blink />
                 {{ directCallee ? "Outgoing · 1:1" : "Group call" }}
@@ -505,35 +513,37 @@ async function flipCamera() {
               </span>
             </div>
 
-            <!-- Status + ring timer -->
-            <LcdReadout class="mx-1 flex items-center justify-between gap-3 px-3 py-2.5">
-              <span class="text-[11px] leading-none font-bold tracking-[0.24em]" role="status">
-                {{ lobbyStatus }}<span class="nf-blink" aria-hidden="true">…</span>
-              </span>
-              <SegmentDigits :value="lobbyElapsed" :label="`Waiting ${lobbyElapsed}`" :height="20" />
-            </LcdReadout>
+            <div class="contents lg:col-start-2 lg:row-start-2 lg:flex lg:flex-col lg:gap-6 lg:self-end">
+              <!-- Status + ring timer -->
+              <LcdReadout class="mx-1 flex items-center justify-between gap-3 px-3 py-2.5">
+                <span class="text-[11px] leading-none font-bold tracking-[0.24em]" role="status">
+                  {{ lobbyStatus }}<span class="nf-blink" aria-hidden="true">…</span>
+                </span>
+                <SegmentDigits :value="lobbyElapsed" :label="`Waiting ${lobbyElapsed}`" :height="20" />
+              </LcdReadout>
 
-            <!-- 1:1 ringing: who we're calling -->
-            <div v-if="directCallee" class="flex items-center gap-4 px-0.5 py-1.5">
-              <div class="nf-ring relative shrink-0">
-                <span aria-hidden="true" />
-                <span aria-hidden="true" />
-                <MonoAvatar :name="contactName(directCallee)" size="xl" class="text-lcd-ink" />
-              </div>
-              <div class="min-w-0">
-                <p class="overflow-hidden whitespace-nowrap">
-                  <span class="nf-dm text-[clamp(28px,11vw,44px)] [--nf-dm-pitch:3.4px] [--nf-dm-stroke:1.4px]">
-                    {{ contactName(directCallee).toUpperCase() }}
-                  </span>
-                </p>
-                <p class="mt-2 truncate font-mono text-[10.5px] tracking-[0.14em] text-muted">
-                  {{ shortId(directCallee) }}<template v-if="calleeIsContact"> · CONTACT</template>
-                </p>
+              <!-- 1:1 ringing: who we're calling -->
+              <div v-if="directCallee" class="flex items-center gap-4 px-0.5 py-1.5">
+                <div class="nf-ring relative shrink-0">
+                  <span aria-hidden="true" />
+                  <span aria-hidden="true" />
+                  <MonoAvatar :name="contactName(directCallee)" size="xl" class="text-lcd-ink" />
+                </div>
+                <div class="min-w-0">
+                  <p class="overflow-hidden whitespace-nowrap">
+                    <span class="nf-dm text-[clamp(28px,11vw,44px)] [--nf-dm-pitch:3.4px] [--nf-dm-stroke:1.4px]">
+                      {{ contactName(directCallee).toUpperCase() }}
+                    </span>
+                  </p>
+                  <p class="mt-2 truncate font-mono text-[10.5px] tracking-[0.14em] text-muted">
+                    {{ shortId(directCallee) }}<template v-if="calleeIsContact"> · CONTACT</template>
+                  </p>
+                </div>
               </div>
             </div>
 
             <!-- Camera preview with registration ticks -->
-            <div class="nf-ticks relative aspect-video w-full overflow-hidden rounded-[5px] bg-neutral-950 ring-1 ring-[#2e2e2e]">
+            <div class="nf-ticks relative aspect-video w-full overflow-hidden rounded-[5px] bg-neutral-950 ring-1 ring-[#2e2e2e] lg:col-start-1 lg:row-span-2 lg:row-start-2 lg:self-center">
               <video ref="lobby-video" autoplay muted playsinline class="h-full w-full bg-neutral-950 object-contain" />
               <div v-if="!media.localStream.value" class="absolute inset-0 flex flex-col items-center justify-center gap-[10px] bg-neutral-950">
                 <UIcon name="i-lucide-video" class="size-[20px] text-dimmed" />
@@ -549,37 +559,39 @@ async function flipCamera() {
               </span>
             </div>
 
-            <!-- Mic meter -->
-            <div>
-              <div class="mb-[7px] flex justify-between">
-                <span class="label text-[9px]">Mic in</span>
-                <span
-                  class="font-mono text-[9px] font-bold tracking-[0.12em]"
-                  :class="media.audioMuted.value ? 'text-error' : 'text-primary'"
-                >{{ media.audioMuted.value ? "MUTED" : "LIVE" }}</span>
-              </div>
-              <SegmentMeter
-                :value="media.audioMuted.value ? 0 : media.micLevel.value"
-                :segments="20"
-                peak
-                :height="12"
-              />
-            </div>
-
-            <!-- Group call: share the ticket, or invite contacts -->
-            <template v-if="!directCallee">
-              <div v-if="call.state.value !== 'joining'" class="space-y-3">
-                <TicketCreate :ticket="callTicket" :state="call.state.value" />
-                <UButton
-                  block
-                  color="neutral"
-                  icon="i-lucide-user-plus"
-                  label="Invite a contact"
-                  :disabled="call.state.value !== 'waiting'"
-                  @click="inviteModalOpen = true"
+            <div class="contents lg:col-start-2 lg:row-start-3 lg:flex lg:flex-col lg:gap-6 lg:self-start">
+              <!-- Mic meter -->
+              <div>
+                <div class="mb-[7px] flex justify-between">
+                  <span class="label text-[9px]">Mic in</span>
+                  <span
+                    class="font-mono text-[9px] font-bold tracking-[0.12em]"
+                    :class="media.audioMuted.value ? 'text-error' : 'text-primary'"
+                  >{{ media.audioMuted.value ? "MUTED" : "LIVE" }}</span>
+                </div>
+                <SegmentMeter
+                  :value="media.audioMuted.value ? 0 : media.micLevel.value"
+                  :segments="20"
+                  peak
+                  :height="12"
                 />
               </div>
-            </template>
+
+              <!-- Group call: share the ticket, or invite contacts -->
+              <template v-if="!directCallee">
+                <div v-if="call.state.value !== 'joining'" class="space-y-3">
+                  <TicketCreate :ticket="callTicket" :state="call.state.value" />
+                  <UButton
+                    block
+                    color="neutral"
+                    icon="i-lucide-user-plus"
+                    label="Invite a contact"
+                    :disabled="call.state.value !== 'waiting'"
+                    @click="inviteModalOpen = true"
+                  />
+                </div>
+              </template>
+            </div>
           </div>
         </div>
 
@@ -857,7 +869,7 @@ async function flipCamera() {
         </div>
 
         <!-- Controls: the dock strip. -->
-        <div class="relative z-20 flex shrink-0 justify-center px-[6px] pt-[2px] pb-[10px] sm:px-5 sm:pt-1 sm:pb-[18px]">
+        <div ref="dock-row" class="relative z-20 flex shrink-0 justify-center px-[6px] pt-[2px] pb-[10px] sm:px-5 sm:pt-1 sm:pb-[18px]">
           <CallControls
             :audio-muted="media.audioMuted.value"
             :mic-level="media.micLevel.value"
@@ -888,9 +900,10 @@ async function flipCamera() {
         </div>
       </div>
 
-      <!-- Chat sidebar: overlay on mobile, side panel on desktop -->
+      <!-- Chat: overlay on phones, over the stage at md, a column from lg -->
       <ChatSidebar
         v-if="chatOpen"
+        :dock-inset="dockRowHeight"
         :messages="chat.messages.value"
         :display-name="call.displayName.value"
         :peer-names="call.peerNames.value"
@@ -952,12 +965,6 @@ async function flipCamera() {
   right: 8px;
   bottom: 8px;
   border-width: 0 1px 1px 0;
-}
-
-/* Camera-off tile: faint dot grid behind the monogram. */
-.nf-dotgrid {
-  background-image: radial-gradient(circle, color-mix(in oklab, var(--ui-color-primary-400) 8%, transparent) 0 0.8px, transparent 1.05px);
-  background-size: 3px 3px;
 }
 
 /* Ringing callee: two thin square rings expanding from the avatar. */

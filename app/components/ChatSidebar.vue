@@ -2,10 +2,12 @@
 import type { ChatMessage } from "~/composables/useChat";
 import { formatTime } from "~/utils/format";
 
-const { messages, displayName = "", peerNames = {} } = defineProps<{
+const { messages, displayName = "", peerNames = {}, dockInset = 0 } = defineProps<{
   messages: ChatMessage[];
   displayName?: string;
   peerNames?: Record<string, string>;
+  /** md–lg: height of the call dock (px), which the panel stops above. */
+  dockInset?: number;
 }>();
 const emit = defineEmits<{ send: [text: string]; close: [] }>();
 
@@ -26,6 +28,17 @@ watch([() => messages.length, messagesEl], () => {
 }, { immediate: true, flush: "post" });
 
 const { height: viewportHeight, keyboardOpen } = useVisualViewport("100dvh");
+
+// Phones: full-screen overlay (side panel from sm), sized to the visual
+// viewport for the on-screen keyboard. md–lg: slides over the right of the
+// stage and stops above the dock so End stays reachable. lg+: a 320px
+// column beside the stage.
+const { isDesktop, isWide } = useLayoutBreakpoints();
+const panelStyle = computed(() => {
+  if (!isDesktop.value) return { height: viewportHeight.value };
+  if (!isWide.value) return { bottom: `calc(${dockInset}px + env(safe-area-inset-bottom, 0px))` };
+  return undefined;
+});
 </script>
 
 <template>
@@ -36,9 +49,9 @@ const { height: viewportHeight, keyboardOpen } = useVisualViewport("100dvh");
     of app color mode.
   -->
   <div
-    class="dark fixed inset-x-0 top-0 z-40 flex w-full flex-col border-seam bg-default safe-area-top safe-area-x sm:static sm:inset-auto sm:w-[330px] sm:border-l"
+    class="dark fixed inset-x-0 top-0 z-40 flex w-full flex-col border-seam bg-default safe-area-top safe-area-x sm:static sm:inset-auto sm:w-[330px] sm:border-l md:absolute md:top-0 md:right-0 md:z-30 md:w-[320px] md:border-b md:shadow-(--nf-overlay) lg:static lg:z-auto lg:border-b-0 lg:shadow-none"
     :class="{ 'safe-area-bottom': !keyboardOpen }"
-    :style="{ height: viewportHeight }"
+    :style="panelStyle"
   >
     <div class="flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-seam bg-panel px-4">
       <span class="flex items-center gap-2">
