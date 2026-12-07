@@ -43,7 +43,7 @@
   "image": "https://kazbrekker1.github.io/nafaq/og.png",
   "applicationCategory": "CommunicationApplication",
   "operatingSystem": "macOS, Windows, Linux, Android",
-  "softwareVersion": "0.13.0",
+  "softwareVersion": "0.14.0",
   "license": "https://www.gnu.org/licenses/agpl-3.0.html",
   "isAccessibleForFree": true,
   "offers": {
@@ -66,7 +66,8 @@
     "File transfer with progress",
     "No account, phone number or email",
     "Contacts and messages stored locally on your device",
-    "Direct hole-punched connections with an encrypted relay fallback"
+    "Direct hole-punched connections with an encrypted relay fallback",
+    "Optional self-hosted relay support with Relay Protocol V3 and QR setup"
   ]
 }
 </script>
@@ -93,7 +94,7 @@
     {
       "@type": "Question",
       "name": "Is Nafaq serverless?",
-      "acceptedAnswer": { "@type": "Answer", "text": "Nearly. There is no signaling server, no account server, no contact directory and no message storage. The one server involved is the relay (iroh-relay.sanad.ink), which helps devices reach each other and forwards encrypted traffic when a direct connection isn't possible. Its deployment files are open source too, in deploy/iroh-relay." }
+      "acceptedAnswer": { "@type": "Answer", "text": "Nearly. There is no signaling server, no account server, no contact directory and no message storage. The one server involved is a relay (iroh-relay.sanad.ink by default, or your own self-hosted relay configured in Settings), which helps devices reach each other and forwards encrypted traffic when a direct connection isn't possible. Its deployment files and self-hosting guide are open source in the repository." }
     },
     {
       "@type": "Question",
@@ -113,7 +114,7 @@
     {
       "@type": "Question",
       "name": "Can I self-host the relay?",
-      "acceptedAnswer": { "@type": "Answer", "text": "The relay is a standard Iroh relay, and its Docker Compose setup is in the repository under deploy/iroh-relay. The relay address is currently built into the app, so using your own relay means building Nafaq from source with that address changed, and the people you talk to need a build that uses the same relay." }
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. Run any HTTPS Iroh relay (v1.6+ with Relay Protocol V3) using deploy/iroh-relay and docs/SELF_HOSTING_RELAY.md, then add it in Settings → Relay. Nafaq tests the V3 handshake and hot-swaps without restarting. Contacts on different relays still reach each other through nafaq:<id>@<host> addresses, and private family or team relays support Bearer tokens with one-tap Share Relay QR onboarding." }
     },
     {
       "@type": "Question",
@@ -456,8 +457,8 @@
       <div class="sh" aria-hidden="true"><span class="num num--v">03</span><span class="label">Privacy</span><span class="rule"></span></div>
       <h2 id="privacy-title">What the relay can and can't see</h2>
       <p class="section__lede">
-        Nafaq has no signaling server, no account server and no message store. The one server involved is a relay,
-        <code>iroh-relay.sanad.ink</code>, run by the project. Here is exactly what it handles.
+        Nafaq has no signaling server, no account server and no message store. The one server involved is a relay —
+        <code>iroh-relay.sanad.ink</code> by default, or your own self-hosted relay configured in Settings. Here is exactly what it handles.
       </p>
 
       <div class="split">
@@ -477,7 +478,8 @@
           </ul>
           <p class="panel__note">
             The relay setup is open source in
-            <a href="https://github.com/KazBrekker1/nafaq/tree/main/deploy/iroh-relay"><code>deploy/iroh-relay</code></a>.
+            <a href="https://github.com/KazBrekker1/nafaq/tree/main/deploy/iroh-relay"><code>deploy/iroh-relay</code></a>
+            (<a href="https://github.com/KazBrekker1/nafaq/blob/main/docs/SELF_HOSTING_RELAY.md">self-hosting guide</a>).
             On a direct connection, your contact's device sees your IP address, as with any peer-to-peer app.
           </p>
         </div>
@@ -486,7 +488,7 @@
       <div class="panel panel--wide">
         <h3 class="panel__title">Network connections Nafaq makes</h3>
         <ul class="netlist">
-          <li><code>iroh-relay.sanad.ink</code><span>To reach contacts and as the encrypted fallback path.</span></li>
+          <li><code>iroh-relay.sanad.ink</code><span>Default relay (or your own self-hosted relay) to reach contacts and as the encrypted fallback path.</span></li>
           <li><code>Your contacts' devices</code><span>Direct, end-to-end encrypted QUIC connections.</span></li>
           <li><code>GitHub Releases</code><span>To check for and download signed updates.</span></li>
         </ul>
@@ -509,7 +511,7 @@
       <h2 id="download-title">Download Nafaq</h2>
       <p class="section__lede">
         Every build is on the <a href="https://github.com/KazBrekker1/nafaq/releases/latest">latest GitHub release</a>.
-        Open it and pick the file for your system (<code>&lt;version&gt;</code> is the release number, for example 0.13.0).
+        Open it and pick the file for your system (<code>&lt;version&gt;</code> is the release number, for example 0.14.0).
       </p>
 
       <ul class="dl">
@@ -584,7 +586,7 @@
         </details>
         <details>
           <summary><h3>Is Nafaq serverless?</h3></summary>
-          <p>Nearly. There is no signaling server, no account server, no contact directory and no message storage. The one server involved is the relay (<code>iroh-relay.sanad.ink</code>), which helps devices reach each other and forwards encrypted traffic when a direct connection isn't possible. Its deployment files are open source too, in <a href="https://github.com/KazBrekker1/nafaq/tree/main/deploy/iroh-relay"><code>deploy/iroh-relay</code></a>.</p>
+          <p>Nearly. There is no signaling server, no account server, no contact directory and no message storage. The one server involved is a relay (<code>iroh-relay.sanad.ink</code> by default, or your own self-hosted relay in Settings), which helps devices reach each other and forwards encrypted traffic when a direct connection isn't possible. Its deployment files are open source too, in <a href="https://github.com/KazBrekker1/nafaq/tree/main/deploy/iroh-relay"><code>deploy/iroh-relay</code></a>.</p>
         </details>
         <details>
           <summary><h3>Do I need an account, phone number or email?</h3></summary>
@@ -600,7 +602,7 @@
         </details>
         <details>
           <summary><h3>Can I self-host the relay?</h3></summary>
-          <p>The relay is a standard Iroh relay, and its Docker Compose setup is in the repository under <a href="https://github.com/KazBrekker1/nafaq/tree/main/deploy/iroh-relay"><code>deploy/iroh-relay</code></a>. The relay address is currently built into the app, so using your own relay means building Nafaq from source with that address changed, and the people you talk to need a build that uses the same relay.</p>
+          <p>Yes. Run any HTTPS Iroh relay (v1.6+ with Relay Protocol V3) using <a href="https://github.com/KazBrekker1/nafaq/tree/main/deploy/iroh-relay"><code>deploy/iroh-relay</code></a> and the <a href="https://github.com/KazBrekker1/nafaq/blob/main/docs/SELF_HOSTING_RELAY.md">self-hosting guide</a>, then add it under <b>Settings → Relay</b>. Nafaq verifies V3 and switches live without restarting. Contacts on different relays still reach each other via <code>nafaq:&lt;id&gt;@&lt;host&gt;</code> addresses, and private family or team relays support Bearer tokens with one-tap <b>Share Relay QR</b> setup.</p>
         </details>
         <details>
           <summary><h3>Which platforms does Nafaq support? Is there an iPhone app?</h3></summary>
@@ -640,7 +642,7 @@
         <li><a href="https://github.com/KazBrekker1/nafaq/blob/main/LICENSE">License (AGPL-3.0)</a></li>
         <li><a href="https://github.com/KazBrekker1/nafaq/security/policy">Security policy</a></li>
         <li><a href="https://github.com/KazBrekker1/nafaq/issues">Report an issue</a></li>
-        <li><a href="https://github.com/KazBrekker1/nafaq/tree/main/deploy/iroh-relay">Relay setup</a></li>
+        <li><a href="https://github.com/KazBrekker1/nafaq/blob/main/docs/SELF_HOSTING_RELAY.md">Self-host a relay</a></li>
       </ul>
     </nav>
   </div>

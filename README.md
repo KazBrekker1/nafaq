@@ -109,12 +109,12 @@ Both people need Nafaq open to talk. There are no push notifications when the ap
 
 ### What the relay can and can't see
 
-Nafaq uses one relay, [`iroh-relay.sanad.ink`](deploy/iroh-relay), run by the project. It helps devices find a path to each other and forwards traffic when no direct path works.
+By default Nafaq uses [`iroh-relay.sanad.ink`](deploy/iroh-relay), run by the project, and you can switch to your own self-hosted HTTPS relay (`iroh-relay v1.6+`, Protocol V3) in **Settings → Relay** without rebuilding the app. It helps devices find a path to each other and forwards traffic when no direct path works.
 
 - It **can** see that two Node IDs are exchanging encrypted packets, their IP addresses, and how much data they send.
 - It **can't** read calls, messages or files, and it stores no accounts, contacts or message history.
 
-There is no signaling server, contact directory or message server. The relay is plain [iroh-relay](https://github.com/n0-computer/iroh); its deployment is in [`deploy/iroh-relay`](deploy/iroh-relay).
+There is no signaling server, contact directory or message server. The relay is plain [iroh-relay](https://github.com/n0-computer/iroh); its deployment is in [`deploy/iroh-relay`](deploy/iroh-relay) and setup instructions are in [`docs/SELF_HOSTING_RELAY.md`](docs/SELF_HOSTING_RELAY.md).
 
 ## FAQ
 
@@ -152,6 +152,12 @@ Not yet. Nafaq is available for macOS, Windows, Linux and Android.
 <summary><strong>Why does my computer warn me when I install it?</strong></summary>
 
 The builds aren't signed with paid Apple or Microsoft certificates yet. The [Download](#download) section shows how to open it. Every release is built by GitHub Actions from this repository.
+</details>
+
+<details>
+<summary><strong>Can I self-host my own relay?</strong></summary>
+
+Yes. Follow [`docs/SELF_HOSTING_RELAY.md`](docs/SELF_HOSTING_RELAY.md) to run `iroh-relay v1.6+` over HTTPS, then add it in **Settings → Relay**. Contacts on different relays reach each other via `nafaq:<id>@<host>` addresses, and private family/team relays support Bearer tokens with one-tap **Share Relay QR** onboarding.
 </details>
 
 <details>
