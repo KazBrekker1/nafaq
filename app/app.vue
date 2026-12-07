@@ -1,13 +1,15 @@
 <template>
   <UApp>
-    <div class="h-dvh flex flex-col">
+    <!-- Phones: header, page, bottom tab bar (a column). From md: the key
+         rail beside the page (a row); header and tab bar are hidden. -->
+    <div class="h-dvh flex flex-col md:flex-row">
       <!-- Slim panel header: wordmark left, page index right. -->
       <header
         v-if="showNav"
-        class="shrink-0 border-b border-seam bg-panel"
+        class="shrink-0 border-b border-seam bg-panel md:hidden"
         style="padding-top: env(safe-area-inset-top, 0px);"
       >
-        <div class="mx-auto flex h-[52px] max-w-2xl items-center justify-between px-4 md:border-x md:border-seam">
+        <div class="mx-auto flex h-[52px] max-w-2xl items-center justify-between px-4">
           <div class="flex items-center gap-2.5">
             <AppLogo :size="20" />
             <span class="text-[14px] font-black tracking-[0.36em] text-highlighted">NAFAQ</span>
@@ -18,14 +20,15 @@
           </div>
         </div>
       </header>
-      <!-- Insets live here, once: the header takes the top one, the tab bar
-           the bottom one. Pages under the nav add none of their own; the
-           full-screen pages (/call, /dm) handle both themselves. Wide screens
-           show a chassis around the centred content column. -->
-      <main class="flex-1 min-h-0 overflow-y-auto md:bg-chassis">
+      <AppRail />
+      <!-- Insets live here, once. Phones: the header takes the top one, the
+           tab bar the bottom one. Desktop: the rail takes the left one and
+           safe-area-pane the rest. Pages under the nav add none of their
+           own; the full-screen pages (/call, /dm) handle theirs themselves. -->
+      <main class="flex-1 min-h-0 min-w-0 overflow-y-auto" :class="{ 'safe-area-pane': showNav }">
         <NuxtPage />
       </main>
-      <TabBar v-if="showNav" />
+      <TabBar v-if="showNav" class="md:hidden" />
     </div>
 
     <IdentityRecoveryModal v-if="identityStatus === 'needs_recovery'" />
@@ -47,6 +50,8 @@ import { navTabFor } from "~/utils/navTabs";
 
 const route = useRoute();
 const currentTab = computed(() => navTabFor(route.path));
+// The phone header and tab bar (and, from md, the pane insets). /call and
+// /dm/* are full-screen on phones; from md the rail stays on every route.
 const showNav = computed(() => {
   const path = route.path;
   return path !== '/call' && !path.startsWith('/dm/');

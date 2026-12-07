@@ -26,7 +26,7 @@ function respond(action: "accept" | "decline") {
 
 <template>
   <div
-    class="fixed top-0 right-0 left-0 z-50 border-b border-seam bg-panel shadow-(--nf-overlay)"
+    class="fixed top-0 right-0 left-0 z-50 border-b border-seam bg-panel shadow-(--nf-overlay) md:left-[calc(72px+env(safe-area-inset-left,0px))]"
     style="padding-top: env(safe-area-inset-top, 0px);"
     role="alertdialog"
     aria-labelledby="incoming-call-title"

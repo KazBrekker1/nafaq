@@ -66,6 +66,9 @@ html {
   --nf-led-off: var(--ui-color-neutral-300);
   --nf-led-rim: var(--ui-color-neutral-400);
   --nf-bubble-in: var(--ui-color-neutral-100);
+  /* Desktop list rows: hover lifts the fill a step, selected sinks it. */
+  --nf-row-hover: var(--ui-color-neutral-100);
+  --nf-row-selected: var(--ui-color-neutral-200);
 
   --nf-key-face: #fff;
   --nf-key-face-hover: var(--ui-color-neutral-50);
@@ -97,6 +100,8 @@ html {
   --nf-led-off: #2f2f2f;
   --nf-led-rim: #0a0a0a;
   --nf-bubble-in: #242424;
+  --nf-row-hover: #202020;
+  --nf-row-selected: #0f0f0f;
 
   --nf-key-face: #2b2b2b;
   --nf-key-face-hover: #313131;
@@ -311,6 +316,12 @@ input, textarea, [contenteditable],
     font-family: var(--font-mono);
     font-weight: 800;
   }
+  /* Faint LCD dot grid: empty panes and camera-off tiles. */
+  .nf-dotgrid {
+    background-image: radial-gradient(circle, color-mix(in oklab, var(--ui-color-primary-400) 8%, transparent) 0 0.8px, transparent 1.05px);
+    background-size: 3px 3px;
+  }
+
   .nf-avatar--request {
     border: 1px dashed var(--ui-text-dimmed);
     background: transparent;
@@ -343,6 +354,19 @@ input, textarea, [contenteditable],
 .safe-area-x {
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
+}
+
+/* From md the key rail sits on the left edge and takes the left inset, so
+   pages only keep clear of the top, right and bottom. */
+@media (min-width: 768px) {
+  .safe-area-x {
+    padding-left: 0;
+  }
+  .safe-area-pane {
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
 }
 
 .safe-area-top {
