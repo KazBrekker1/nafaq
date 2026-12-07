@@ -88,34 +88,36 @@ async function handleSave() {
       <div class="space-y-4">
 
         <!-- Node ID input -->
-        <UFormField label="Node ID" :ui="{ label: 'label mb-1' }">
-          <UFieldGroup class="w-full">
+        <UFormField label="Node ID" :ui="{ label: 'label mb-1.5' }">
+          <div class="flex w-full gap-2">
             <UInput
               v-model="nodeIdInput"
               placeholder="Paste node ID..."
-              class="flex-1"
+              class="min-w-0 flex-1"
+              :ui="{ base: 'font-mono text-[13px]' }"
               @keydown.enter="handleSave"
             />
             <UButton
-              icon="i-heroicons-qr-code"
+              icon="i-lucide-qr-code"
+              color="neutral"
               aria-label="Scan QR code"
               @click="() => { showScanner = true }"
             />
-          </UFieldGroup>
+          </div>
         </UFormField>
 
         <UAlert
           v-if="pastedCallTicket"
           color="primary"
           variant="subtle"
-          icon="i-heroicons-phone"
+          icon="i-lucide-phone"
           title="This is a call ticket"
           description="It lets you join someone's call. It isn't a contact."
           :actions="[{ label: 'Join this call instead', color: 'primary', variant: 'solid', onClick: joinInstead }]"
         />
 
         <!-- Display name input -->
-        <UFormField label="Display Name" :ui="{ label: 'label mb-1' }">
+        <UFormField label="Display Name" :ui="{ label: 'label mb-1.5' }">
           <UInput
             v-model="nameInput"
             placeholder="Optional name..."
@@ -129,7 +131,7 @@ async function handleSave() {
           v-if="error"
           color="error"
           variant="subtle"
-          icon="i-heroicons-exclamation-triangle"
+          icon="i-lucide-triangle-alert"
           :description="error"
         />
 
@@ -137,21 +139,23 @@ async function handleSave() {
     </template>
 
     <template #footer>
-      <UFieldGroup class="w-full">
+      <div class="flex w-full gap-2">
+        <UButton
+          label="Cancel"
+          color="neutral"
+          class="flex-1 justify-center"
+          @click="close"
+        />
         <UButton
           label="Save"
-          class="flex-1"
+          variant="solid"
+          icon="i-lucide-user-plus"
+          class="flex-1 justify-center"
           :loading="saving"
           :disabled="saving || !nodeIdInput.trim() || !!pastedCallTicket"
           @click="handleSave"
         />
-        <UButton
-          label="Cancel"
-          variant="outline"
-          class="flex-1"
-          @click="close"
-        />
-      </UFieldGroup>
+      </div>
     </template>
   </UModal>
 

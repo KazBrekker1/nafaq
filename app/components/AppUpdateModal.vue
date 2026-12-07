@@ -107,7 +107,7 @@ function close() {
   >
     <template #close>
       <UButton
-        icon="i-heroicons-x-mark"
+        icon="i-lucide-x"
         color="neutral"
         variant="ghost"
         aria-label="Close update modal"
@@ -119,18 +119,18 @@ function close() {
       <div class="space-y-4">
         <div
           v-if="releaseNotes && status !== 'error'"
-          class="max-h-40 overflow-y-auto border-2 border-muted bg-muted p-4 text-xs whitespace-pre-line text-muted"
+          class="max-h-40 overflow-y-auto rounded-md border border-seam bg-module p-3.5 text-[13px] whitespace-pre-line text-muted"
         >
           {{ releaseNotes }}
         </div>
 
-        <div v-if="checking" class="flex items-center gap-2 text-xs text-muted" role="status">
-          <UIcon name="i-heroicons-arrow-path" class="animate-spin text-base" />
+        <div v-if="checking" class="flex items-center gap-2 text-[13px] text-muted" role="status">
+          <span class="nf-led nf-blink" data-color="primary" aria-hidden="true" />
           <span>Checking for updates…</span>
         </div>
 
         <div v-else-if="status === 'downloading'" class="space-y-2" role="status" aria-live="polite">
-          <div class="flex items-center justify-between text-xs text-muted">
+          <div class="flex items-center justify-between font-mono text-[11px] tracking-[0.06em] text-muted">
             <span>Downloading…</span>
             <span class="tabular-nums">
               <template v-if="progressKnown">{{ formatMegabytes(downloadedBytes) }} of {{ formatMegabytes(totalBytes ?? 0) }} · {{ downloadProgress }}%</template>
@@ -141,41 +141,38 @@ function close() {
           <UProgress :model-value="progressKnown ? downloadProgress : null" :max="100" />
         </div>
 
-        <div v-else-if="status === 'installing'" class="flex items-center gap-2 text-xs text-muted" role="status">
-          <UIcon name="i-heroicons-arrow-path" class="animate-spin text-base" />
+        <div v-else-if="status === 'installing'" class="flex items-center gap-2 text-[13px] text-muted" role="status">
+          <span class="nf-led nf-blink" data-color="primary" aria-hidden="true" />
           <span>Installing — Nafaq will restart shortly.</span>
         </div>
 
         <div
           v-else-if="status === 'ready'"
-          class="flex items-start gap-2 border-2 border-success p-4 text-xs text-success"
+          class="flex items-start gap-2.5 rounded-md border border-success/40 bg-module p-3.5 text-[13px] text-success"
           role="status"
         >
-          <UIcon name="i-heroicons-check-circle" class="mt-0.5 shrink-0 text-base" />
+          <span class="nf-led mt-[6px]" data-color="success" aria-hidden="true" />
           <span>Downloaded. Confirm the install in the system dialog. If you closed it, tap Install to open it again.</span>
         </div>
 
         <div
           v-else-if="status === 'error'"
-          class="flex items-start gap-2 border-2 p-4 text-xs"
-          :class="errorKind === 'permission' ? 'border-warning text-warning' : 'border-error text-error'"
+          class="flex items-start gap-2.5 rounded-md border bg-module p-3.5 text-[13px]"
+          :class="errorKind === 'permission' ? 'border-warning/40 text-warning' : 'border-error/40 text-error'"
           role="alert"
         >
-          <UIcon
-            :name="errorKind === 'permission' ? 'i-heroicons-shield-exclamation' : 'i-heroicons-exclamation-triangle'"
-            class="mt-0.5 shrink-0 text-base"
-          />
+          <span class="nf-led mt-[6px]" :data-color="errorKind === 'permission' ? 'warning' : 'error'" aria-hidden="true" />
           <span>{{ errorMessage || "Update failed. Please try again." }}</span>
         </div>
 
         <div
           v-else-if="status === 'uptodate' || status === 'unsupported'"
-          class="border-2 border-muted p-4 text-xs text-muted"
+          class="rounded-md border border-seam bg-module p-3.5 text-[13px] text-muted"
         >
           {{ description }}
         </div>
 
-        <p v-else-if="status === 'available' && isAndroid" class="text-xs text-muted">
+        <p v-else-if="status === 'available' && isAndroid" class="text-[13px] text-muted">
           Android will ask you to confirm the install.
         </p>
       </div>
@@ -183,15 +180,15 @@ function close() {
 
     <template #footer>
       <div class="flex w-full gap-2">
-        <UButton variant="outline" color="neutral" class="flex-1" @click="close">
+        <UButton color="neutral" class="flex-1 justify-center" @click="close">
           {{ dismissLabel }}
         </UButton>
         <UButton
           v-if="checkFailed"
           color="primary"
           variant="solid"
-          class="flex-1"
-          icon="i-heroicons-arrow-path"
+          class="flex-1 justify-center"
+          icon="i-lucide-refresh-cw"
           @click="checkForUpdate"
         >
           Retry
@@ -200,8 +197,8 @@ function close() {
           v-else-if="showAction"
           color="primary"
           variant="solid"
-          class="flex-1"
-          :icon="installFailed && errorKind !== 'permission' ? 'i-heroicons-arrow-path' : 'i-heroicons-arrow-down-tray'"
+          class="flex-1 justify-center"
+          :icon="installFailed && errorKind !== 'permission' ? 'i-lucide-refresh-cw' : 'i-lucide-download'"
           :loading="status === 'downloading'"
           :disabled="isBusy"
           @click="downloadAndInstall"

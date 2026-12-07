@@ -3,7 +3,7 @@ import { useQRCode } from "@vueuse/integrations/useQRCode";
 
 const open = defineModel<boolean>('open', { required: true });
 
-const { ticket, title = "SHARE CONNECTION", description = "Scan the QR or copy the connection string." } = defineProps<{
+const { ticket, title = "Share connection", description = "Scan the QR or copy the connection string." } = defineProps<{
   ticket: string | null;
   title?: string;
   description?: string;
@@ -32,43 +32,47 @@ function closeModal() {
     v-model:open="open"
     :title="title"
     :description="description"
-    :ui="{ title: 'label', description: 'mt-1 text-xs text-muted' }"
   >
     <template #body>
       <div class="space-y-4">
-        <div class="flex justify-center bg-white p-2">
+        <!-- QR stays black on white for scanners, framed like a screen. -->
+        <div class="mx-auto flex w-fit justify-center rounded-[3px] bg-white p-2 shadow-(--nf-lcd-bezel)">
           <img
             v-if="qrDataUrl && ticket"
             :src="qrDataUrl"
             alt="Connection QR code"
-            class="h-[200px] w-[200px] sm:h-[240px] sm:w-[240px]"
+            class="h-[220px] w-[220px] sm:h-[240px] sm:w-[240px]"
           />
           <div
             v-else
-            class="flex h-[200px] w-[200px] items-center justify-center text-center text-xs text-black sm:h-[240px] sm:w-[240px]"
+            class="flex h-[220px] w-[220px] items-center justify-center text-center font-mono text-xs text-black sm:h-[240px] sm:w-[240px]"
           >
             QR unavailable
           </div>
         </div>
 
         <div>
-          <p class="label mb-2">CONNECTION STRING</p>
-          <div class="max-h-16 overflow-y-auto border-2 border-primary bg-elevated p-2 text-[10px] break-all text-highlighted">
+          <p class="label mb-2">Connection string</p>
+          <LcdReadout :bezel="false" class="max-h-20 overflow-y-auto p-2.5 text-[10px] leading-relaxed break-all select-text">
             {{ ticket || "Waiting for connection string..." }}
-          </div>
+          </LcdReadout>
         </div>
       </div>
     </template>
 
     <template #footer>
-      <UFieldGroup class="w-full">
-        <UButton class="flex-1" block :disabled="!ticket" @click="copyTicket">
-          {{ copied ? "Copied!" : "Copy" }}
-        </UButton>
-        <UButton class="flex-1" block variant="outline" @click="closeModal">
-          Close
-        </UButton>
-      </UFieldGroup>
+      <div class="flex w-full gap-2">
+        <UButton class="flex-1" block color="neutral" label="Close" @click="closeModal" />
+        <UButton
+          class="flex-1"
+          block
+          variant="solid"
+          :icon="copied ? 'i-lucide-check' : 'i-lucide-copy'"
+          :label="copied ? 'Copied' : 'Copy'"
+          :disabled="!ticket"
+          @click="copyTicket"
+        />
+      </div>
     </template>
   </UModal>
 </template>

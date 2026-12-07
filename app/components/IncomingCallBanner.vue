@@ -26,35 +26,43 @@ function respond(action: "accept" | "decline") {
 
 <template>
   <div
-    class="fixed top-0 left-0 right-0 z-50 border-b-2 border-(--ui-border-accented) bg-default shadow-(--ui-shadow-hard-lg)"
-    style="padding-top: calc(env(safe-area-inset-top, 0px) + 0.5rem);"
+    class="fixed top-0 right-0 left-0 z-50 border-b border-seam bg-panel shadow-(--nf-overlay)"
+    style="padding-top: env(safe-area-inset-top, 0px);"
+    role="alertdialog"
+    aria-labelledby="incoming-call-title"
+    aria-describedby="incoming-call-name"
   >
-    <div class="px-5 pb-4 flex items-center gap-4">
-      <div class="flex-1 min-w-0">
-        <p class="label mb-1">Incoming Call</p>
-        <p class="text-sm font-bold text-highlighted truncate mt-0.5">
+    <div class="mx-auto flex max-w-2xl items-center gap-3 px-4 py-3">
+      <div class="min-w-0 flex-1">
+        <p id="incoming-call-title" class="label flex items-center gap-2 text-primary">
+          <StatusLed color="primary" blink />
+          Incoming call
+        </p>
+        <p id="incoming-call-name" class="mt-1.5 truncate text-[16px] font-bold text-highlighted">
           {{ callerName }}
         </p>
       </div>
 
       <UButton
-        label="DECLINE"
+        label="Decline"
+        icon="i-lucide-phone-off"
         color="error"
         variant="solid"
-        size="lg"
-        class="shrink-0 min-h-[44px]"
+        class="shrink-0"
+        :ui="{ label: 'hidden min-[380px]:inline' }"
+        aria-label="Decline call"
         @click="respond('decline')"
       />
 
       <UButton
-        label="ACCEPT"
+        label="Accept"
+        icon="i-lucide-phone"
         color="success"
         variant="solid"
-        size="lg"
-        class="shrink-0 min-h-[44px]"
+        class="shrink-0"
+        aria-label="Accept call"
         @click="respond('accept')"
       />
     </div>
   </div>
 </template>
-

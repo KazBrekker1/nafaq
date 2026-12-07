@@ -13,8 +13,8 @@ const error = ref<string | null>(null);
 const showScanner = ref(false);
 
 const tabs = [
-  { label: "Paste ticket", value: "paste", icon: "i-heroicons-clipboard-document" },
-  { label: "Scan QR", value: "scan", icon: "i-heroicons-qr-code" },
+  { label: "Paste ticket", value: "paste", icon: "i-lucide-clipboard-paste" },
+  { label: "Scan QR", value: "scan", icon: "i-lucide-qr-code" },
 ];
 
 watch(open, (isOpen) => {
@@ -73,39 +73,42 @@ function handleScan(scanned: string) {
             :rows="3"
             autoresize
             placeholder="nafaq-call-v1:..."
-            class="w-full font-mono"
+            class="w-full"
+            :ui="{ base: 'font-mono text-[12px] break-all' }"
+            aria-label="Call ticket"
             @keydown.enter.prevent="join(ticketInput)"
           />
-          <p class="text-[10px] text-dimmed">Paste the full ticket that starts with <span class="font-mono">nafaq-call-v1:</span></p>
+          <p class="text-[12px] text-muted">Paste the full ticket that starts with <span class="font-mono text-primary">nafaq-call-v1:</span></p>
         </div>
 
-        <div v-else class="space-y-2 text-center">
-          <p class="text-xs text-muted">Point your camera at the call's QR code.</p>
-          <UButton icon="i-heroicons-camera" label="Open camera" @click="showScanner = true" />
+        <div v-else class="space-y-3 rounded-md border border-dashed border-seam px-4 py-5 text-center">
+          <p class="text-[13px] text-muted">Point your camera at the call's QR code.</p>
+          <UButton color="neutral" icon="i-lucide-camera" label="Open camera" @click="showScanner = true" />
         </div>
 
         <UAlert
           v-if="error"
           color="error"
           variant="subtle"
-          icon="i-heroicons-exclamation-triangle"
+          icon="i-lucide-triangle-alert"
           :description="error"
         />
       </div>
     </template>
 
     <template #footer>
-      <UFieldGroup class="w-full">
+      <div class="flex w-full gap-2">
+        <UButton label="Cancel" color="neutral" class="flex-1" block @click="open = false" />
         <UButton
           label="Join"
-          icon="i-heroicons-phone-arrow-down-left"
+          icon="i-lucide-ticket"
+          variant="solid"
           class="flex-1"
           block
           :disabled="!ticketValid"
           @click="join(ticketInput)"
         />
-        <UButton label="Cancel" variant="outline" class="flex-1" block @click="open = false" />
-      </UFieldGroup>
+      </div>
     </template>
   </UModal>
 
