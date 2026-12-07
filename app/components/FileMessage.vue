@@ -59,82 +59,112 @@ async function openFile() {
     toast.add({ title: "Could not open file", description: String(e), color: "error" });
   }
 }
+
+// Card header: what this transfer is doing, with a status LED.
+const header = computed((): { label: string; led: "primary" | "success" | "error" | "off"; blink: boolean } => {
+  switch (message.status) {
+    case "offered": return { label: incoming.value ? "File offer" : "Offered", led: "primary", blink: true };
+    case "sending": return { label: "Sending", led: "primary", blink: true };
+    case "receiving": return { label: incoming.value ? "Receiving" : "Sending", led: "primary", blink: true };
+    case "completed": return { label: incoming.value ? "Received" : "Sent", led: "success", blink: false };
+    case "rejected": return { label: "Declined", led: "error", blink: false };
+    case "failed": return { label: "Failed", led: "error", blink: false };
+    default: return { label: "File", led: "off", blink: false };
+  }
+});
+
+// Extension printed on the file glyph: "PDF", "ZIP" …
+const extension = computed(() => {
+  const ext = name.value.includes(".") ? name.value.split(".").pop() ?? "" : "";
+  return ext.slice(0, 4).toUpperCase() || "FILE";
+});
 </script>
 
 <template>
   <div
-    class="w-[260px] max-w-full border-2 bg-elevated"
+    class="w-[270px] max-w-full overflow-hidden rounded-[5px] border bg-module"
     :class="[
       incoming ? '' : 'ml-auto',
-      message.status === 'failed' || message.status === 'rejected' ? 'border-error/60' : 'border-primary',
+      message.status === 'failed' || message.status === 'rejected' ? 'border-error/60' : 'border-(--nf-key-border)',
     ]"
   >
-    <!-- File info row -->
-    <div class="flex items-center gap-2 px-3 py-2">
-      <UIcon name="i-heroicons-document" class="shrink-0 text-base text-primary" />
+    <!-- Header: status label + LED -->
+    <div class="flex items-center gap-2 border-b border-seam-soft px-2.5 py-2">
+      <span class="label text-[9px]">{{ header.label }}</span>
+      <span class="flex-1" />
+      <StatusLed :color="header.led" :blink="header.blink" />
+    </div>
+
+    <!-- File glyph + name + size -->
+    <div class="flex items-center gap-3 px-2.5 py-2.5">
+      <span
+        class="flex h-[42px] w-[34px] shrink-0 items-end justify-center rounded-[2px] bg-lcd pb-[5px] font-mono text-[8px] font-extrabold tracking-[0.08em] text-lcd-ink shadow-[inset_0_0_0_1px_#333]"
+        aria-hidden="true"
+      >{{ extension }}</span>
       <div class="min-w-0 flex-1">
-        <p class="truncate text-xs font-bold text-highlighted">{{ name }}</p>
-        <p class="text-[10px] text-dimmed">{{ formatSize(size) }}</p>
+        <p class="truncate text-[13.5px] font-bold text-highlighted">{{ name }}</p>
+        <p class="mt-1 font-mono text-[10px] font-semibold tracking-[0.08em] text-dimmed">{{ formatSize(size) }}</p>
       </div>
     </div>
 
     <!-- Offered -->
-    <div v-if="message.status === 'offered' && incoming" class="border-t border-primary/40">
-      <div class="grid grid-cols-2">
-        <UButton label="ACCEPT" icon="i-heroicons-arrow-down-tray" variant="ghost" color="primary" size="xs" block class="tracking-widest" @click="emit('accept')" />
-        <UButton label="DECLINE" variant="ghost" color="neutral" size="xs" block class="tracking-widest" @click="emit('decline')" />
-      </div>
+    <div v-if="message.status === 'offered' && incoming" class="grid grid-cols-2 gap-2 px-2.5 pb-2.5">
+      <UButton size="sm" variant="solid" icon="i-lucide-download" label="Accept" block @click="emit('accept')" />
+      <UButton size="sm" color="neutral" label="Decline" block @click="emit('decline')" />
     </div>
-    <div v-else-if="message.status === 'offered' || message.status === 'sending'" class="border-t border-primary/40 px-3 py-2">
-      <p class="text-[10px] tracking-widest text-dimmed">WAITING FOR RECIPIENT…</p>
-    </div>
+    <p
+      v-else-if="message.status === 'offered' || message.status === 'sending'"
+      class="px-2.5 pb-3 font-mono text-[9px] font-bold tracking-[0.14em] text-dimmed"
+    >
+      WAITING FOR RECIPIENT…
+    </p>
 
     <!-- Receiving -->
-    <div v-else-if="message.status === 'receiving'" class="border-t border-primary/40 px-3 py-2">
-      <UProgress
-        :model-value="incoming ? progressPct : null"
-        :max="100"
-        color="primary"
-        size="xs"
-      />
-      <p class="mt-1 text-[9px] text-dimmed">
-        <template v-if="incoming">
-          {{ progressPct }}% · {{ formatSize(message.received ?? 0) }} / {{ formatSize(message.total || size) }}
-        </template>
-        <template v-else>RECIPIENT IS DOWNLOADING…</template>
-      </p>
+    <div v-else-if="message.status === 'receiving'" class="px-2.5 pb-2.5">
+      <LcdReadout :bezel="false" class="px-2.5 py-2">
+        <SegmentMeter
+          :value="incoming ? progressPct / 100 : null"
+          :label="incoming ? `Downloading ${name}` : undefined"
+        />
+        <div class="mt-2 flex justify-between gap-2 text-[9px] font-bold tracking-[0.1em]">
+          <template v-if="incoming">
+            <span>{{ progressPct }}%</span>
+            <span class="text-lcd-dim">{{ formatSize(message.received ?? 0) }} / {{ formatSize(message.total || size) }}</span>
+          </template>
+          <span v-else class="text-lcd-dim">RECIPIENT IS DOWNLOADING…</span>
+        </div>
+      </LcdReadout>
     </div>
 
     <!-- Failed / rejected -->
-    <div v-else-if="message.status === 'failed' || message.status === 'rejected'" class="border-t border-error/60 px-3 py-2">
-      <p class="text-[10px] font-bold tracking-widest text-error">
+    <div v-else-if="message.status === 'failed' || message.status === 'rejected'" class="px-2.5 pb-2.5">
+      <p class="font-mono text-[10px] font-bold tracking-[0.14em] text-error">
         {{ message.status === 'rejected' ? (incoming ? 'DECLINED' : 'DECLINED BY RECIPIENT') : 'TRANSFER FAILED' }}
       </p>
-      <p v-if="message.failReason" class="mt-0.5 text-[10px] text-dimmed">{{ message.failReason }}</p>
+      <p v-if="message.failReason" class="mt-1 text-[12px] text-muted">{{ message.failReason }}</p>
       <UButton
         v-if="message.status === 'failed' && incoming"
-        class="mt-1 tracking-widest"
-        label="TRY AGAIN"
-        variant="link"
-        color="primary"
-        size="xs"
+        class="mt-2"
+        size="sm"
+        color="neutral"
+        icon="i-lucide-refresh-cw"
+        label="Try again"
+        block
         @click="emit('accept')"
       />
     </div>
 
     <!-- Completed -->
-    <div v-else-if="message.status === 'completed'" class="border-t border-primary/40">
+    <div v-else-if="message.status === 'completed'" class="px-2.5 pb-2.5">
       <UButton
         v-if="showOpen"
-        :label="isExecutable ? 'SHOW IN FOLDER' : 'OPEN'"
-        variant="ghost"
-        color="primary"
-        size="xs"
+        size="sm"
+        color="neutral"
+        :label="isExecutable ? 'Show in folder' : 'Open'"
         block
-        class="tracking-widest"
         @click="openFile"
       />
-      <p v-else class="px-3 py-2 text-[10px] font-bold tracking-widest text-primary">
+      <p v-else class="font-mono text-[10px] font-bold tracking-[0.14em] text-primary">
         {{ incoming ? 'SAVED TO DOWNLOADS' : 'DELIVERED' }}
       </p>
     </div>

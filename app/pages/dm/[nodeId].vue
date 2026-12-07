@@ -20,6 +20,7 @@ const isContact = computed(() => isSavedContact(peerId.value));
 const blocked = computed(() => isBlocked(peerId.value));
 const contactName = computed(() => resolveDisplayName(peerId.value));
 const online = computed(() => isOnline(peerId.value));
+const shortPeerId = computed(() => truncateNodeId(peerId.value).replace("...", "…").toUpperCase());
 
 async function handleAddContact() {
   try {
@@ -206,164 +207,160 @@ watch(peerId, (newId) => {
 
 <template>
   <div
-    class="flex flex-col bg-default safe-area-top safe-area-x"
+    class="mx-auto flex max-w-3xl flex-col bg-panel safe-area-top safe-area-x md:border-x md:border-seam"
     :class="{ 'safe-area-bottom': !keyboardOpen }"
     :style="{ height: viewportHeight, transform: viewportOffset ? `translateY(${viewportOffset}px)` : undefined }"
   >
 
-    <!-- Header -->
-    <div class="sticky top-0 z-10 flex shrink-0 items-center gap-3 border-b-2 border-(--ui-border-accented) bg-default px-4 py-3">
-      <UButton
-        icon="i-heroicons-arrow-left"
-        variant="ghost"
-        color="neutral"
-        size="sm"
-        aria-label="Back"
-        @click="goBack"
-      />
+    <!-- Header: back, who, call within thumb reach -->
+    <header class="sticky top-0 z-10 flex h-[60px] shrink-0 items-center gap-2.5 border-b border-seam bg-panel px-3">
+      <UButton icon="i-lucide-chevron-left" color="neutral" aria-label="Back" @click="goBack" />
 
-      <!-- Name + online status -->
-      <div class="flex min-w-0 flex-1 items-center gap-2">
-        <span class="truncate text-sm font-bold text-highlighted">{{ contactName }}</span>
-        <span
-          class="inline-block h-2 w-2 shrink-0 rounded-full"
-          :class="online ? 'bg-success' : 'bg-accented'"
-          :title="online ? 'online' : 'offline'"
-        />
-        <span class="hidden shrink-0 text-[10px] text-dimmed sm:inline">{{ online ? "online" : "offline" }}</span>
+      <MonoAvatar :name="contactName" size="sm" :led="online ? 'success' : 'off'" />
+      <div class="min-w-0 flex-1">
+        <h1 class="truncate text-[16px] leading-tight font-bold text-highlighted">{{ contactName }}</h1>
+        <p class="mt-1 flex items-center gap-1.5 font-mono text-[9.5px] leading-none font-bold tracking-[0.12em] text-muted">
+          <span :class="online ? 'text-success' : ''">{{ online ? "ONLINE" : "OFFLINE" }}</span>
+          <span class="text-dimmed" aria-hidden="true">·</span>
+          <span class="truncate text-dimmed">{{ shortPeerId }}</span>
+        </p>
       </div>
 
       <UButton
         v-if="!isContact && !blocked"
-        icon="i-heroicons-user-plus"
-        label="ADD"
-        variant="subtle"
+        icon="i-lucide-user-plus"
+        label="Add"
         color="primary"
-        size="xs"
+        aria-label="Add to contacts"
         class="shrink-0"
+        :ui="{ label: 'hidden sm:inline' }"
         @click="handleAddContact"
       />
 
       <UButton
-        icon="i-heroicons-phone"
-        label="CALL"
-        variant="subtle"
-        color="neutral"
-        size="xs"
+        icon="i-lucide-phone"
+        label="Call"
+        variant="solid"
         class="shrink-0"
         :loading="callState === 'creating'"
         :disabled="callBusy || blocked"
         @click="initiateCall"
       />
-    </div>
+    </header>
 
-    <!-- Blocked / request / unreachable banners -->
+    <!-- Blocked / request / unreachable strips -->
     <div
       v-if="blocked"
-      class="flex shrink-0 items-center justify-between gap-3 border-b-2 border-(--ui-border-accented) bg-elevated px-5 py-2 text-[10px] tracking-widest text-error"
+      class="flex min-h-[44px] shrink-0 items-center gap-2.5 border-b border-seam bg-panel px-4 py-1.5 font-mono text-[10px] font-bold tracking-[0.14em] text-error"
+      role="status"
     >
-      <span>YOU BLOCKED THIS PERSON</span>
-      <UButton size="xs" variant="link" label="UNBLOCK" @click="handleUnblock" />
+      <StatusLed color="error" />
+      <span class="flex-1">YOU BLOCKED THIS PERSON</span>
+      <UButton size="xs" color="neutral" label="Unblock" @click="handleUnblock" />
     </div>
     <div
       v-if="!blocked && !isContact && messages.length > 0"
-      class="shrink-0 border-b-2 border-(--ui-border-accented) bg-elevated px-5 py-2 text-[10px] tracking-widest text-dimmed"
+      class="flex shrink-0 items-start gap-2.5 border-b border-seam bg-panel px-4 py-2.5 font-mono text-[10px] leading-relaxed font-bold tracking-[0.12em] text-muted"
     >
-      NOT IN YOUR CONTACTS · CALLS AND FILES FROM THEM ARE BLOCKED UNTIL YOU ADD THEM
+      <StatusLed color="hollow" class="mt-[5px]" />
+      <span>NOT IN YOUR CONTACTS · CALLS AND FILES FROM THEM ARE BLOCKED UNTIL YOU ADD THEM</span>
     </div>
     <div
       v-if="!blocked && connectErrors[peerId]"
-      class="flex shrink-0 items-center justify-between gap-3 border-b-2 border-(--ui-border-accented) bg-elevated px-5 py-2 text-[10px] tracking-widest text-dimmed"
+      class="flex min-h-[44px] shrink-0 items-center gap-2.5 border-b border-seam bg-panel px-4 py-1.5 font-mono text-[10px] font-bold tracking-[0.14em] text-warning"
+      role="status"
     >
-      <span>CAN'T REACH PEER · MESSAGES ARE QUEUED</span>
-      <UButton
-        size="xs"
-        variant="link"
-        label="RETRY"
-        :loading="retryingConnection"
-        @click="retryConnection"
-      />
+      <StatusLed color="warning" blink />
+      <span class="flex-1">CAN'T REACH PEER · MESSAGES ARE QUEUED</span>
+      <UButton size="xs" color="neutral" label="Retry" :loading="retryingConnection" @click="retryConnection" />
     </div>
 
     <!-- Message list -->
-    <div ref="messages-el" class="flex-1 overflow-y-auto px-5 py-5 space-y-5">
+    <div ref="messages-el" class="flex-1 overflow-y-auto bg-default">
+      <!-- TODO(path): show DIRECT / RELAYED here once the backend reports the
+           connection path per peer. -->
+      <div class="flex items-center gap-2 px-4 pt-2.5 font-mono text-[9px] font-bold tracking-[0.16em] text-dimmed" aria-hidden="true">
+        <UIcon name="i-lucide-lock" class="size-[13px]" />
+        <span>E2E</span>
+        <span class="nf-rule" />
+      </div>
 
       <UEmpty
         v-if="messages.length === 0"
-        icon="i-heroicons-chat-bubble-left-right"
+        icon="i-lucide-messages-square"
         title="No messages yet"
         description="Say hello!"
-        class="h-full justify-center border-0 shadow-none"
+        class="mt-10"
       />
 
-      <div
-        v-for="msg in messages"
-        :key="msg.id"
-        class="flex flex-col"
-        :class="msg.direction === 'out' ? 'items-end' : 'items-start'"
-      >
-        <!-- Sender label + time -->
+      <div class="space-y-3.5 px-3.5 py-3">
         <div
-          class="mb-1 flex items-center gap-2"
-          :class="msg.direction === 'out' ? 'flex-row-reverse' : ''"
+          v-for="msg in messages"
+          :key="msg.id"
+          class="flex flex-col"
+          :class="msg.direction === 'out' ? 'items-end' : 'items-start'"
         >
-          <span class="text-[9px] font-bold tracking-widest" :class="msg.direction === 'out' ? 'text-primary' : 'text-dimmed'">
-            {{ msg.direction === "out" ? "YOU" : contactName.toUpperCase() }}
-          </span>
-          <span class="text-[9px] text-dimmed">{{ formatTime(msg.timestamp) }}</span>
-        </div>
-
-        <!-- Text message -->
-        <template v-if="msg.kind === 'text'">
+          <!-- Sender label + time -->
           <div
-            class="select-text break-words max-w-[80%] border-2 px-3 py-2 text-xs whitespace-pre-wrap"
-            :class="msg.direction === 'out'
-              ? 'border-(--ui-border-accented) bg-primary text-inverted'
-              : 'border-(--ui-border-accented) bg-elevated text-highlighted'"
+            class="mb-1.5 flex gap-2 font-mono text-[9px] leading-none font-bold tracking-[0.14em] text-dimmed"
+            :class="msg.direction === 'out' ? 'flex-row-reverse' : ''"
           >
-            {{ msg.content }}
+            <span :class="msg.direction === 'out' ? 'text-primary' : ''">
+              {{ msg.direction === "out" ? "YOU" : contactName.toUpperCase() }}
+            </span>
+            <span>{{ formatTime(msg.timestamp) }}</span>
           </div>
-          <template v-if="msg.direction === 'out'">
-            <button
-              v-if="msg.status === 'failed' || msg.status === 'queued'"
-              class="mt-1 flex items-center gap-1 text-[9px] tracking-widest hover:underline"
-              :class="msg.status === 'failed' ? 'text-error' : 'text-warning'"
-              :title="msg.failReason || 'Tap to retry'"
-              @click="retry(msg)"
+
+          <!-- Text message -->
+          <template v-if="msg.kind === 'text'">
+            <div
+              class="max-w-[82%] rounded-[4px] px-3 py-2 text-[14px] leading-[1.42] break-words whitespace-pre-wrap select-text md:max-w-[62%]"
+              :class="msg.direction === 'out'
+                ? 'rounded-tr-none bg-primary text-inverted'
+                : 'rounded-tl-none border border-seam-soft bg-(--nf-bubble-in) text-default'"
             >
-              <UIcon name="i-heroicons-arrow-path" />
-              {{ msg.status === "failed" ? "FAILED" : "QUEUED" }} · RETRY
-            </button>
-            <div v-else class="mt-1 text-[9px] tracking-widest text-dimmed">
-              <template v-if="msg.status === 'sending'">SENDING…</template>
-              <template v-else-if="msg.status === 'delivered'">✓✓ DELIVERED</template>
-              <template v-else-if="msg.status === 'sent'">✓ SENT</template>
+              {{ msg.content }}
             </div>
+            <template v-if="msg.direction === 'out'">
+              <UButton
+                v-if="msg.status === 'failed' || msg.status === 'queued'"
+                variant="link"
+                :color="msg.status === 'failed' ? 'error' : 'warning'"
+                icon="i-lucide-refresh-cw"
+                class="mt-1 min-h-[32px] text-[9px] tracking-[0.14em]"
+                :title="msg.failReason || 'Tap to retry'"
+                :label="`${msg.status === 'failed' ? 'Failed' : 'Queued'} · retry`"
+                :ui="{ leadingIcon: 'size-3' }"
+                @click="retry(msg)"
+              />
+              <div v-else class="mt-1.5 font-mono text-[9px] font-bold tracking-[0.14em] text-dimmed">
+                <template v-if="msg.status === 'sending'">SENDING…</template>
+                <template v-else-if="msg.status === 'delivered'">✓✓ DELIVERED</template>
+                <template v-else-if="msg.status === 'sent'">✓ SENT</template>
+              </div>
+            </template>
           </template>
-        </template>
 
-        <!-- File message -->
-        <FileMessage
-          v-else
-          :message="msg"
-          @accept="acceptFile(msg)"
-          @decline="declineFile(msg)"
-        />
+          <!-- File message -->
+          <FileMessage
+            v-else
+            :message="msg"
+            @accept="acceptFile(msg)"
+            @decline="declineFile(msg)"
+          />
+        </div>
       </div>
-
     </div>
 
-    <!-- Input bar -->
+    <!-- Composer -->
     <form
       v-if="!blocked"
-      class="flex shrink-0 items-center gap-2 border-t-2 border-(--ui-border-accented) bg-default px-4 py-3"
+      class="flex shrink-0 items-center gap-2 border-t border-seam bg-panel px-3 py-2.5"
       @submit.prevent="send"
     >
       <UButton
-        icon="i-heroicons-paper-clip"
-        variant="ghost"
+        icon="i-lucide-paperclip"
         color="neutral"
-        size="sm"
         :loading="attaching"
         title="Attach file"
         aria-label="Attach file"
@@ -372,17 +369,16 @@ watch(peerId, (newId) => {
 
       <UInput
         v-model="inputText"
-        placeholder="Type a message..."
-        class="flex-1"
+        :placeholder="`Message ${contactName}…`"
+        aria-label="Message"
+        class="min-w-0 flex-1"
         enterkeyhint="send"
       />
 
       <UButton
         type="submit"
-        icon="i-heroicons-paper-airplane"
+        icon="i-lucide-send"
         variant="solid"
-        color="primary"
-        size="sm"
         class="shrink-0"
         :disabled="!inputText.trim()"
         aria-label="Send"
