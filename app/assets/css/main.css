@@ -1,9 +1,37 @@
 @import "tailwindcss";
 @import "@nuxt/ui";
 
+/* ═══════════════════════════════════════════════════════════════════════════
+   NAFAQ · TE-01 — the palette is Nuxt UI neutral + violet, unchanged. The
+   Teenage-Engineering influence lives in form: flat machined panels with 1px
+   black seams, LCD windows, keys with 2px straight-down travel, recessed
+   wells. Surfaces are flat solid colours: no bevel highlights, no surface
+   gradients, no glow rings, no text glows.
+   (docs/design/nafaq-te-mockups.html is the reference.)
+   ═══════════════════════════════════════════════════════════════════════════ */
+
 @theme {
   --font-sans: 'Inter', sans-serif;
-  --spacing: 0.2rem;
+  /* System mono stack only: nothing is downloaded, the app runs offline.
+     Android has no ui-monospace and falls through to its own monospace. */
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+/* Surface tokens as Tailwind colours: bg-panel, border-seam, divide-seam-soft,
+   text-lcd-ink, … Shadows stay as var() references (shadow-(--nf-key)) so
+   tailwind-merge inside Nuxt UI classifies them correctly. */
+@theme inline {
+  --color-chassis: var(--nf-chassis);
+  --color-panel: var(--nf-panel);
+  --color-module: var(--nf-module);
+  --color-seam: var(--nf-seam);
+  --color-seam-soft: var(--nf-seam-soft);
+  --color-well: var(--nf-well);
+  --color-field: var(--nf-field);
+  --color-keycap: var(--nf-key-face);
+  --color-lcd: var(--nf-lcd-bg);
+  --color-lcd-ink: var(--nf-lcd-ink);
+  --color-lcd-dim: var(--nf-lcd-dim);
 }
 
 html {
@@ -11,25 +39,79 @@ html {
 }
 
 :root {
-  --ui-radius: 0rem;
+  /* Keys ≈ 4–5px, LCDs and chips 3px, wells 8px. */
+  --ui-radius: 0.1875rem;
+
+  /* LCD windows are the same dark glass in both colour modes. */
+  --nf-lcd-bg: #0a0a0a;
+  --nf-lcd-ink: var(--ui-color-primary-300);
+  --nf-lcd-dim: color-mix(in oklab, var(--ui-color-primary-300) 50%, transparent);
+  --nf-lcd-ghost: color-mix(in oklab, var(--ui-color-primary-400) 9%, transparent);
+  --nf-lcd-bezel: inset 0 0 0 1px #000, inset 0 3px 8px rgb(0 0 0 / 0.85), 0 0 0 3px #131313, 0 0 0 4px #2b2b2b;
+  --nf-lcd-flat: inset 0 0 0 1px #000, inset 0 2px 5px rgb(0 0 0 / 0.8);
 }
 
+/* Light mode: a pale-grey chassis with white keys. */
 :root, .light {
-  --ui-shadow-color: var(--ui-color-neutral-950);
-  --ui-shadow-offset-x: 3px;
-  --ui-shadow-offset-y: 3px;
-  --ui-shadow-blur: 0px;
-  --ui-shadow-spread: 0px;
-  --ui-shadow-hard: var(--ui-shadow-offset-x) var(--ui-shadow-offset-y) var(--ui-shadow-blur) var(--ui-shadow-spread) var(--ui-shadow-final-hard);
-  --ui-shadow-hard-lg: calc(var(--ui-shadow-offset-x) * 1.5) calc(var(--ui-shadow-offset-y) * 1.5) var(--ui-shadow-blur) var(--ui-shadow-spread) var(--ui-shadow-final-hard);
-  --ui-shadow-hard-sm: calc(var(--ui-shadow-offset-x) * 0.66) calc(var(--ui-shadow-offset-y) * 0.66) var(--ui-shadow-blur) var(--ui-shadow-spread) var(--ui-shadow-final-hard);
-  --ui-shadow-hard-half: calc(var(--ui-shadow-offset-x) / 2) calc(var(--ui-shadow-offset-y) / 2) var(--ui-shadow-blur) var(--ui-shadow-spread) var(--ui-shadow-final-hard);
-  --ui-shadow-final-hard: color-mix(in oklab, var(--ui-shadow-color) var(--ui-shadow-opacity, 100%), transparent);
-  --ui-shadow-final-soft: color-mix(in oklab, var(--ui-shadow-color) var(--ui-shadow-opacity, 25%), transparent);
+  --nf-chassis: var(--ui-color-neutral-200);
+  --nf-panel: var(--ui-color-neutral-100);
+  --nf-module: var(--ui-color-neutral-50);
+  --nf-seam: var(--ui-color-neutral-300);
+  --nf-seam-soft: var(--ui-color-neutral-200);
+  --nf-rule: var(--ui-color-neutral-300);
+  --nf-well: var(--ui-color-neutral-200);
+  --nf-field: #fff;
+  --nf-num-bg: var(--ui-color-neutral-200);
+  --nf-count-ring: var(--ui-color-neutral-400);
+  --nf-led-off: var(--ui-color-neutral-300);
+  --nf-led-rim: var(--ui-color-neutral-400);
+  --nf-bubble-in: var(--ui-color-neutral-100);
+
+  --nf-key-face: #fff;
+  --nf-key-face-hover: var(--ui-color-neutral-50);
+  --nf-key-face-pressed: var(--ui-color-neutral-100);
+  --nf-key-border: var(--ui-color-neutral-300);
+  --nf-key: 0 2px 0 var(--ui-color-neutral-400), 0 3px 6px -1px rgb(0 0 0 / 0.15);
+  --nf-key-pressed: inset 0 1px 3px rgb(0 0 0 / 0.25);
+  --nf-key-primary: 0 2px 0 var(--ui-color-primary-800), 0 3px 6px -1px rgb(0 0 0 / 0.2);
+  --nf-key-primary-pressed: inset 0 1px 3px rgb(40 10 100 / 0.45);
+  --nf-key-danger: 0 2px 0 var(--ui-color-error-800), 0 3px 6px -1px rgb(0 0 0 / 0.2);
+  --nf-primary-border: var(--ui-color-primary-700);
+  --nf-danger-border: var(--ui-color-error-700);
+
+  --nf-recess: inset 0 1px 3px rgb(0 0 0 / 0.18), inset 0 0 0 1px var(--ui-color-neutral-300);
+  --nf-overlay: 0 0 0 1px var(--ui-color-neutral-300), 0 24px 50px -12px rgb(0 0 0 / 0.35);
 }
 
 .dark {
-  --ui-shadow-color: black;
+  --nf-chassis: #111111;
+  --nf-panel: #1a1a1a;
+  --nf-module: #1d1d1d;
+  --nf-seam: #050505;
+  --nf-seam-soft: #0b0b0b;
+  --nf-rule: var(--ui-color-neutral-700);
+  --nf-well: #0b0b0b;
+  --nf-field: #0f0f0f;
+  --nf-num-bg: var(--ui-color-neutral-800);
+  --nf-count-ring: #333333;
+  --nf-led-off: #2f2f2f;
+  --nf-led-rim: #0a0a0a;
+  --nf-bubble-in: #242424;
+
+  --nf-key-face: #2b2b2b;
+  --nf-key-face-hover: #313131;
+  --nf-key-face-pressed: #1e1e1e;
+  --nf-key-border: #0b0b0b;
+  --nf-key: 0 2px 0 #050505, 0 3px 6px -1px rgb(0 0 0 / 0.5);
+  --nf-key-pressed: inset 0 1px 3px rgb(0 0 0 / 0.7);
+  --nf-key-primary: 0 2px 0 #1d0c45, 0 3px 6px -1px rgb(0 0 0 / 0.5);
+  --nf-key-primary-pressed: inset 0 1px 3px rgb(40 10 100 / 0.6);
+  --nf-key-danger: 0 2px 0 #3a0306, 0 3px 6px -1px rgb(0 0 0 / 0.5);
+  --nf-primary-border: #2a1260;
+  --nf-danger-border: #3d0508;
+
+  --nf-recess: inset 0 1px 3px rgb(0 0 0 / 0.85), inset 0 0 0 1px #050505;
+  --nf-overlay: 0 0 0 1px #050505, 0 0 0 2px #262626, 0 24px 50px -12px #000;
 }
 
 *,
@@ -52,21 +134,204 @@ input, textarea, [contenteditable],
   user-select: text;
 }
 
-.label {
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 3px;
-  font-weight: 700;
-  color: var(--ui-text-muted);
+@layer components {
+  /* Printed label: small uppercase mono. */
+  .label {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    line-height: 1.2;
+    font-weight: 700;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--ui-text-muted);
+  }
+
+  /* Legend printed under a key (dock, design notes). */
+  .legend {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    line-height: 1;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ui-text-dimmed);
+    white-space: nowrap;
+  }
+
+  /* Section index chip: 01, 02 … */
+  .nf-num {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 2px;
+    background: var(--nf-num-bg);
+    color: var(--ui-text);
+    font: 700 9px/1 var(--font-mono);
+    letter-spacing: 0.06em;
+  }
+  .nf-num--primary {
+    background: var(--ui-primary);
+    color: var(--ui-text-inverted);
+  }
+
+  /* Mini LCD count chip (unread, totals). */
+  .nf-count {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    min-width: 22px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 2px;
+    background: var(--nf-lcd-bg);
+    color: var(--nf-lcd-ink);
+    font: 700 10px/1 var(--font-mono);
+    letter-spacing: 0.04em;
+    font-variant-numeric: tabular-nums;
+    box-shadow: inset 0 0 0 1px #000, 0 0 0 1px var(--nf-count-ring);
+  }
+
+  /* Dotted leader between a section label and its readout. */
+  .nf-rule {
+    flex: 1;
+    height: 1px;
+    min-width: 12px;
+    background: repeating-linear-gradient(90deg, var(--nf-rule) 0 2px, transparent 2px 5px);
+  }
+
+  /* Status LED. Lit LEDs carry a small halo: they are light sources. */
+  .nf-led {
+    display: inline-block;
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
+    background: var(--nf-led-off);
+    box-shadow: inset 0 1px 1px rgb(0 0 0 / 0.8), 0 0 0 1px var(--nf-led-rim);
+  }
+  .nf-led[data-color="primary"] {
+    background: var(--ui-color-primary-400);
+    box-shadow: 0 0 0 1px var(--nf-led-rim), 0 0 6px 0 color-mix(in oklab, var(--ui-color-primary-400) 70%, transparent);
+  }
+  .nf-led[data-color="success"] {
+    background: var(--ui-color-success-400);
+    box-shadow: 0 0 0 1px var(--nf-led-rim), 0 0 6px 0 color-mix(in oklab, var(--ui-color-success-400) 60%, transparent);
+  }
+  .nf-led[data-color="warning"] {
+    background: var(--ui-color-warning-400);
+    box-shadow: 0 0 0 1px var(--nf-led-rim), 0 0 6px 0 color-mix(in oklab, var(--ui-color-warning-400) 60%, transparent);
+  }
+  .nf-led[data-color="error"] {
+    background: var(--ui-color-error-500);
+    box-shadow: 0 0 0 1px var(--nf-led-rim), 0 0 6px 0 color-mix(in oklab, var(--ui-color-error-500) 60%, transparent);
+  }
+  .nf-led[data-color="hollow"] {
+    background: transparent;
+    box-shadow: inset 0 0 0 1.5px var(--ui-text-muted);
+  }
+
+  .nf-blink {
+    animation: nf-blink 1.2s steps(2, jump-none) infinite;
+  }
+
+  /* LCD window: bezel (raised frame) or flat (sunk into the panel). */
+  .nf-lcd {
+    position: relative;
+    border-radius: 3px;
+    background: var(--nf-lcd-bg);
+    color: var(--nf-lcd-ink);
+    font-family: var(--font-mono);
+    box-shadow: var(--nf-lcd-bezel);
+  }
+  .nf-lcd--flat {
+    box-shadow: var(--nf-lcd-flat);
+  }
+
+  /* Dot-matrix type: mono glyphs seen through a dot mask. --nf-dm-pitch sets
+     the dot spacing. Decorative over real, readable text. */
+  .nf-dm {
+    --nf-dm-p: var(--nf-dm-pitch, 3px);
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    line-height: 1;
+    color: var(--nf-lcd-ink);
+    -webkit-text-stroke: var(--nf-dm-stroke, 0.6px) currentColor;
+    -webkit-mask-image: radial-gradient(circle, #000 calc(var(--nf-dm-p) * 0.31), transparent calc(var(--nf-dm-p) * 0.38));
+    -webkit-mask-size: var(--nf-dm-p) var(--nf-dm-p);
+    mask-image: radial-gradient(circle, #000 calc(var(--nf-dm-p) * 0.31), transparent calc(var(--nf-dm-p) * 0.38));
+    mask-size: var(--nf-dm-p) var(--nf-dm-p);
+  }
+
+  /* Recessed well: key groups, segmented controls, dock pills. */
+  .nf-well {
+    display: flex;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 8px;
+    background: var(--nf-well);
+    box-shadow: var(--nf-recess);
+  }
+
+  /* A plain element styled as a key (for the few non-UButton keys: tab bar,
+     links laid out as keys). UButton gets the same look from app.config. */
+  .nf-key {
+    border: 1px solid var(--nf-key-border);
+    background: var(--nf-key-face);
+    box-shadow: var(--nf-key);
+    transition: translate 75ms, box-shadow 75ms, background-color 75ms;
+  }
+  .nf-key:hover {
+    background: var(--nf-key-face-hover);
+  }
+  .nf-key:active,
+  .nf-key[aria-pressed="true"] {
+    translate: 0 2px;
+    background: var(--nf-key-face-pressed);
+    box-shadow: var(--nf-key-pressed);
+  }
+
+  /* Monogram avatar: square key-cap with a presence LED. */
+  .nf-avatar {
+    position: relative;
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    border: 1px solid var(--nf-key-border);
+    background: var(--nf-key-face);
+    color: var(--ui-text-highlighted);
+    font-family: var(--font-mono);
+    font-weight: 800;
+  }
+  .nf-avatar--request {
+    border: 1px dashed var(--ui-text-dimmed);
+    background: transparent;
+    color: var(--ui-text-muted);
+  }
 }
 
-@keyframes speaking-glow {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--ui-primary) 0%, transparent); }
-  50% { box-shadow: 0 0 12px 3px color-mix(in oklab, var(--ui-primary) 60%, transparent); }
+@keyframes nf-blink {
+  50% { opacity: 0.25; }
 }
-.speaking-glow {
-  animation: speaking-glow 1.2s ease-in-out infinite;
-  border-color: var(--ui-primary) !important;
+
+@media (prefers-reduced-motion: reduce) {
+  .nf-blink {
+    animation: none;
+  }
+}
+
+/* The speaking tile gets a flat violet frame. */
+.nf-speaking {
+  outline: 2px solid var(--ui-primary);
+  outline-offset: -2px;
 }
 
 .safe-area-inset {
