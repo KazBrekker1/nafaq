@@ -126,13 +126,17 @@ function close() {
         </div>
 
         <div v-if="checking" class="flex items-center gap-2 text-[13px] text-muted" role="status">
-          <span class="nf-led nf-blink" data-color="primary" aria-hidden="true" />
+          <NafaqMark state="loading" :size="20" decorative />
           <span>Checking for updates…</span>
         </div>
 
         <div v-else-if="status === 'downloading'" class="space-y-2" role="status" aria-live="polite">
-          <div class="flex items-center justify-between font-mono text-[11px] tracking-[0.06em] text-muted">
-            <span>Downloading…</span>
+          <div class="flex items-center justify-between gap-2 font-mono text-[11px] tracking-[0.06em] text-muted">
+            <!-- The bowl fills with the download (24 steps, the bar's grid). -->
+            <span class="flex items-center gap-2">
+              <NafaqMark :state="progressKnown ? 'update' : 'loading'" :value="downloadProgress / 100" :size="20" decorative />
+              Downloading…
+            </span>
             <span class="tabular-nums">
               <template v-if="progressKnown">{{ formatMegabytes(downloadedBytes) }} of {{ formatMegabytes(totalBytes ?? 0) }} · {{ downloadProgress }}%</template>
               <template v-else-if="downloadedBytes">{{ formatMegabytes(downloadedBytes) }}</template>
@@ -143,7 +147,7 @@ function close() {
         </div>
 
         <div v-else-if="status === 'installing'" class="flex items-center gap-2 text-[13px] text-muted" role="status">
-          <span class="nf-led nf-blink" data-color="primary" aria-hidden="true" />
+          <NafaqMark state="loading" :size="20" decorative />
           <span>Installing — Nafaq will restart shortly.</span>
         </div>
 

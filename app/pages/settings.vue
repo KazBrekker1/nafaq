@@ -516,10 +516,18 @@ const MODULE = "md:overflow-hidden md:rounded-[6px] md:border md:border-seam md:
               </div>
               <p
                 v-if="updateLine"
-                class="text-[12px]"
+                class="flex items-center gap-2 text-[12px]"
                 :class="updateStatus === 'error' ? (updateErrorKind === 'permission' ? 'text-warning' : 'text-error') : 'text-muted'"
               >
-                {{ updateLine }}
+                <!-- The bowl fills with the download; the line says the percentage. -->
+                <NafaqMark
+                  v-if="updateStatus === 'downloading' || updateStatus === 'installing'"
+                  :state="updateStatus === 'downloading' && progressKnown ? 'update' : 'loading'"
+                  :value="downloadProgress / 100"
+                  :size="20"
+                  decorative
+                />
+                <span>{{ updateLine }}</span>
               </p>
             </div>
           </div>
