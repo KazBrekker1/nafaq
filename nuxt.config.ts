@@ -22,11 +22,23 @@ export default defineNuxtConfig({
 
   css: ["@/assets/css/main.css"],
 
+  // Shared TE-01 primitives (PanelSection, LcdReadout, …) are used unprefixed.
+  components: [
+    { path: "~/components/ui", pathPrefix: false },
+    "~/components",
+  ],
+
   // @nuxt/fonts (installed by Nuxt UI) self-hosts Inter at build time.
   // Nuxt UI's default weights stop at 700; font-black needs 900.
   fonts: {
     families: [
       { name: "Inter", provider: "google", weights: [400, 500, 600, 700, 900] },
+      // The mono stack is system fonts only: never fetch or bundle these.
+      { name: "SF Mono", provider: "none" },
+      { name: "SFMono-Regular", provider: "none" },
+      { name: "Menlo", provider: "none" },
+      { name: "Consolas", provider: "none" },
+      { name: "Liberation Mono", provider: "none" },
     ],
   },
 
