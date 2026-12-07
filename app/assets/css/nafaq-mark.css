@@ -1,0 +1,436 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   NafaqMark (app/components/ui/NafaqMark.vue) · lining N = 7.
+   Everything from "boot" down to the first reduced-motion block is generated
+   by genCSS(7) in docs/design/nafaq-logo-motion.html from its frame tables:
+   one keyframes block per part per state, step-end timing (frames are held,
+   never interpolated), compact overrides and the reduced-motion statics.
+   Regenerate there rather than editing those rules by hand.
+   Only opacity, transform and stroke-dashoffset ever animate: no filters,
+   glows, blur, gradients or colour tweens.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* ── base (hand-written) ─────────────────────────────────────────────────── */
+/* --nm-ring / --nm-dot can be set by a parent (e.g. a mark on a solid
+   primary key uses currentColor). */
+.nm { display: block; flex: none; overflow: visible; contain: strict; }
+.nm path, .nm g { transform-box: view-box; transform-origin: 12px 12px; }
+.nm-bowl, .nm-seg, .nm-rib path { fill: var(--nm-ring, var(--ui-color-primary-400)); }
+.nm-dot { fill: var(--nm-dot, var(--ui-text-highlighted)); }
+.nm-fill { fill: none; stroke: var(--nm-ring, var(--ui-color-primary-400)); stroke-width: 3.5; opacity: 0; }
+.nm-packet { fill: var(--nm-dot, var(--ui-text-highlighted)); opacity: 0; }
+.nm-rib { opacity: 0; }
+/* Off-screen, hidden document or unfocused window. */
+.nm[data-paused] * { animation-play-state: paused !important; }
+/* Mounted already in a one-shot state (a delivered file in history, relay
+   online on a page revisit): jump to the held last frame, no replay. */
+.nm[data-settled] * { animation-delay: -60s !important; }
+
+/* ── value states (hand-written) ─────────────────────────────────────────── */
+/* transfer, update and call-speaking take inline opacity / dashoffset from
+   the quantised value (utils/nafaqMark.ts valueFrame). The one keyframe is
+   the transfer cursor: the next cell blinks 400 on / 400 off. */
+.nm .nm-active { animation: nm-transfer-active 800ms step-end infinite; }
+@keyframes nm-transfer-active { 0% { opacity: 1 } 50% { opacity: 0.16 } 100% { opacity: 0.16 } }
+
+/* ── generated: genCSS(7) ────────────────────────────────────────────────── */
+/* boot · 18 × 80 ms = 1440 ms · once, holds */
+.nm[data-state="boot"] .nm-fill{stroke-dasharray:100 100}
+.nm[data-state="boot"] .nm-bowl{animation:nm-boot-bowl 1440ms step-end 1 forwards}
+@keyframes nm-boot-bowl{0%{opacity:0.16}44.444%{opacity:1}100%{opacity:1}}
+.nm[data-state="boot"] .nm-fill{animation:nm-boot-fill 1440ms step-end 1 forwards}
+@keyframes nm-boot-fill{0%{opacity:0}22.222%{opacity:1;stroke-dashoffset:75}27.778%{opacity:1;stroke-dashoffset:50}33.333%{opacity:1;stroke-dashoffset:25}38.889%{opacity:1;stroke-dashoffset:0}44.444%{opacity:0}100%{opacity:0}}
+.nm[data-state="boot"] .nm-s1{animation:nm-boot-s1 1440ms step-end 1 forwards}
+@keyframes nm-boot-s1{0%{opacity:0.16}44.444%{opacity:1}100%{opacity:1}}
+.nm[data-state="boot"] .nm-s2{animation:nm-boot-s2 1440ms step-end 1 forwards}
+@keyframes nm-boot-s2{0%{opacity:0.16}50%{opacity:1}100%{opacity:1}}
+.nm[data-state="boot"] .nm-s3{animation:nm-boot-s3 1440ms step-end 1 forwards}
+@keyframes nm-boot-s3{0%{opacity:0.16}55.556%{opacity:1}100%{opacity:1}}
+.nm[data-state="boot"] .nm-s4{animation:nm-boot-s4 1440ms step-end 1 forwards}
+@keyframes nm-boot-s4{0%{opacity:0.16}61.111%{opacity:1}100%{opacity:1}}
+.nm[data-state="boot"] .nm-s5{animation:nm-boot-s5 1440ms step-end 1 forwards}
+@keyframes nm-boot-s5{0%{opacity:0.16}66.667%{opacity:1}100%{opacity:1}}
+.nm[data-state="boot"] .nm-s6{animation:nm-boot-s6 1440ms step-end 1 forwards}
+@keyframes nm-boot-s6{0%{opacity:0.16}72.222%{opacity:1}100%{opacity:1}}
+.nm[data-state="boot"] .nm-s7{animation:nm-boot-s7 1440ms step-end 1 forwards}
+@keyframes nm-boot-s7{0%{opacity:0.16}77.778%{opacity:1}100%{opacity:1}}
+.nm[data-state="boot"] .nm-dot{animation:nm-boot-dot 1440ms step-end 1 forwards}
+@keyframes nm-boot-dot{0%{opacity:0.16;transform:scale(1)}83.333%{opacity:1;transform:scale(1)}88.889%{opacity:0.16;transform:scale(1)}94.444%{opacity:1;transform:scale(1)}100%{opacity:1;transform:scale(1)}}
+
+/* loading · 9 × 90 ms = 810 ms · loop */
+.nm[data-state="loading"] .nm-fill{stroke-dasharray:50 150}
+.nm[data-state="loading"] .nm-bowl{opacity:0.16}
+.nm[data-state="loading"] .nm-fill{animation:nm-loading-fill 810ms step-end infinite}
+@keyframes nm-loading-fill{0%{opacity:0}77.778%{opacity:1;stroke-dashoffset:-50}88.889%{opacity:1;stroke-dashoffset:0}100%{opacity:1;stroke-dashoffset:0}}
+.nm[data-state="loading"] .nm-s1{animation:nm-loading-s1 810ms step-end infinite}
+@keyframes nm-loading-s1{0%{opacity:1}11.111%{opacity:0.45}22.222%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="loading"] .nm-s2{animation:nm-loading-s2 810ms step-end infinite}
+@keyframes nm-loading-s2{0%{opacity:0.16}11.111%{opacity:1}22.222%{opacity:0.45}33.333%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="loading"] .nm-s3{animation:nm-loading-s3 810ms step-end infinite}
+@keyframes nm-loading-s3{0%{opacity:0.16}22.222%{opacity:1}33.333%{opacity:0.45}44.444%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="loading"] .nm-s4{animation:nm-loading-s4 810ms step-end infinite}
+@keyframes nm-loading-s4{0%{opacity:0.16}33.333%{opacity:1}44.444%{opacity:0.45}55.556%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="loading"] .nm-s5{animation:nm-loading-s5 810ms step-end infinite}
+@keyframes nm-loading-s5{0%{opacity:0.16}44.444%{opacity:1}55.556%{opacity:0.45}66.667%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="loading"] .nm-s6{animation:nm-loading-s6 810ms step-end infinite}
+@keyframes nm-loading-s6{0%{opacity:0.16}55.556%{opacity:1}66.667%{opacity:0.45}77.778%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="loading"] .nm-s7{animation:nm-loading-s7 810ms step-end infinite}
+@keyframes nm-loading-s7{0%{opacity:0.16}66.667%{opacity:1}77.778%{opacity:0.45}88.889%{opacity:0.16}100%{opacity:0.16}}
+
+/* empty · 8 × 450 ms = 3600 ms · loop */
+.nm[data-state="empty"] .nm-bowl{opacity:0.3}
+.nm[data-state="empty"] .nm-s1{opacity:0.16}
+.nm[data-state="empty"] .nm-s2{opacity:0.16}
+.nm[data-state="empty"] .nm-s3{opacity:0.16}
+.nm[data-state="empty"] .nm-s4{opacity:0.16}
+.nm[data-state="empty"] .nm-s5{opacity:0.16}
+.nm[data-state="empty"] .nm-s6{opacity:0.16}
+.nm[data-state="empty"] .nm-s7{opacity:0.16}
+.nm[data-state="empty"] .nm-dot{animation:nm-empty-dot 3600ms step-end infinite}
+@keyframes nm-empty-dot{0%{opacity:1;transform:scale(0.6)}12.5%{opacity:0.8;transform:scale(0.6)}25%{opacity:0.55;transform:scale(0.6)}37.5%{opacity:0.35;transform:scale(0.6)}62.5%{opacity:0.55;transform:scale(0.6)}75%{opacity:0.8;transform:scale(0.6)}87.5%{opacity:1;transform:scale(0.6)}100%{opacity:1;transform:scale(0.6)}}
+
+/* relay-connecting · 12 × 110 ms = 1320 ms · loop */
+.nm[data-state="relay-connecting"] .nm-s1{animation:nm-r-connecting-s1 1320ms step-end infinite}
+@keyframes nm-r-connecting-s1{0%{opacity:1}8.333%{opacity:0.45}16.667%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="relay-connecting"] .nm-s2{animation:nm-r-connecting-s2 1320ms step-end infinite}
+@keyframes nm-r-connecting-s2{0%{opacity:0.45}8.333%{opacity:1}16.667%{opacity:0.45}25%{opacity:0.16}91.667%{opacity:1}100%{opacity:1}}
+.nm[data-state="relay-connecting"] .nm-s3{animation:nm-r-connecting-s3 1320ms step-end infinite}
+@keyframes nm-r-connecting-s3{0%{opacity:0.16}16.667%{opacity:1}25%{opacity:0.45}33.333%{opacity:0.16}83.333%{opacity:1}91.667%{opacity:0.45}100%{opacity:0.45}}
+.nm[data-state="relay-connecting"] .nm-s4{animation:nm-r-connecting-s4 1320ms step-end infinite}
+@keyframes nm-r-connecting-s4{0%{opacity:0.16}25%{opacity:1}33.333%{opacity:0.45}41.667%{opacity:0.16}75%{opacity:1}83.333%{opacity:0.45}91.667%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="relay-connecting"] .nm-s5{animation:nm-r-connecting-s5 1320ms step-end infinite}
+@keyframes nm-r-connecting-s5{0%{opacity:0.16}33.333%{opacity:1}41.667%{opacity:0.45}50%{opacity:0.16}66.667%{opacity:1}75%{opacity:0.45}83.333%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="relay-connecting"] .nm-s6{animation:nm-r-connecting-s6 1320ms step-end infinite}
+@keyframes nm-r-connecting-s6{0%{opacity:0.16}41.667%{opacity:1}50%{opacity:0.45}58.333%{opacity:1}66.667%{opacity:0.45}75%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="relay-connecting"] .nm-s7{animation:nm-r-connecting-s7 1320ms step-end infinite}
+@keyframes nm-r-connecting-s7{0%{opacity:0.16}50%{opacity:1}58.333%{opacity:0.45}66.667%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="relay-connecting"] .nm-dot{opacity:0.16;transform:scale(1)}
+
+/* relay-online · 12 × 60 ms = 720 ms · once, holds */
+.nm[data-state="relay-online"] .nm-s1{animation:nm-r-online-s1 720ms step-end 1 forwards}
+@keyframes nm-r-online-s1{0%{opacity:0.16}16.667%{opacity:1}100%{opacity:1}}
+.nm[data-state="relay-online"] .nm-s2{animation:nm-r-online-s2 720ms step-end 1 forwards}
+@keyframes nm-r-online-s2{0%{opacity:0.16}25%{opacity:1}100%{opacity:1}}
+.nm[data-state="relay-online"] .nm-s3{animation:nm-r-online-s3 720ms step-end 1 forwards}
+@keyframes nm-r-online-s3{0%{opacity:0.16}33.333%{opacity:1}100%{opacity:1}}
+.nm[data-state="relay-online"] .nm-s4{animation:nm-r-online-s4 720ms step-end 1 forwards}
+@keyframes nm-r-online-s4{0%{opacity:0.16}41.667%{opacity:1}100%{opacity:1}}
+.nm[data-state="relay-online"] .nm-s5{animation:nm-r-online-s5 720ms step-end 1 forwards}
+@keyframes nm-r-online-s5{0%{opacity:0.16}50%{opacity:1}100%{opacity:1}}
+.nm[data-state="relay-online"] .nm-s6{animation:nm-r-online-s6 720ms step-end 1 forwards}
+@keyframes nm-r-online-s6{0%{opacity:0.16}58.333%{opacity:1}100%{opacity:1}}
+.nm[data-state="relay-online"] .nm-s7{animation:nm-r-online-s7 720ms step-end 1 forwards}
+@keyframes nm-r-online-s7{0%{opacity:0.16}66.667%{opacity:1}100%{opacity:1}}
+.nm[data-state="relay-online"] .nm-dot{animation:nm-r-online-dot 720ms step-end 1 forwards}
+@keyframes nm-r-online-dot{0%{opacity:0.16;transform:scale(1)}75%{opacity:1;transform:scale(1.5)}83.333%{opacity:1;transform:scale(1.25)}91.667%{opacity:1;transform:scale(1)}100%{opacity:1;transform:scale(1)}}
+
+/* relay-degraded · 20 × 90 ms = 1800 ms · loop */
+.nm[data-state="relay-degraded"] .nm-dot{fill:var(--ui-warning)}
+.nm[data-state="relay-degraded"] .nm-s4{animation:nm-r-degraded-s4 1800ms step-end infinite}
+@keyframes nm-r-degraded-s4{0%{opacity:1}15%{opacity:0.16}20%{opacity:1}40%{opacity:0.16}50%{opacity:1}75%{opacity:0.16}80%{opacity:1}85%{opacity:0.16}90%{opacity:1}100%{opacity:1}}
+
+/* relay-offline · 25 × 120 ms = 3000 ms · loop */
+.nm[data-state="relay-offline"] .nm-bowl{opacity:0.16}
+.nm[data-state="relay-offline"] .nm-s1{opacity:0.16}
+.nm[data-state="relay-offline"] .nm-s2{opacity:0.16}
+.nm[data-state="relay-offline"] .nm-s3{opacity:0.16}
+.nm[data-state="relay-offline"] .nm-s4{opacity:0.16}
+.nm[data-state="relay-offline"] .nm-s5{opacity:0.16}
+.nm[data-state="relay-offline"] .nm-s6{opacity:0.16}
+.nm[data-state="relay-offline"] .nm-s7{opacity:0.16}
+.nm[data-state="relay-offline"] .nm-dot{animation:nm-r-offline-dot 3000ms step-end infinite}
+@keyframes nm-r-offline-dot{0%{opacity:0.7;transform:scale(1)}4%{opacity:0.16;transform:scale(1)}100%{opacity:0.16;transform:scale(1)}}
+
+/* call-outgoing · 30 × 100 ms = 3000 ms · loop */
+.nm[data-state="call-outgoing"] .nm-dot{animation:nm-c-outgoing-dot 3000ms step-end infinite}
+@keyframes nm-c-outgoing-dot{0%{opacity:1;transform:scale(1)}13.333%{opacity:0.16;transform:scale(1)}20%{opacity:1;transform:scale(1)}33.333%{opacity:0.16;transform:scale(1)}100%{opacity:0.16;transform:scale(1)}}
+.nm[data-state="call-outgoing"] .nm-r1{animation:nm-c-outgoing-r1 3000ms step-end infinite}
+@keyframes nm-c-outgoing-r1{0%{opacity:1;transform:scale(0.86)}3.333%{opacity:0.8;transform:scale(0.72)}6.667%{opacity:0.6;transform:scale(0.58)}10%{opacity:0.4;transform:scale(0.46)}13.333%{opacity:0.25;transform:scale(0.36)}16.667%{opacity:0}100%{opacity:0}}
+.nm[data-state="call-outgoing"] .nm-r2{animation:nm-c-outgoing-r2 3000ms step-end infinite}
+@keyframes nm-c-outgoing-r2{0%{opacity:0}20%{opacity:1;transform:scale(0.86)}23.333%{opacity:0.8;transform:scale(0.72)}26.667%{opacity:0.6;transform:scale(0.58)}30%{opacity:0.4;transform:scale(0.46)}33.333%{opacity:0.25;transform:scale(0.36)}36.667%{opacity:0}100%{opacity:0}}
+
+/* call-outgoing · compact · 30 × 100 ms = 3000 ms · loop */
+.nm[data-state="call-outgoing"][data-detail="compact"] .nm-bowl{opacity:1;animation:none}
+.nm[data-state="call-outgoing"][data-detail="compact"] .nm-fill{opacity:0;animation:none}
+.nm[data-state="call-outgoing"][data-detail="compact"] .nm-s1{opacity:1;animation:none}
+.nm[data-state="call-outgoing"][data-detail="compact"] .nm-s2{opacity:1;animation:none}
+.nm[data-state="call-outgoing"][data-detail="compact"] .nm-s3{opacity:1;animation:none}
+.nm[data-state="call-outgoing"][data-detail="compact"] .nm-s4{opacity:1;animation:none}
+.nm[data-state="call-outgoing"][data-detail="compact"] .nm-s5{opacity:1;animation:none}
+.nm[data-state="call-outgoing"][data-detail="compact"] .nm-s6{opacity:1;animation:none}
+.nm[data-state="call-outgoing"][data-detail="compact"] .nm-s7{opacity:1;animation:none}
+.nm[data-state="call-outgoing"][data-detail="compact"] .nm-dot{animation:nm-c-outgoing-c-dot 3000ms step-end infinite}
+@keyframes nm-c-outgoing-c-dot{0%{opacity:1;transform:scale(1)}13.333%{opacity:0.16;transform:scale(1)}20%{opacity:1;transform:scale(1)}33.333%{opacity:0.16;transform:scale(1)}100%{opacity:0.16;transform:scale(1)}}
+.nm[data-state="call-outgoing"][data-detail="compact"] .nm-packet{opacity:0;animation:none}
+.nm[data-state="call-outgoing"][data-detail="compact"] .nm-r1{opacity:0;animation:none}
+.nm[data-state="call-outgoing"][data-detail="compact"] .nm-r2{opacity:0;animation:none}
+
+/* call-incoming · 16 × 75 ms = 1200 ms · loop */
+.nm[data-state="call-incoming"] .nm-dot{animation:nm-c-incoming-dot 1200ms step-end infinite}
+@keyframes nm-c-incoming-dot{0%{opacity:1;transform:scale(1)}31.25%{opacity:1;transform:scale(1.3)}37.5%{opacity:1;transform:scale(1)}50%{opacity:1;transform:scale(1.3)}56.25%{opacity:1;transform:scale(1)}100%{opacity:1;transform:scale(1)}}
+.nm[data-state="call-incoming"] .nm-r1{animation:nm-c-incoming-r1 1200ms step-end infinite}
+@keyframes nm-c-incoming-r1{0%{opacity:0.35;transform:scale(0.32)}6.25%{opacity:0.5;transform:scale(0.46)}12.5%{opacity:0.65;transform:scale(0.6)}18.75%{opacity:0.8;transform:scale(0.74)}25%{opacity:1;transform:scale(0.88)}31.25%{opacity:0}100%{opacity:0}}
+.nm[data-state="call-incoming"] .nm-r2{animation:nm-c-incoming-r2 1200ms step-end infinite}
+@keyframes nm-c-incoming-r2{0%{opacity:0}18.75%{opacity:0.35;transform:scale(0.32)}25%{opacity:0.5;transform:scale(0.46)}31.25%{opacity:0.65;transform:scale(0.6)}37.5%{opacity:0.8;transform:scale(0.74)}43.75%{opacity:1;transform:scale(0.88)}50%{opacity:0}100%{opacity:0}}
+
+/* call-incoming · compact · 16 × 75 ms = 1200 ms · loop */
+.nm[data-state="call-incoming"][data-detail="compact"] .nm-bowl{opacity:1;animation:none}
+.nm[data-state="call-incoming"][data-detail="compact"] .nm-fill{opacity:0;animation:none}
+.nm[data-state="call-incoming"][data-detail="compact"] .nm-s1{animation:nm-c-incoming-c-s1 1200ms step-end infinite}
+@keyframes nm-c-incoming-c-s1{0%{opacity:1}12.5%{opacity:0.16}25%{opacity:1}37.5%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-incoming"][data-detail="compact"] .nm-s2{animation:nm-c-incoming-c-s2 1200ms step-end infinite}
+@keyframes nm-c-incoming-c-s2{0%{opacity:1}12.5%{opacity:0.16}25%{opacity:1}37.5%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-incoming"][data-detail="compact"] .nm-s3{animation:nm-c-incoming-c-s3 1200ms step-end infinite}
+@keyframes nm-c-incoming-c-s3{0%{opacity:1}12.5%{opacity:0.16}25%{opacity:1}37.5%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-incoming"][data-detail="compact"] .nm-s4{animation:nm-c-incoming-c-s4 1200ms step-end infinite}
+@keyframes nm-c-incoming-c-s4{0%{opacity:1}12.5%{opacity:0.16}25%{opacity:1}37.5%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-incoming"][data-detail="compact"] .nm-s5{animation:nm-c-incoming-c-s5 1200ms step-end infinite}
+@keyframes nm-c-incoming-c-s5{0%{opacity:1}12.5%{opacity:0.16}25%{opacity:1}37.5%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-incoming"][data-detail="compact"] .nm-s6{animation:nm-c-incoming-c-s6 1200ms step-end infinite}
+@keyframes nm-c-incoming-c-s6{0%{opacity:1}12.5%{opacity:0.16}25%{opacity:1}37.5%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-incoming"][data-detail="compact"] .nm-s7{animation:nm-c-incoming-c-s7 1200ms step-end infinite}
+@keyframes nm-c-incoming-c-s7{0%{opacity:1}12.5%{opacity:0.16}25%{opacity:1}37.5%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-incoming"][data-detail="compact"] .nm-dot{opacity:1;transform:scale(1);animation:none}
+.nm[data-state="call-incoming"][data-detail="compact"] .nm-packet{opacity:0;animation:none}
+.nm[data-state="call-incoming"][data-detail="compact"] .nm-r1{opacity:0;animation:none}
+.nm[data-state="call-incoming"][data-detail="compact"] .nm-r2{opacity:0;animation:none}
+
+/* call-connecting · 10 × 100 ms = 1000 ms · loop */
+.nm[data-state="call-connecting"] .nm-s1{animation:nm-c-connecting-s1 1000ms step-end infinite}
+@keyframes nm-c-connecting-s1{0%{opacity:1}80%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-connecting"] .nm-s2{animation:nm-c-connecting-s2 1000ms step-end infinite}
+@keyframes nm-c-connecting-s2{0%{opacity:0.16}10%{opacity:1}80%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-connecting"] .nm-s3{animation:nm-c-connecting-s3 1000ms step-end infinite}
+@keyframes nm-c-connecting-s3{0%{opacity:0.16}20%{opacity:1}80%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-connecting"] .nm-s4{animation:nm-c-connecting-s4 1000ms step-end infinite}
+@keyframes nm-c-connecting-s4{0%{opacity:0.16}30%{opacity:1}80%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-connecting"] .nm-s5{animation:nm-c-connecting-s5 1000ms step-end infinite}
+@keyframes nm-c-connecting-s5{0%{opacity:0.16}20%{opacity:1}80%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-connecting"] .nm-s6{animation:nm-c-connecting-s6 1000ms step-end infinite}
+@keyframes nm-c-connecting-s6{0%{opacity:0.16}10%{opacity:1}80%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-connecting"] .nm-s7{animation:nm-c-connecting-s7 1000ms step-end infinite}
+@keyframes nm-c-connecting-s7{0%{opacity:1}80%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-connecting"] .nm-dot{animation:nm-c-connecting-dot 1000ms step-end infinite}
+@keyframes nm-c-connecting-dot{0%{opacity:0.16;transform:scale(1)}40%{opacity:1;transform:scale(1.4)}50%{opacity:1;transform:scale(1.15)}60%{opacity:1;transform:scale(1)}80%{opacity:0.16;transform:scale(1)}100%{opacity:0.16;transform:scale(1)}}
+
+/* call-active · 40 × 100 ms = 4000 ms · loop */
+.nm[data-state="call-active"] .nm-dot{animation:nm-c-active-dot 4000ms step-end infinite}
+@keyframes nm-c-active-dot{0%{opacity:0.35;transform:scale(1)}2.5%{opacity:1;transform:scale(1)}100%{opacity:1;transform:scale(1)}}
+
+/* call-muted · 1 × 1000 ms = 1000 ms · loop */
+.nm[data-state="call-muted"] .nm-dot{opacity:0.16;transform:scale(1)}
+
+/* call-reconnecting · 8 × 125 ms = 1000 ms · loop */
+.nm[data-state="call-reconnecting"] .nm-dot{fill:var(--ui-warning)}
+.nm[data-state="call-reconnecting"] .nm-s1{animation:nm-c-reconnecting-s1 1000ms step-end infinite}
+@keyframes nm-c-reconnecting-s1{0%{opacity:0.16}50%{opacity:1}100%{opacity:1}}
+.nm[data-state="call-reconnecting"] .nm-s2{animation:nm-c-reconnecting-s2 1000ms step-end infinite}
+@keyframes nm-c-reconnecting-s2{0%{opacity:0.16}37.5%{opacity:1}100%{opacity:1}}
+.nm[data-state="call-reconnecting"] .nm-s3{animation:nm-c-reconnecting-s3 1000ms step-end infinite}
+@keyframes nm-c-reconnecting-s3{0%{opacity:0.16}25%{opacity:1}100%{opacity:1}}
+.nm[data-state="call-reconnecting"] .nm-s4{animation:nm-c-reconnecting-s4 1000ms step-end infinite}
+@keyframes nm-c-reconnecting-s4{0%{opacity:0.16}12.5%{opacity:1}100%{opacity:1}}
+.nm[data-state="call-reconnecting"] .nm-s5{animation:nm-c-reconnecting-s5 1000ms step-end infinite}
+@keyframes nm-c-reconnecting-s5{0%{opacity:0.16}25%{opacity:1}100%{opacity:1}}
+.nm[data-state="call-reconnecting"] .nm-s6{animation:nm-c-reconnecting-s6 1000ms step-end infinite}
+@keyframes nm-c-reconnecting-s6{0%{opacity:0.16}37.5%{opacity:1}100%{opacity:1}}
+.nm[data-state="call-reconnecting"] .nm-s7{animation:nm-c-reconnecting-s7 1000ms step-end infinite}
+@keyframes nm-c-reconnecting-s7{0%{opacity:0.16}50%{opacity:1}100%{opacity:1}}
+.nm[data-state="call-reconnecting"] .nm-dot{animation:nm-c-reconnecting-dot 1000ms step-end infinite}
+@keyframes nm-c-reconnecting-dot{0%{opacity:1;transform:scale(1)}25%{opacity:0.16;transform:scale(1)}50%{opacity:1;transform:scale(1)}75%{opacity:0.16;transform:scale(1)}100%{opacity:0.16;transform:scale(1)}}
+
+/* call-ended · 14 × 70 ms = 980 ms · once, holds */
+.nm[data-state="call-ended"] .nm-bowl{animation:nm-c-ended-bowl 980ms step-end 1 forwards}
+@keyframes nm-c-ended-bowl{0%{opacity:1}92.857%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-ended"] .nm-s1{animation:nm-c-ended-s1 980ms step-end 1 forwards}
+@keyframes nm-c-ended-s1{0%{opacity:1}64.286%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-ended"] .nm-s2{animation:nm-c-ended-s2 980ms step-end 1 forwards}
+@keyframes nm-c-ended-s2{0%{opacity:1}57.143%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-ended"] .nm-s3{animation:nm-c-ended-s3 980ms step-end 1 forwards}
+@keyframes nm-c-ended-s3{0%{opacity:1}50%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-ended"] .nm-s4{animation:nm-c-ended-s4 980ms step-end 1 forwards}
+@keyframes nm-c-ended-s4{0%{opacity:1}42.857%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-ended"] .nm-s5{animation:nm-c-ended-s5 980ms step-end 1 forwards}
+@keyframes nm-c-ended-s5{0%{opacity:1}35.714%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-ended"] .nm-s6{animation:nm-c-ended-s6 980ms step-end 1 forwards}
+@keyframes nm-c-ended-s6{0%{opacity:1}28.571%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-ended"] .nm-s7{animation:nm-c-ended-s7 980ms step-end 1 forwards}
+@keyframes nm-c-ended-s7{0%{opacity:1}21.429%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="call-ended"] .nm-dot{animation:nm-c-ended-dot 980ms step-end 1 forwards}
+@keyframes nm-c-ended-dot{0%{opacity:1;transform:scale(1)}71.429%{opacity:1;transform:scale(0.6)}78.571%{opacity:1;transform:scale(0.3)}85.714%{opacity:0.16;transform:scale(1)}100%{opacity:0.16;transform:scale(1)}}
+
+/* path-direct · 14 × 70 ms = 980 ms · loop */
+.nm[data-state="path-direct"] .nm-dot{animation:nm-p-direct-dot 980ms step-end infinite}
+@keyframes nm-p-direct-dot{0%{opacity:1;transform:scale(1)}21.429%{opacity:1;transform:scale(1.3)}28.571%{opacity:1;transform:scale(1)}100%{opacity:1;transform:scale(1)}}
+.nm[data-state="path-direct"] .nm-packet{animation:nm-p-direct-packet 980ms step-end infinite}
+@keyframes nm-p-direct-packet{0%{opacity:1;transform:translate(-8.25px,0px)}7.143%{opacity:1;transform:translate(-5.5px,0px)}14.286%{opacity:1;transform:translate(-2.75px,0px)}21.429%{opacity:0}28.571%{opacity:1;transform:translate(2.75px,0px)}35.714%{opacity:1;transform:translate(5.5px,0px)}42.857%{opacity:1;transform:translate(8.25px,0px)}50%{opacity:0}100%{opacity:0}}
+
+/* path-direct · compact · 14 × 70 ms = 980 ms · loop */
+.nm[data-state="path-direct"][data-detail="compact"] .nm-bowl{opacity:1;animation:none}
+.nm[data-state="path-direct"][data-detail="compact"] .nm-fill{opacity:0;animation:none}
+.nm[data-state="path-direct"][data-detail="compact"] .nm-s1{opacity:1;animation:none}
+.nm[data-state="path-direct"][data-detail="compact"] .nm-s2{opacity:1;animation:none}
+.nm[data-state="path-direct"][data-detail="compact"] .nm-s3{opacity:1;animation:none}
+.nm[data-state="path-direct"][data-detail="compact"] .nm-s4{opacity:1;animation:none}
+.nm[data-state="path-direct"][data-detail="compact"] .nm-s5{opacity:1;animation:none}
+.nm[data-state="path-direct"][data-detail="compact"] .nm-s6{opacity:1;animation:none}
+.nm[data-state="path-direct"][data-detail="compact"] .nm-s7{opacity:1;animation:none}
+.nm[data-state="path-direct"][data-detail="compact"] .nm-dot{opacity:1;transform:scale(1);animation:none}
+.nm[data-state="path-direct"][data-detail="compact"] .nm-packet{opacity:0;animation:none}
+.nm[data-state="path-direct"][data-detail="compact"] .nm-r1{opacity:0;animation:none}
+.nm[data-state="path-direct"][data-detail="compact"] .nm-r2{opacity:0;animation:none}
+
+/* path-relayed · 14 × 90 ms = 1260 ms · loop */
+.nm[data-state="path-relayed"] .nm-s4{animation:nm-p-relayed-s4 1260ms step-end infinite}
+@keyframes nm-p-relayed-s4{0%{opacity:1}28.571%{opacity:0.16}35.714%{opacity:1}100%{opacity:1}}
+.nm[data-state="path-relayed"] .nm-packet{animation:nm-p-relayed-packet 1260ms step-end infinite}
+@keyframes nm-p-relayed-packet{0%{opacity:1;transform:translate(-8.25px,0px)}7.143%{opacity:1;transform:translate(-5.5px,-2.6px)}14.286%{opacity:1;transform:translate(-2.75px,-5.2px)}21.429%{opacity:1;transform:translate(0px,-7.6px)}42.857%{opacity:1;transform:translate(2.75px,-5.2px)}50%{opacity:1;transform:translate(5.5px,-2.6px)}57.143%{opacity:1;transform:translate(8.25px,0px)}64.286%{opacity:0}100%{opacity:0}}
+
+/* path-relayed · compact · 14 × 90 ms = 1260 ms · loop */
+.nm[data-state="path-relayed"][data-detail="compact"] .nm-bowl{opacity:1;animation:none}
+.nm[data-state="path-relayed"][data-detail="compact"] .nm-fill{opacity:0;animation:none}
+.nm[data-state="path-relayed"][data-detail="compact"] .nm-s1{opacity:1;animation:none}
+.nm[data-state="path-relayed"][data-detail="compact"] .nm-s2{opacity:1;animation:none}
+.nm[data-state="path-relayed"][data-detail="compact"] .nm-s3{opacity:1;animation:none}
+.nm[data-state="path-relayed"][data-detail="compact"] .nm-s4{animation:nm-p-relayed-c-s4 1260ms step-end infinite}
+@keyframes nm-p-relayed-c-s4{0%{opacity:0.16}7.143%{opacity:1}14.286%{opacity:0.16}21.429%{opacity:1}100%{opacity:1}}
+.nm[data-state="path-relayed"][data-detail="compact"] .nm-s5{opacity:1;animation:none}
+.nm[data-state="path-relayed"][data-detail="compact"] .nm-s6{opacity:1;animation:none}
+.nm[data-state="path-relayed"][data-detail="compact"] .nm-s7{opacity:1;animation:none}
+.nm[data-state="path-relayed"][data-detail="compact"] .nm-dot{opacity:1;transform:scale(1);animation:none}
+.nm[data-state="path-relayed"][data-detail="compact"] .nm-packet{opacity:0;animation:none}
+.nm[data-state="path-relayed"][data-detail="compact"] .nm-r1{opacity:0;animation:none}
+.nm[data-state="path-relayed"][data-detail="compact"] .nm-r2{opacity:0;animation:none}
+
+/* verifying · 20 × 80 ms = 1600 ms · once, holds */
+.nm[data-state="verifying"] .nm-s1{animation:nm-verifying-s1 1600ms step-end 1 forwards}
+@keyframes nm-verifying-s1{0%{opacity:1}15%{opacity:0.16}35%{opacity:1}40%{opacity:0.16}50%{opacity:1}100%{opacity:1}}
+.nm[data-state="verifying"] .nm-s2{animation:nm-verifying-s2 1600ms step-end 1 forwards}
+@keyframes nm-verifying-s2{0%{opacity:1}5%{opacity:0.16}20%{opacity:1}25%{opacity:0.16}30%{opacity:1}35%{opacity:0.16}45%{opacity:1}100%{opacity:1}}
+.nm[data-state="verifying"] .nm-s3{animation:nm-verifying-s3 1600ms step-end 1 forwards}
+@keyframes nm-verifying-s3{0%{opacity:0.16}25%{opacity:1}30%{opacity:0.16}35%{opacity:1}40%{opacity:0.16}45%{opacity:1}50%{opacity:0.16}55%{opacity:1}100%{opacity:1}}
+.nm[data-state="verifying"] .nm-s4{animation:nm-verifying-s4 1600ms step-end 1 forwards}
+@keyframes nm-verifying-s4{0%{opacity:0.16}5%{opacity:1}10%{opacity:0.16}15%{opacity:1}25%{opacity:0.16}40%{opacity:1}45%{opacity:0.16}50%{opacity:1}55%{opacity:0.16}60%{opacity:1}100%{opacity:1}}
+.nm[data-state="verifying"] .nm-s5{animation:nm-verifying-s5 1600ms step-end 1 forwards}
+@keyframes nm-verifying-s5{0%{opacity:0.16}5%{opacity:1}15%{opacity:0.16}25%{opacity:1}35%{opacity:0.16}40%{opacity:1}50%{opacity:0.16}55%{opacity:1}100%{opacity:1}}
+.nm[data-state="verifying"] .nm-s6{animation:nm-verifying-s6 1600ms step-end 1 forwards}
+@keyframes nm-verifying-s6{0%{opacity:1}20%{opacity:0.16}35%{opacity:1}40%{opacity:0.16}75%{opacity:1}100%{opacity:1}}
+.nm[data-state="verifying"] .nm-s7{animation:nm-verifying-s7 1600ms step-end 1 forwards}
+@keyframes nm-verifying-s7{0%{opacity:1}10%{opacity:0.16}15%{opacity:1}20%{opacity:0.16}30%{opacity:1}45%{opacity:0.16}50%{opacity:1}75%{opacity:0.16}80%{opacity:1}100%{opacity:1}}
+.nm[data-state="verifying"] .nm-dot{animation:nm-verifying-dot 1600ms step-end 1 forwards}
+@keyframes nm-verifying-dot{0%{opacity:0.16;transform:scale(1)}85%{opacity:1;transform:scale(1.4)}90%{opacity:1;transform:scale(1.15)}95%{opacity:1;transform:scale(1)}100%{opacity:1;transform:scale(1)}}
+
+/* success · 4 × 70 ms = 280 ms · once, holds */
+.nm[data-state="success"] .nm-s1{animation:nm-success-s1 280ms step-end 1 forwards}
+@keyframes nm-success-s1{0%{opacity:0.16}25%{opacity:1}50%{opacity:0.16}75%{opacity:1}100%{opacity:1}}
+.nm[data-state="success"] .nm-s2{animation:nm-success-s2 280ms step-end 1 forwards}
+@keyframes nm-success-s2{0%{opacity:0.16}25%{opacity:1}50%{opacity:0.16}75%{opacity:1}100%{opacity:1}}
+.nm[data-state="success"] .nm-s3{animation:nm-success-s3 280ms step-end 1 forwards}
+@keyframes nm-success-s3{0%{opacity:0.16}25%{opacity:1}50%{opacity:0.16}75%{opacity:1}100%{opacity:1}}
+.nm[data-state="success"] .nm-s4{animation:nm-success-s4 280ms step-end 1 forwards}
+@keyframes nm-success-s4{0%{opacity:0.16}25%{opacity:1}50%{opacity:0.16}75%{opacity:1}100%{opacity:1}}
+.nm[data-state="success"] .nm-s5{animation:nm-success-s5 280ms step-end 1 forwards}
+@keyframes nm-success-s5{0%{opacity:0.16}25%{opacity:1}50%{opacity:0.16}75%{opacity:1}100%{opacity:1}}
+.nm[data-state="success"] .nm-s6{animation:nm-success-s6 280ms step-end 1 forwards}
+@keyframes nm-success-s6{0%{opacity:0.16}25%{opacity:1}50%{opacity:0.16}75%{opacity:1}100%{opacity:1}}
+.nm[data-state="success"] .nm-s7{animation:nm-success-s7 280ms step-end 1 forwards}
+@keyframes nm-success-s7{0%{opacity:0.16}25%{opacity:1}50%{opacity:0.16}75%{opacity:1}100%{opacity:1}}
+.nm[data-state="success"] .nm-dot{animation:nm-success-dot 280ms step-end 1 forwards}
+@keyframes nm-success-dot{0%{opacity:0.16;transform:scale(1)}25%{opacity:1;transform:scale(1.6)}50%{opacity:1;transform:scale(1.3)}75%{opacity:1;transform:scale(1)}100%{opacity:1;transform:scale(1)}}
+
+/* error · 7 × 110 ms = 770 ms · once, holds */
+.nm[data-state="error"] .nm-dot{fill:var(--ui-error)}
+.nm[data-state="error"] .nm-s1{animation:nm-error-s1 770ms step-end 1 forwards}
+@keyframes nm-error-s1{0%{opacity:1}14.286%{opacity:0.16}28.571%{opacity:1}42.857%{opacity:0.16}57.143%{opacity:1}71.429%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="error"] .nm-s2{animation:nm-error-s2 770ms step-end 1 forwards}
+@keyframes nm-error-s2{0%{opacity:0.16}14.286%{opacity:1}28.571%{opacity:0.16}42.857%{opacity:1}57.143%{opacity:0.16}71.429%{opacity:1}85.714%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="error"] .nm-s3{animation:nm-error-s3 770ms step-end 1 forwards}
+@keyframes nm-error-s3{0%{opacity:1}14.286%{opacity:0.16}28.571%{opacity:1}42.857%{opacity:0.16}57.143%{opacity:1}71.429%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="error"] .nm-s4{animation:nm-error-s4 770ms step-end 1 forwards}
+@keyframes nm-error-s4{0%{opacity:0.16}14.286%{opacity:1}28.571%{opacity:0.16}42.857%{opacity:1}57.143%{opacity:0.16}71.429%{opacity:1}85.714%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="error"] .nm-s5{animation:nm-error-s5 770ms step-end 1 forwards}
+@keyframes nm-error-s5{0%{opacity:1}14.286%{opacity:0.16}28.571%{opacity:1}42.857%{opacity:0.16}57.143%{opacity:1}71.429%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="error"] .nm-s6{animation:nm-error-s6 770ms step-end 1 forwards}
+@keyframes nm-error-s6{0%{opacity:0.16}14.286%{opacity:1}28.571%{opacity:0.16}42.857%{opacity:1}57.143%{opacity:0.16}71.429%{opacity:1}85.714%{opacity:0.16}100%{opacity:0.16}}
+.nm[data-state="error"] .nm-s7{animation:nm-error-s7 770ms step-end 1 forwards}
+@keyframes nm-error-s7{0%{opacity:1}14.286%{opacity:0.16}28.571%{opacity:1}42.857%{opacity:0.16}57.143%{opacity:1}71.429%{opacity:0.16}100%{opacity:0.16}}
+
+@media (prefers-reduced-motion:reduce){
+  .nm *{animation:none!important}
+  .nm[data-state="boot"][data-detail] .nm-dot{opacity:0.16;transform:scale(1)}
+  .nm[data-state="loading"][data-detail] .nm-bowl{opacity:1}
+  .nm[data-state="loading"][data-detail] .nm-s2{opacity:0.16}
+  .nm[data-state="loading"][data-detail] .nm-s3{opacity:0.16}
+  .nm[data-state="loading"][data-detail] .nm-s5{opacity:0.16}
+  .nm[data-state="loading"][data-detail] .nm-s6{opacity:0.16}
+  .nm[data-state="empty"][data-detail] .nm-bowl{opacity:0.3}
+  .nm[data-state="empty"][data-detail] .nm-s1{opacity:0.16}
+  .nm[data-state="empty"][data-detail] .nm-s2{opacity:0.16}
+  .nm[data-state="empty"][data-detail] .nm-s3{opacity:0.16}
+  .nm[data-state="empty"][data-detail] .nm-s4{opacity:0.16}
+  .nm[data-state="empty"][data-detail] .nm-s5{opacity:0.16}
+  .nm[data-state="empty"][data-detail] .nm-s6{opacity:0.16}
+  .nm[data-state="empty"][data-detail] .nm-s7{opacity:0.16}
+  .nm[data-state="empty"][data-detail] .nm-dot{opacity:1;transform:scale(0.6)}
+  .nm[data-state="relay-connecting"][data-detail] .nm-s2{opacity:0.16}
+  .nm[data-state="relay-connecting"][data-detail] .nm-s4{opacity:0.16}
+  .nm[data-state="relay-connecting"][data-detail] .nm-s6{opacity:0.16}
+  .nm[data-state="relay-connecting"][data-detail] .nm-dot{opacity:0.16;transform:scale(1)}
+  .nm[data-state="relay-degraded"][data-detail] .nm-dot{fill:var(--ui-warning)}
+  .nm[data-state="relay-degraded"][data-detail] .nm-s4{opacity:0.16}
+  .nm[data-state="relay-offline"][data-detail] .nm-bowl{opacity:0.16}
+  .nm[data-state="relay-offline"][data-detail] .nm-s1{opacity:0.16}
+  .nm[data-state="relay-offline"][data-detail] .nm-s2{opacity:0.16}
+  .nm[data-state="relay-offline"][data-detail] .nm-s3{opacity:0.16}
+  .nm[data-state="relay-offline"][data-detail] .nm-s4{opacity:0.16}
+  .nm[data-state="relay-offline"][data-detail] .nm-s5{opacity:0.16}
+  .nm[data-state="relay-offline"][data-detail] .nm-s6{opacity:0.16}
+  .nm[data-state="relay-offline"][data-detail] .nm-s7{opacity:0.16}
+  .nm[data-state="relay-offline"][data-detail] .nm-dot{opacity:0.16;transform:scale(1)}
+  .nm[data-state="call-outgoing"][data-detail] .nm-r1{opacity:0.6;transform:scale(0.58)}
+  .nm[data-state="call-incoming"][data-detail] .nm-r1{opacity:0.5;transform:scale(0.46)}
+  .nm[data-state="call-incoming"][data-detail] .nm-r2{opacity:0.85;transform:scale(0.72)}
+  .nm[data-state="call-connecting"][data-detail] .nm-s2{opacity:0.16}
+  .nm[data-state="call-connecting"][data-detail] .nm-s3{opacity:0.16}
+  .nm[data-state="call-connecting"][data-detail] .nm-s4{opacity:0.16}
+  .nm[data-state="call-connecting"][data-detail] .nm-s5{opacity:0.16}
+  .nm[data-state="call-connecting"][data-detail] .nm-s6{opacity:0.16}
+  .nm[data-state="call-connecting"][data-detail] .nm-dot{opacity:0.16;transform:scale(1)}
+  .nm[data-state="call-muted"][data-detail] .nm-dot{opacity:0.16;transform:scale(1)}
+  .nm[data-state="call-reconnecting"][data-detail] .nm-dot{fill:var(--ui-warning)}
+  .nm[data-state="call-reconnecting"][data-detail] .nm-s1{opacity:0.16}
+  .nm[data-state="call-reconnecting"][data-detail] .nm-s2{opacity:0.16}
+  .nm[data-state="call-reconnecting"][data-detail] .nm-s3{opacity:0.16}
+  .nm[data-state="call-reconnecting"][data-detail] .nm-s5{opacity:0.16}
+  .nm[data-state="call-reconnecting"][data-detail] .nm-s6{opacity:0.16}
+  .nm[data-state="call-reconnecting"][data-detail] .nm-s7{opacity:0.16}
+  .nm[data-state="call-ended"][data-detail] .nm-bowl{opacity:0.16}
+  .nm[data-state="call-ended"][data-detail] .nm-s1{opacity:0.16}
+  .nm[data-state="call-ended"][data-detail] .nm-s2{opacity:0.16}
+  .nm[data-state="call-ended"][data-detail] .nm-s3{opacity:0.16}
+  .nm[data-state="call-ended"][data-detail] .nm-s4{opacity:0.16}
+  .nm[data-state="call-ended"][data-detail] .nm-s5{opacity:0.16}
+  .nm[data-state="call-ended"][data-detail] .nm-s6{opacity:0.16}
+  .nm[data-state="call-ended"][data-detail] .nm-s7{opacity:0.16}
+  .nm[data-state="call-ended"][data-detail] .nm-dot{opacity:0.16;transform:scale(1)}
+  .nm[data-state="path-relayed"][data-detail] .nm-s4{opacity:0.45}
+  .nm[data-state="verifying"][data-detail] .nm-s2{opacity:0.16}
+  .nm[data-state="verifying"][data-detail] .nm-s3{opacity:0.16}
+  .nm[data-state="verifying"][data-detail] .nm-s5{opacity:0.16}
+  .nm[data-state="verifying"][data-detail] .nm-dot{opacity:0.16;transform:scale(1)}
+  .nm[data-state="error"][data-detail] .nm-dot{fill:var(--ui-error)}
+  .nm[data-state="error"][data-detail] .nm-s1{opacity:0.16}
+  .nm[data-state="error"][data-detail] .nm-s2{opacity:0.16}
+  .nm[data-state="error"][data-detail] .nm-s3{opacity:0.16}
+  .nm[data-state="error"][data-detail] .nm-s4{opacity:0.16}
+  .nm[data-state="error"][data-detail] .nm-s5{opacity:0.16}
+  .nm[data-state="error"][data-detail] .nm-s6{opacity:0.16}
+  .nm[data-state="error"][data-detail] .nm-s7{opacity:0.16}
+}
+
+/* ── reduced motion, value states (hand-written) ─────────────────────────── */
+/* transfer and update still follow their value (the cursor sits half-lit
+   from its inline style); the speaking meter is off and the level ignored. */
+@media (prefers-reduced-motion: reduce) {
+  .nm[data-state="call-speaking"][data-detail] .nm-seg { opacity: 1 !important; }
+  .nm[data-state="call-speaking"][data-detail] .nm-dot { transform: none !important; }
+}

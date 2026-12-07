@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "@nuxt/ui";
+@import "./nafaq-mark.css";
 
 /* ═══════════════════════════════════════════════════════════════════════════
    NAFAQ · TE-01 — the palette is Nuxt UI neutral + violet, unchanged. The
