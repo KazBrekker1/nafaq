@@ -2,10 +2,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { AppSettings } from "~/composables/useSettings";
 import type { SettingSelectOption } from "~/components/SettingSelect.vue";
-import { relayStatusColor } from "~/utils/format";
+import type { LedColor } from "~/components/ui/StatusLed.vue";
 
 const { public: { appVersion } } = useRuntimeConfig();
-const { displayName, relayStatus, nodeError, shareTicket } = useCall();
+const { displayName, relayStatus, nodeError, shareTicket, nodeId } = useCall();
 const {
   irohVersion, storageBackend, retryRelay, exportIdentityBackup, importIdentityBackup, resetIdentity,
 } = useNodeRuntime();
@@ -27,11 +27,29 @@ async function onRetryRelay() {
   }
 }
 
+const relayLed = computed((): LedColor => {
+  switch (relayStatus.value) {
+    case "online": return "success";
+    case "degraded": return "warning";
+    case "offline": return "error";
+    default: return "primary";
+  }
+});
+
+// ── Node ID ───────────────────────────────────────────────
+// Grouped hex: the first and last groups are what people compare.
+const nodeIdGroups = computed(() => nodeId.value?.match(/.{1,4}/g) ?? []);
+const qrModalOpen = ref(false);
+const { copy: copyNodeIdText, copied: nodeIdCopied } = useClipboard();
+function copyNodeId() {
+  if (nodeId.value) copyNodeIdText(nodeId.value);
+}
+
 // ── Identity security ─────────────────────────────────────
 const storageLabel = computed(() => {
   switch (storageBackend.value) {
-    case "os_keychain": return "OS Keychain";
-    case "private_file": return "Private App Storage";
+    case "os_keychain": return "Keychain";
+    case "private_file": return "App storage";
     case null: return "—";
     default: return storageBackend.value;
   }
@@ -212,6 +230,7 @@ type SelectKey = "preferredMic" | "preferredCamera" | "preferredSpeaker" | "vide
 interface SelectField {
   key: SelectKey;
   label: string;
+  icon?: string;
   options: SettingSelectOption[];
   placeholder?: string;
   // Applies the choice to live media; "" means the system default.
@@ -226,22 +245,22 @@ const canPickSpeaker = typeof window !== "undefined" && (
 );
 
 const deviceFields = computed<SelectField[]>(() => [
-  { key: "preferredMic", label: "MICROPHONE", options: deviceOptions("audioinput", "Microphone"), placeholder: "— Default —", apply: v => media.switchMic(v) },
-  { key: "preferredCamera", label: "CAMERA", options: deviceOptions("videoinput", "Camera"), placeholder: "— Default —", apply: v => media.switchCamera(v) },
+  { key: "preferredMic", label: "Microphone", icon: "i-lucide-mic", options: deviceOptions("audioinput", "Microphone"), placeholder: "— Default —", apply: v => media.switchMic(v) },
+  { key: "preferredCamera", label: "Camera", icon: "i-lucide-video", options: deviceOptions("videoinput", "Camera"), placeholder: "— Default —", apply: v => media.switchCamera(v) },
   ...(canPickSpeaker
-    ? [{ key: "preferredSpeaker", label: "SPEAKER", options: deviceOptions("audiooutput", "Speaker"), placeholder: "— Default —" } satisfies SelectField]
+    ? [{ key: "preferredSpeaker", label: "Speaker", icon: "i-lucide-volume-2", options: deviceOptions("audiooutput", "Speaker"), placeholder: "— Default —" } satisfies SelectField]
     : []),
 ]);
 
 // ── Call Quality ─────────────────────────────────────────
 const qualityField: SelectField = {
   key: "videoQuality",
-  label: "VIDEO QUALITY",
+  label: "Video quality",
   options: [
-    { value: "auto", label: "AUTO" },
-    { value: "low", label: "LOW" },
-    { value: "medium", label: "MEDIUM" },
-    { value: "high", label: "HIGH" },
+    { value: "auto", label: "Auto" },
+    { value: "low", label: "Low" },
+    { value: "medium", label: "Med" },
+    { value: "high", label: "High" },
   ],
 };
 
@@ -253,229 +272,262 @@ onMounted(loadDevices);
 </script>
 
 <template>
-  <div class="min-h-full bg-default pb-4">
-    <!-- Header -->
-    <div class="border-b-2 border-(--ui-border-accented) px-6 py-4 sticky top-0 bg-default z-10">
-      <h1 class="text-sm font-black uppercase tracking-[4px] text-highlighted">Settings</h1>
-    </div>
+  <div class="mx-auto min-h-full max-w-2xl bg-default pb-6 md:border-x md:border-seam">
 
-    <div class="max-w-xl mx-auto">
+    <!-- ── 01 IDENTITY ── -->
+    <PanelSection :index="1" label="Identity" :meta="storageLabel" class="pt-4" header-class="px-4 mb-1">
+      <div class="divide-y divide-seam-soft border-b border-seam-soft">
 
-      <!-- ── IDENTITY ── -->
-      <section class="border-b-2 border-(--ui-border-accented)">
-        <div class="px-6 sm:px-8 py-4 border-b border-muted">
-          <p class="label">IDENTITY</p>
-        </div>
-
-        <!-- Display Name -->
-        <div class="px-6 sm:px-8 py-5 border-b border-muted">
-          <p class="label mb-2">DISPLAY NAME</p>
+        <!-- Display name -->
+        <div class="px-4 pt-2 pb-3.5">
+          <p class="label mb-2">Display name</p>
           <NameInput v-model="displayName" />
         </div>
 
         <!-- Node ID -->
-        <div class="px-6 sm:px-8 py-5 border-b border-muted">
-          <p class="label mb-2">NODE ID</p>
-          <IdentityCard :show-name="false" />
+        <div class="px-4 py-3.5">
+          <div class="mb-2.5 flex items-center justify-between gap-2.5">
+            <p class="label">Node ID</p>
+            <div class="flex gap-1.5">
+              <UButton size="sm" color="neutral" icon="i-lucide-qr-code" label="QR" :disabled="!nodeId" @click="() => { qrModalOpen = true }" />
+              <UButton
+                size="sm"
+                :color="nodeIdCopied ? 'primary' : 'neutral'"
+                :icon="nodeIdCopied ? 'i-lucide-check' : 'i-lucide-copy'"
+                :label="nodeIdCopied ? 'Copied' : 'Copy'"
+                :aria-label="nodeIdCopied ? 'Node ID copied' : 'Copy node ID'"
+                :disabled="!nodeId"
+                @click="copyNodeId"
+              />
+            </div>
+          </div>
+          <LcdReadout :bezel="false" class="px-3 py-2.5 text-[12px] leading-[1.65] font-bold tracking-[0.08em] break-words select-text [word-spacing:0.25em]">
+            <template v-if="nodeIdGroups.length">
+              <span
+                v-for="(group, i) in nodeIdGroups"
+                :key="i"
+                :class="i === 0 || i === nodeIdGroups.length - 1 ? '' : 'text-lcd-dim'"
+              >{{ group }}{{ i < nodeIdGroups.length - 1 ? " " : "" }}</span>
+            </template>
+            <span v-else class="text-lcd-dim">—</span>
+          </LcdReadout>
         </div>
 
-        <!-- Relay Runtime -->
-        <div class="px-6 sm:px-8 py-5 border-b border-muted">
-          <div class="flex items-center justify-between gap-5 mb-2">
-            <div>
-              <p class="label mb-1">RELAY STATUS</p>
-              <p class="text-xs text-muted">Tickets are available when the project relay is online.</p>
-            </div>
-            <UBadge :color="relayStatusColor(relayStatus)" class="shrink-0">
-              {{ relayStatus.toUpperCase() }}
-            </UBadge>
-          </div>
-          <p class="text-[10px] text-muted">
-            {{ shareTicket ? "Share ticket ready" : "Share ticket unavailable until relay is online" }}
-          </p>
-          <p v-if="nodeError" class="text-[10px] text-error mt-1">
-            {{ nodeError }}
-          </p>
-          <UButton
-            v-if="relayTrouble"
-            class="mt-3"
-            size="xs"
-            variant="subtle"
-            color="warning"
-            icon="i-heroicons-arrow-path"
-            label="Retry relay"
-            :loading="relayRetrying"
-            @click="onRetryRelay"
-          />
+        <!-- Relay -->
+        <div class="px-4 py-3.5">
+          <p class="label mb-1">Relay</p>
+          <p class="mb-2.5 text-[12px] text-muted">Tickets are available when the project relay is online.</p>
+          <LcdReadout :bezel="false" class="flex min-h-[40px] items-center gap-2 px-3 py-1.5 text-[10px] font-bold tracking-[0.16em]">
+            <StatusLed :color="relayLed" :blink="relayStatus === 'starting' || relayStatus === 'connecting' || relayStatus === 'degraded'" />
+            <span class="uppercase">Relay {{ relayStatus }}</span>
+            <span class="flex-1" />
+            <span v-if="!relayTrouble" class="text-lcd-dim">{{ shareTicket ? "TICKET READY" : "NO TICKET" }}</span>
+            <UButton
+              v-else
+              size="xs"
+              color="neutral"
+              icon="i-lucide-refresh-cw"
+              label="Retry"
+              class="h-[26px]"
+              :loading="relayRetrying"
+              @click="onRetryRelay"
+            />
+          </LcdReadout>
+          <p v-if="!shareTicket" class="mt-2 text-[12px] text-muted">Share ticket unavailable until the relay is online.</p>
+          <p v-if="nodeError" class="mt-2 text-[12px] text-error" role="alert">{{ nodeError }}</p>
         </div>
 
-        <!-- Identity Security -->
-        <div class="px-6 sm:px-8 py-5 space-y-4">
-          <div class="flex items-center justify-between gap-5">
-            <div>
-              <p class="label mb-1">IDENTITY SECURITY</p>
-              <p class="text-xs text-muted">Your node ID stays the same across restarts. Back it up to move it to another device or recover it.</p>
-            </div>
-            <UBadge color="primary" variant="subtle" class="shrink-0">{{ storageLabel.toUpperCase() }}</UBadge>
+        <!-- Identity security -->
+        <div class="space-y-3 px-4 py-3.5">
+          <div>
+            <p class="label mb-1">Identity backup</p>
+            <p class="text-[12px] text-muted">Your node ID stays the same across restarts. Back it up to move it to another device or recover it.</p>
           </div>
 
-          <div class="flex flex-wrap gap-2">
-            <UButton size="sm" icon="i-heroicons-lock-closed" :variant="identityPanel === 'export' ? 'solid' : 'subtle'" label="Export backup" @click="openIdentityPanel('export')" />
-            <UButton size="sm" icon="i-heroicons-arrow-down-tray" color="neutral" :variant="identityPanel === 'import' ? 'solid' : 'subtle'" label="Import backup" @click="openIdentityPanel('import')" />
-            <UButton size="sm" icon="i-heroicons-arrow-path" color="error" :variant="identityPanel === 'reset' ? 'solid' : 'subtle'" label="Reset identity" @click="openIdentityPanel('reset')" />
+          <div class="flex gap-1.5">
+            <UButton
+              size="sm"
+              color="neutral"
+              icon="i-lucide-lock"
+              label="Export"
+              class="flex-1 justify-center"
+              :aria-pressed="identityPanel === 'export'"
+              aria-label="Export backup"
+              @click="openIdentityPanel('export')"
+            />
+            <UButton
+              size="sm"
+              color="neutral"
+              icon="i-lucide-download"
+              label="Import"
+              class="flex-1 justify-center"
+              :aria-pressed="identityPanel === 'import'"
+              aria-label="Import backup"
+              @click="openIdentityPanel('import')"
+            />
+            <UButton
+              size="sm"
+              color="error"
+              label="Reset"
+              class="flex-1 justify-center"
+              :aria-pressed="identityPanel === 'reset'"
+              aria-label="Reset identity"
+              @click="openIdentityPanel('reset')"
+            />
           </div>
 
           <!-- Export -->
-          <form v-if="identityPanel === 'export'" class="space-y-3 border-2 border-default p-4" @submit.prevent="onExport">
+          <form v-if="identityPanel === 'export'" class="space-y-3 rounded-md border border-(--nf-key-border) bg-module p-3.5" @submit.prevent="onExport">
             <template v-if="!exportedBackup">
-              <p class="text-[10px] text-muted">The backup is encrypted with this passphrase. Without it the backup can't be restored. There is no reset.</p>
-              <UInput v-model="exportPassphrase" type="password" autocomplete="new-password" :placeholder="`Passphrase (at least ${MIN_PASSPHRASE} characters)`" class="w-full" />
-              <UInput v-model="exportConfirm" type="password" autocomplete="new-password" placeholder="Repeat passphrase" class="w-full" />
-              <p v-if="exportConfirm && exportPassphrase !== exportConfirm" class="text-[10px] text-error">Passphrases don't match.</p>
-              <UButton type="submit" block label="Create encrypted backup" :loading="identityBusy" :disabled="!exportValid || identityBusy" />
+              <p class="text-[12px] text-muted">The backup is encrypted with this passphrase. Without it the backup can't be restored. There is no reset.</p>
+              <UInput v-model="exportPassphrase" type="password" autocomplete="new-password" :placeholder="`Passphrase (at least ${MIN_PASSPHRASE} characters)`" aria-label="Passphrase" class="w-full" />
+              <UInput v-model="exportConfirm" type="password" autocomplete="new-password" placeholder="Repeat passphrase" aria-label="Repeat passphrase" class="w-full" />
+              <p v-if="exportConfirm && exportPassphrase !== exportConfirm" class="text-[12px] text-error">Passphrases don't match.</p>
+              <UButton type="submit" variant="solid" block label="Create encrypted backup" :loading="identityBusy" :disabled="!exportValid || identityBusy" />
             </template>
             <template v-else>
-              <p class="label">YOUR BACKUP</p>
-              <p class="select-text break-all border-2 border-primary bg-elevated p-2 font-mono text-[10px] text-highlighted">{{ exportedBackup }}</p>
+              <p class="label">Your backup</p>
+              <LcdReadout :bezel="false" class="max-h-32 overflow-y-auto p-2.5 text-[10px] break-all select-text">{{ exportedBackup }}</LcdReadout>
               <UButton
                 block
-                :icon="backupCopied ? 'i-heroicons-check' : 'i-heroicons-clipboard-document'"
+                color="neutral"
+                :icon="backupCopied ? 'i-lucide-check' : 'i-lucide-copy'"
                 :label="backupCopied ? 'Copied' : 'Copy backup'"
                 @click="copyBackup(exportedBackup)"
               />
-              <p class="text-[10px] text-muted">Keep it somewhere safe, away from the passphrase.</p>
+              <p class="text-[12px] text-muted">Keep it somewhere safe, away from the passphrase.</p>
             </template>
           </form>
 
           <!-- Import -->
-          <form v-else-if="identityPanel === 'import'" class="space-y-3 border-2 border-default p-4" @submit.prevent="onImport">
-            <p class="text-[10px] text-warning">This replaces the identity on this device. Back up the current one first if you may need it again.</p>
-            <UTextarea v-model="importBackup" :rows="3" autoresize placeholder="nafaq-id-v1:..." class="w-full font-mono" />
-            <UInput v-model="importPassphrase" type="password" autocomplete="current-password" placeholder="Backup passphrase" class="w-full" />
-            <UButton type="submit" block label="Restore this identity" :loading="identityBusy" :disabled="!importValid || identityBusy" />
+          <form v-else-if="identityPanel === 'import'" class="space-y-3 rounded-md border border-(--nf-key-border) bg-module p-3.5" @submit.prevent="onImport">
+            <p class="text-[12px] text-warning">This replaces the identity on this device. Back up the current one first if you may need it again.</p>
+            <UTextarea v-model="importBackup" :rows="3" autoresize placeholder="nafaq-id-v1:..." aria-label="Backup" class="w-full font-mono" />
+            <UInput v-model="importPassphrase" type="password" autocomplete="current-password" placeholder="Backup passphrase" aria-label="Backup passphrase" class="w-full" />
+            <UButton type="submit" variant="solid" block label="Restore this identity" :loading="identityBusy" :disabled="!importValid || identityBusy" />
           </form>
 
           <!-- Reset -->
-          <form v-else-if="identityPanel === 'reset'" class="space-y-3 border-2 border-error/60 p-4" @submit.prevent="onReset">
-            <p class="text-[10px] text-error">This creates a brand-new node ID. Contacts will need to add you again. The current identity can only come back from a backup.</p>
-            <UInput v-model="resetConfirm" placeholder="Type RESET to confirm" class="w-full" />
-            <UButton type="submit" color="error" block label="Reset identity" :loading="identityBusy" :disabled="!resetValid || identityBusy" />
+          <form v-else-if="identityPanel === 'reset'" class="space-y-3 rounded-md border border-error/60 bg-module p-3.5" @submit.prevent="onReset">
+            <p class="text-[12px] text-error">This creates a brand-new node ID. Contacts will need to add you again. The current identity can only come back from a backup.</p>
+            <UInput v-model="resetConfirm" placeholder="Type RESET to confirm" aria-label="Type RESET to confirm" class="w-full" />
+            <UButton type="submit" color="error" variant="solid" block label="Reset identity" :loading="identityBusy" :disabled="!resetValid || identityBusy" />
           </form>
 
-          <UAlert v-if="identityError" color="error" variant="subtle" icon="i-heroicons-exclamation-triangle" :description="identityError" />
+          <UAlert v-if="identityError" color="error" variant="subtle" icon="i-lucide-triangle-alert" :description="identityError" />
         </div>
-      </section>
+      </div>
+    </PanelSection>
 
-      <!-- ── DEVICES ── -->
-      <section class="border-b-2 border-(--ui-border-accented)">
-        <div class="px-6 sm:px-8 py-4 border-b border-muted">
-          <p class="label">DEVICES</p>
-        </div>
-
+    <!-- ── 02 DEVICES ── -->
+    <PanelSection :index="2" label="Devices" class="pt-5" header-class="px-4 mb-1">
+      <div class="divide-y divide-seam-soft border-b border-seam-soft">
         <SettingSelect
-          v-for="(field, idx) in deviceFields"
+          v-for="field in deviceFields"
           :key="field.key"
-          class="px-6 sm:px-8 py-5"
-          :class="{ 'border-b border-muted': idx < deviceFields.length - 1 }"
+          class="px-4 py-3.5"
           :label="field.label"
+          :icon="field.icon"
           :options="field.options"
           :placeholder="field.placeholder"
           :model-value="settings[field.key] ?? ''"
           @update:model-value="onSelect(field, $event)"
         />
-      </section>
+      </div>
+    </PanelSection>
 
-      <!-- ── CALL QUALITY ── -->
-      <section class="border-b-2 border-(--ui-border-accented)">
-        <div class="px-6 sm:px-8 py-4 border-b border-muted">
-          <p class="label">CALL QUALITY</p>
-        </div>
-
-        <!-- Video Quality: segmented control. Pressing the active item would
+    <!-- ── 03 CALL QUALITY ── -->
+    <PanelSection :index="3" label="Call quality" class="pt-5" header-class="px-4 mb-1">
+      <div class="divide-y divide-seam-soft border-b border-seam-soft">
+        <!-- Video quality: segmented control. Pressing the active item would
              deselect it, so only non-empty values are saved. -->
-        <div class="px-6 sm:px-8 py-5 border-b border-muted">
+        <div class="px-4 pt-2 pb-3.5">
           <p id="video-quality-label" class="label mb-2">{{ qualityField.label }}</p>
           <UToggleGroup
             :model-value="settings.videoQuality"
             :items="qualityField.options"
-            attached
+            color="neutral"
             variant="subtle"
-            active-variant="solid"
+            active-color="primary"
+            active-variant="subtle"
+            size="sm"
             aria-labelledby="video-quality-label"
             class="flex w-full"
-            :ui="{ item: 'flex-1 justify-center' }"
+            :ui="{ item: 'h-[38px] flex-1 justify-center rounded-md data-[state=on]:translate-y-px data-[state=on]:bg-well data-[state=on]:shadow-(--nf-key-pressed)' }"
             @update:model-value="(value) => typeof value === 'string' && value && onSelect(qualityField, value)"
+          >
+            <template #leading="{ pressed }">
+              <StatusLed v-if="pressed" color="primary" size="sm" />
+            </template>
+          </UToggleGroup>
+        </div>
+
+        <!-- Data saver -->
+        <div class="flex items-center justify-between gap-4 px-4 py-3.5">
+          <div>
+            <p id="data-saver-label" class="label mb-1">Data saver</p>
+            <p class="text-[12px] text-muted">Lower resolution, less bandwidth</p>
+          </div>
+          <USwitch
+            :model-value="settings.dataSaver"
+            aria-labelledby="data-saver-label"
+            class="shrink-0"
+            @update:model-value="(val) => save({ dataSaver: val })"
           />
         </div>
+      </div>
+    </PanelSection>
 
-        <!-- Data Saver -->
-        <div class="px-6 sm:px-8 py-5">
-          <div class="flex items-center justify-between gap-5">
-            <div>
-              <p class="label mb-1">DATA SAVER</p>
-              <p class="text-xs text-muted">Lower resolution, less bandwidth</p>
-            </div>
-            <USwitch
-              :model-value="settings.dataSaver"
-              class="shrink-0"
-              @update:model-value="(val) => save({ dataSaver: val })"
-            />
-          </div>
+    <!-- ── 04 ABOUT ── -->
+    <PanelSection :index="4" label="About" class="pt-5" header-class="px-4 mb-1">
+      <div class="divide-y divide-seam-soft border-b border-seam-soft">
+        <div class="flex items-center justify-between gap-3 px-4 py-3">
+          <p class="label">Version</p>
+          <p class="font-mono text-[12px] text-default">{{ appVersion }}</p>
         </div>
-      </section>
-
-      <!-- ── ABOUT ── -->
-      <section class="border-b-2 border-(--ui-border-accented)">
-        <div class="px-6 sm:px-8 py-4 border-b border-muted">
-          <p class="label">ABOUT</p>
+        <div class="flex items-center justify-between gap-3 px-4 py-3">
+          <p class="label">Transport</p>
+          <p class="font-mono text-[12px] text-default">{{ irohVersion ? `Iroh ${irohVersion}` : "Iroh" }}</p>
         </div>
-        <div class="px-6 sm:px-8 py-5 space-y-4">
-          <div class="flex items-center justify-between">
-            <p class="label">VERSION</p>
-            <p class="text-xs text-default">{{ appVersion }}</p>
+        <div class="flex items-center justify-between gap-3 px-4 py-3.5">
+          <div>
+            <p class="label mb-1">Diagnostic log</p>
+            <p class="text-[12px] text-muted">Recent connection and media events for bug reports. Includes node IDs, never message text or media.</p>
           </div>
-          <div class="flex items-center justify-between">
-            <p class="label">TRANSPORT</p>
-            <p class="text-xs text-default">{{ irohVersion ? `Iroh ${irohVersion}` : "Iroh" }}</p>
-          </div>
+          <UButton
+            size="sm"
+            color="neutral"
+            class="shrink-0"
+            :icon="logCopied ? 'i-lucide-check' : 'i-lucide-copy'"
+            :label="logCopied ? 'Copied' : 'Copy log'"
+            @click="onCopyDiagnosticLog"
+          />
+        </div>
+        <div class="space-y-2 px-4 py-3.5">
           <div class="flex items-center justify-between gap-3">
-            <div>
-              <p class="label">DIAGNOSTIC LOG</p>
-              <p class="text-[10px] text-muted">Recent connection and media events for bug reports. Includes node IDs, never message text or media.</p>
-            </div>
+            <p class="label">Updates</p>
             <UButton
-              size="xs"
-              variant="subtle"
-              :icon="logCopied ? 'i-heroicons-check' : 'i-heroicons-clipboard-document'"
-              :label="logCopied ? 'Copied' : 'Copy log'"
-              @click="onCopyDiagnosticLog"
+              size="sm"
+              :color="hasUpdate ? 'primary' : 'neutral'"
+              :variant="hasUpdate ? 'solid' : 'subtle'"
+              icon="i-lucide-refresh-cw"
+              :label="updateButtonLabel"
+              :loading="updateStatus === 'checking'"
+              @click="hasUpdate ? (updateModalOpen = true) : onCheckUpdates()"
             />
           </div>
-          <div class="space-y-2">
-            <div class="flex items-center justify-between gap-3">
-              <p class="label">UPDATES</p>
-              <UButton
-                size="xs"
-                variant="subtle"
-                icon="i-heroicons-arrow-path"
-                :label="updateButtonLabel"
-                :loading="updateStatus === 'checking'"
-                @click="hasUpdate ? (updateModalOpen = true) : onCheckUpdates()"
-              />
-            </div>
-            <p
-              v-if="updateLine"
-              class="text-[10px]"
-              :class="updateStatus === 'error' ? (updateErrorKind === 'permission' ? 'text-warning' : 'text-error') : 'text-muted'"
-            >
-              {{ updateLine }}
-            </p>
-          </div>
+          <p
+            v-if="updateLine"
+            class="text-[12px]"
+            :class="updateStatus === 'error' ? (updateErrorKind === 'permission' ? 'text-warning' : 'text-error') : 'text-muted'"
+          >
+            {{ updateLine }}
+          </p>
         </div>
-      </section>
-
-    </div>
+      </div>
+    </PanelSection>
 
     <AppUpdateModal v-model:open="updateModalOpen" />
+    <NodeIdQrModal v-model:open="qrModalOpen" />
   </div>
 </template>

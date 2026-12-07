@@ -78,13 +78,14 @@ onUnmounted(flushPersist);
     :placeholder="placeholder"
     class="w-full"
     :maxlength="64"
-    :ui="{ base: 'text-center', trailing: 'pe-2' }"
+    :ui="{ trailing: 'pe-3' }"
     @input="onInput"
     @blur="flushPersist"
     @keydown.enter="flushPersist"
   >
     <template #trailing>
-      <UIcon v-if="saved" name="i-heroicons-check" class="text-primary" aria-label="Saved" />
+      <UIcon v-if="saved" name="i-lucide-check" class="size-4 text-primary" aria-label="Saved" />
+      <UIcon v-else name="i-lucide-pencil" class="size-4 text-dimmed" aria-hidden="true" />
     </template>
   </UInput>
 </template>
