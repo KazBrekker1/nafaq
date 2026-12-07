@@ -344,7 +344,7 @@ function menuItems(contact: Contact): DropdownMenuItem[] {
     <AddContactModal v-model:open="addModalOpen" />
     <NodeIdQrModal v-model:open="qrModalOpen" />
 
-    <UModal v-model:open="renameOpen" title="Rename contact">
+    <UModal v-model:open="renameOpen" title="Rename contact" :ui="{ content: 'md:max-w-[400px]' }">
       <template #body>
         <form @submit.prevent="saveRename">
           <UInput v-model="renameInput" :maxlength="64" placeholder="Display name" class="w-full" autofocus />

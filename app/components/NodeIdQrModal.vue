@@ -15,7 +15,12 @@ function closeModal() {
 </script>
 
 <template>
-  <UModal v-model:open="open" title="Node ID" description="Scan to add this device as a contact.">
+  <UModal
+    v-model:open="open"
+    title="Node ID"
+    description="Scan to add this device as a contact."
+    :ui="{ content: 'md:max-w-[400px]' }"
+  >
     <template #body>
       <div class="space-y-4">
         <div class="mx-auto flex w-fit justify-center rounded-[3px] bg-white p-3 shadow-(--nf-lcd-bezel)">

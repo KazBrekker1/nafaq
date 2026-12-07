@@ -104,6 +104,7 @@ function close() {
     v-model:open="open"
     :title="title"
     :description="description"
+    :ui="{ content: 'md:max-w-[560px]' }"
   >
     <template #close>
       <UButton

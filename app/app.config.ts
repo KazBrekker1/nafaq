@@ -249,8 +249,10 @@ export default defineAppConfig({
         description: "text-[13px] text-muted",
         footer: "bg-panel",
       },
+      // Desktop widths: forms and dialogs 460px by default; compact prompts
+      // and QR codes 400px, release notes 560px (set per modal via `ui`).
       compoundVariants: [
-        { fullscreen: false, class: { content: `rounded-lg ${OVERLAY}` } },
+        { fullscreen: false, class: { content: `rounded-lg ${OVERLAY} md:max-w-[460px]` } },
       ],
     },
     dropdownMenu: {
