@@ -18,7 +18,7 @@ const { isWide } = useLayoutBreakpoints();
       aria-label="No chat open"
     >
       <LcdReadout class="flex flex-col items-center gap-3 px-[22px] py-4">
-        <UIcon name="i-lucide-messages-square" class="size-7" />
+        <NafaqMark state="empty" :size="80" decorative />
         <span class="text-[11px] leading-none font-bold tracking-[0.24em]">NO CHAT OPEN</span>
       </LcdReadout>
       <p class="max-w-[300px] text-[14px] text-muted">Pick a conversation from the list.</p>

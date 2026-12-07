@@ -200,11 +200,14 @@ function menuItems(contact: Contact): DropdownMenuItem[] {
         <PanelSection :index="2" label="Trusted" :count="activeContacts.length" class="pt-5" header-class="px-4 mb-2">
           <UEmpty
             v-if="activeContacts.length === 0"
-            icon="i-lucide-users"
             title="No contacts yet"
             description="Tap Add to save a contact."
             class="mx-4 rounded-md border border-dashed border-seam py-8"
-          />
+          >
+            <template #leading>
+              <NafaqMark state="empty" :size="64" decorative />
+            </template>
+          </UEmpty>
 
           <ul v-else class="divide-y divide-seam-soft border-y border-seam-soft">
             <li

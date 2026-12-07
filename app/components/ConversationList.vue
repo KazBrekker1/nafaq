@@ -16,6 +16,7 @@ const { displayName, isContact, isBlocked } = useContacts();
 const { isOnline } = usePresence();
 const { requests, busy, acceptRequest, blockAndDelete } = useMessageRequests();
 const now = useNow({ scheduler: (cb) => useIntervalFn(cb, 60_000) });
+const { isWide } = useLayoutBreakpoints();
 
 // A conversation stays a request until its sender is saved as a contact.
 const chats = computed(() => conversationList.value.filter(c => !isBlocked(c.peerId) && (!c.isRequest || isContact(c.peerId))));
@@ -112,15 +113,21 @@ useEventListener(scroller, "scroll", () => {
     </div>
 
     <div ref="scroller" class="lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pb-4">
+      <!-- From lg the empty pane beside the list carries the standby mark:
+           one per screen, so the list keeps a plain icon there. -->
       <UEmpty
         v-if="visible.length === 0"
-        icon="i-lucide-messages-square"
+        :icon="isWide ? 'i-lucide-messages-square' : undefined"
         :title="tab === 'chats' ? 'No conversations' : 'No message requests'"
         :description="tab === 'chats'
           ? 'Start a DM from the Contacts page.'
           : 'Messages from people who aren\'t your contacts show up here.'"
         class="mx-4 mt-4 rounded-md border border-dashed border-seam py-8"
-      />
+      >
+        <template v-if="!isWide" #leading>
+          <NafaqMark state="empty" :size="64" decorative />
+        </template>
+      </UEmpty>
 
       <section v-for="group in groups" :key="group.label" :aria-label="group.label">
         <div class="flex items-center gap-2 px-4 pt-3.5 pb-1.5" aria-hidden="true">
