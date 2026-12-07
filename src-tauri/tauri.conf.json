@@ -17,6 +17,8 @@
         "title": "Nafaq",
         "width": 1100,
         "height": 750,
+        "minWidth": 768,
+        "minHeight": 560,
         "resizable": true
       }
     ]
