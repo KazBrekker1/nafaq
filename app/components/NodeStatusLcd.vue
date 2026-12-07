@@ -60,7 +60,7 @@ async function onRetry() {
       </div>
 
       <p class="my-3 overflow-hidden whitespace-nowrap" :aria-label="nodeId ? `Node ID ${nodeFragment}` : 'No node ID yet'">
-        <span class="nf-dm text-[clamp(22px,8vw,31px)]" :class="{ 'opacity-40': !nodeId }" aria-hidden="true">{{ nodeFragment }}</span>
+        <span class="nf-dm text-[clamp(22px,8vw,31px)] md:text-[36px] md:[--nf-dm-pitch:3.2px]" :class="{ 'opacity-40': !nodeId }" aria-hidden="true">{{ nodeFragment }}</span>
       </p>
 
       <div class="flex items-center gap-2 text-[9px] font-bold tracking-[0.14em]">
