@@ -21,3 +21,7 @@ target/
 *.keystore
 keystore.properties
 *.o
+
+# Symlinks to build output (a trailing-slash pattern does not match a symlink)
+/dist
+/src-tauri/gen/android/dist

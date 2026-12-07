@@ -21,6 +21,8 @@ mod storage;
 mod video_transport;
 
 #[cfg(test)]
+mod demo_seed;
+#[cfg(test)]
 mod media_bot;
 #[cfg(test)]
 mod scenarios;

@@ -2,7 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 
 // Layout tour for visual checks, only when the app was launched with
 // NAFAQ_DEV_TOUR=<file>: visits every screen at several window sizes and
-// reports each step (a watcher script captures the window).
+// reports each step (a watcher script captures the window). It never opens
+// a call: that would turn on the camera and put a real face in the captures.
 
 const SIZES = [
   { name: "full", width: 1720, height: 1000 },
@@ -30,7 +31,7 @@ export default defineNuxtPlugin(() => {
   if (!("__TAURI_INTERNALS__" in window)) return;
   invoke<boolean>("dev_tour_enabled").then(async (enabled) => {
     if (!enabled) return;
-    const { nodeReady, createCall, endCall } = useCall();
+    const { nodeReady } = useCall();
     while (!nodeReady.value) await sleep(500);
     await sleep(2000);
     const { conversationList } = useDM();
@@ -47,14 +48,6 @@ export default defineNuxtPlugin(() => {
       }
     }
 
-    if (await createCall()) {
-      await navigateTo("/call");
-      for (const size of SIZES) {
-        await invoke("dev_tour_resize", { width: size.width, height: size.height });
-        await step(`${size.name}-call-lobby`);
-      }
-      await endCall();
-    }
     await invoke("dev_tour_ready", { step: "done" });
   }).catch(() => {});
 });

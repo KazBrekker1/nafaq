@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://kazbrekker1.github.io/nafaq/sitemap.xml

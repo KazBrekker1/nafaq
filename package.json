@@ -2,6 +2,10 @@
   "name": "nafaq",
   "version": "0.13.0",
   "private": true,
+  "description": "Peer-to-peer encrypted video calls, chat and file transfer. No accounts, no servers.",
+  "license": "AGPL-3.0-only",
+  "homepage": "https://kazbrekker1.github.io/nafaq/",
+  "repository": "github:KazBrekker1/nafaq",
   "type": "module",
   "scripts": {
     "dev": "nuxt dev",

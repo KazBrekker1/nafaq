@@ -36,7 +36,13 @@
     ],
     "macOS": {
       "entitlements": "./Entitlements.plist"
-    }
+    },
+    "publisher": "Nafaq",
+    "homepage": "https://kazbrekker1.github.io/nafaq/",
+    "category": "SocialNetworking",
+    "copyright": "© 2026 Nafaq contributors. AGPL-3.0",
+    "shortDescription": "Peer-to-peer encrypted video calls and chat",
+    "longDescription": "Nafaq is a free, open-source app for end-to-end encrypted video calls, voice calls, chat and file transfer directly between devices. No accounts, no phone number, no servers storing your data."
   },
   "plugins": {
     "updater": {

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <!-- Social card source. Render: bun /tmp/resvg/render.mjs assets/source/og.svg og.png 1200 -->
+  <rect width="1200" height="630" fill="#111111"/>
+  <rect x="48.5" y="48.5" width="1103" height="533" rx="3" fill="#1a1a1a" stroke="#050505"/>
+  <g transform="translate(88 86) scale(1.6667)" fill="#a684ff"><path d="M2 12A10 10 0 0 0 22 12H18.5A6.5 6.5 0 0 1 5.5 12Z"/><path d="M2.072 10.8A10 10 0 0 1 2.933 7.783L4.255 8.497A8.5 8.5 0 0 0 3.585 10.8Z"/><path d="M3.503 6.727A10 10 0 0 1 5.517 4.386L6.421 5.587A8.5 8.5 0 0 0 4.826 7.442Z"/><path d="M6.476 3.664A10 10 0 0 1 9.283 2.376L9.604 3.845A8.5 8.5 0 0 0 7.38 4.865Z"/><path d="M10.456 2.12A10 10 0 0 1 13.544 2.12L13.223 3.589A8.5 8.5 0 0 0 10.777 3.589Z"/><path d="M14.717 2.376A10 10 0 0 1 17.524 3.664L16.62 4.865A8.5 8.5 0 0 0 14.396 3.845Z"/><path d="M18.483 4.386A10 10 0 0 1 20.497 6.727L19.174 7.442A8.5 8.5 0 0 0 17.579 5.587Z"/><path d="M21.067 7.783A10 10 0 0 1 21.928 10.8L20.415 10.8A8.5 8.5 0 0 0 19.745 8.497Z"/><path fill="#ffffff" d="M12 9.5L14.5 12L12 14.5L9.5 12Z"/></g>
+  <text x="142" y="118" fill="#ffffff" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-weight="900" font-size="26" letter-spacing="9">NAFAQ</text>
+  <text font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-weight="800" font-size="56" fill="#ffffff" letter-spacing="-1.5">
+    <tspan x="88" y="258">Peer-to-peer encrypted</tspan>
+    <tspan x="88" y="324">video calls and chat.</tspan>
+  </text>
+  <text x="88" y="390" fill="#a1a1a1" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="26">No account. No phone number. Free and open source.</text>
+  <rect x="88" y="470" width="168" height="30" rx="2" fill="#a684ff"/>
+  <text x="172" y="490" text-anchor="middle" fill="#171717" font-family="Menlo, monospace" font-weight="700" font-size="14" letter-spacing="2.5">AGPL-3.0</text>
+  <text x="272" y="490" fill="#c4b4ff" font-family="Menlo, monospace" font-weight="700" font-size="15" letter-spacing="3">MACOS · WINDOWS · LINUX · ANDROID</text>
+  <text x="88" y="545" fill="#a1a1a1" font-family="Menlo, monospace" font-size="16" letter-spacing="1">kazbrekker1.github.io/nafaq</text>
+  <rect x="852.5" y="150.5" width="259" height="259" rx="3" fill="#0a0a0a" stroke="#2b2b2b"/>
+  <g transform="translate(887 185) scale(7.9167)" fill="#a684ff"><path d="M2 12A10 10 0 0 0 22 12H18.5A6.5 6.5 0 0 1 5.5 12Z"/><path d="M2.072 10.8A10 10 0 0 1 2.933 7.783L4.255 8.497A8.5 8.5 0 0 0 3.585 10.8Z"/><path d="M3.503 6.727A10 10 0 0 1 5.517 4.386L6.421 5.587A8.5 8.5 0 0 0 4.826 7.442Z"/><path d="M6.476 3.664A10 10 0 0 1 9.283 2.376L9.604 3.845A8.5 8.5 0 0 0 7.38 4.865Z"/><path d="M10.456 2.12A10 10 0 0 1 13.544 2.12L13.223 3.589A8.5 8.5 0 0 0 10.777 3.589Z"/><path d="M14.717 2.376A10 10 0 0 1 17.524 3.664L16.62 4.865A8.5 8.5 0 0 0 14.396 3.845Z"/><path d="M18.483 4.386A10 10 0 0 1 20.497 6.727L19.174 7.442A8.5 8.5 0 0 0 17.579 5.587Z"/><path d="M21.067 7.783A10 10 0 0 1 21.928 10.8L20.415 10.8A8.5 8.5 0 0 0 19.745 8.497Z"/><path fill="#ffffff" d="M12 9.5L14.5 12L12 14.5L9.5 12Z"/></g>
+  <text x="982" y="452" text-anchor="middle" fill="#c4b4ff" font-family="Menlo, monospace" font-weight="700" font-size="14" letter-spacing="4">IROH · QUIC · E2EE</text>
+</svg>

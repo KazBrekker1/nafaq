@@ -1,0 +1,652 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Nafaq: Peer-to-Peer Encrypted Video Calls, No Account Needed</title>
+<meta name="description" content="Nafaq is a free, open-source app for peer-to-peer encrypted video calls, chat and file transfer. No account, no phone number. macOS, Windows, Linux, Android.">
+<link rel="canonical" href="https://kazbrekker1.github.io/nafaq/">
+<meta name="theme-color" content="#111111">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-96.png" type="image/png" sizes="96x96">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="styles.css">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Nafaq">
+<meta property="og:locale" content="en_US">
+<meta property="og:url" content="https://kazbrekker1.github.io/nafaq/">
+<meta property="og:title" content="Nafaq: peer-to-peer encrypted video calls and chat, no account">
+<meta property="og:description" content="Free, open-source P2P video calls, chat and file transfer over Iroh (QUIC). No accounts, no phone number. macOS, Windows, Linux and Android.">
+<meta property="og:image" content="https://kazbrekker1.github.io/nafaq/og.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Nafaq logo, a violet tunnel mark, beside the text: peer-to-peer encrypted video calls and chat.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Nafaq: peer-to-peer encrypted video calls and chat, no account">
+<meta name="twitter:description" content="Free, open-source P2P video calls, chat and file transfer over Iroh (QUIC). No accounts, no phone number. macOS, Windows, Linux and Android.">
+<meta name="twitter:image" content="https://kazbrekker1.github.io/nafaq/og.png">
+<meta name="twitter:image:alt" content="Nafaq logo, a violet tunnel mark, beside the text: peer-to-peer encrypted video calls and chat.">
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Nafaq",
+  "alternateName": "نفق",
+  "description": "Free, open-source app for peer-to-peer encrypted video and voice calls, chat and file transfer. No accounts, no phone number: your identity is a key generated on your device. Connections use Iroh (QUIC) and are end-to-end encrypted.",
+  "url": "https://kazbrekker1.github.io/nafaq/",
+  "image": "https://kazbrekker1.github.io/nafaq/og.png",
+  "applicationCategory": "CommunicationApplication",
+  "operatingSystem": "macOS, Windows, Linux, Android",
+  "softwareVersion": "0.13.0",
+  "license": "https://www.gnu.org/licenses/agpl-3.0.html",
+  "isAccessibleForFree": true,
+  "offers": {
+    "@type": "Offer",
+    "price": "0",
+    "priceCurrency": "USD"
+  },
+  "downloadUrl": "https://github.com/KazBrekker1/nafaq/releases/latest",
+  "sameAs": ["https://github.com/KazBrekker1/nafaq"],
+  "screenshot": [
+    "https://kazbrekker1.github.io/nafaq/assets/screenshots/home.png",
+    "https://kazbrekker1.github.io/nafaq/assets/screenshots/chat.png",
+    "https://kazbrekker1.github.io/nafaq/assets/screenshots/contacts.png",
+    "https://kazbrekker1.github.io/nafaq/assets/screenshots/settings.png"
+  ],
+  "featureList": [
+    "Peer-to-peer end-to-end encrypted video and voice calls",
+    "Small group calls (full mesh)",
+    "Direct messages that deliver when the contact comes online",
+    "File transfer with progress",
+    "No account, phone number or email",
+    "Contacts and messages stored locally on your device",
+    "Direct hole-punched connections with an encrypted relay fallback"
+  ]
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "Is Nafaq really peer-to-peer?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. Calls, messages and files travel over an encrypted QUIC connection between your device and your contact's device. Nafaq first tries a direct, hole-punched connection. If the networks in between block that, the same encrypted connection is carried through a relay that forwards packets without being able to read them. There is no signaling server, no account server and no server-side message store." }
+    },
+    {
+      "@type": "Question",
+      "name": "Does it work across different networks, like home Wi-Fi and mobile data?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. Nafaq uses Iroh to open direct connections through NATs and firewalls, so devices on different networks can reach each other. When a direct path can't be opened, traffic falls back to the relay and the connection still works." }
+    },
+    {
+      "@type": "Question",
+      "name": "What does the relay see?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Encrypted packets. Traffic between devices is end-to-end encrypted with QUIC (TLS 1.3) between the devices' own keys, so the relay cannot decrypt messages, files, audio or video. It stores no accounts, contacts, messages, files or media. Like any relay, it does handle the IP addresses and Node IDs of the devices connected to it, because it needs them to route packets." }
+    },
+    {
+      "@type": "Question",
+      "name": "Is Nafaq serverless?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Nearly. There is no signaling server, no account server, no contact directory and no message storage. The one server involved is the relay (iroh-relay.sanad.ink), which helps devices reach each other and forwards encrypted traffic when a direct connection isn't possible. Its deployment files are open source too, in deploy/iroh-relay." }
+    },
+    {
+      "@type": "Question",
+      "name": "Do I need an account, phone number or email?",
+      "acceptedAnswer": { "@type": "Answer", "text": "No. On first launch Nafaq generates a key pair on your device. Your Node ID is the public half, and it is all your contacts need. To add someone, exchange tickets, QR codes or Node IDs over any channel you already use." }
+    },
+    {
+      "@type": "Question",
+      "name": "Is Nafaq free?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. Nafaq costs nothing and is open-source software under the AGPL-3.0 license. The full source code is on GitHub." }
+    },
+    {
+      "@type": "Question",
+      "name": "Why do I get a security warning when installing Nafaq?",
+      "acceptedAnswer": { "@type": "Answer", "text": "The installers aren't signed with an Apple or Microsoft developer certificate yet, so the operating system can't vouch for the publisher. On macOS, after the first attempt to open Nafaq, go to System Settings → Privacy & Security and click Open Anyway. On Windows, in the SmartScreen dialog, click More info and then Run anyway. On Android, allow your browser to install the APK when prompted. Updates after that are signed." }
+    },
+    {
+      "@type": "Question",
+      "name": "Can I self-host the relay?",
+      "acceptedAnswer": { "@type": "Answer", "text": "The relay is a standard Iroh relay, and its Docker Compose setup is in the repository under deploy/iroh-relay. The relay address is currently built into the app, so using your own relay means building Nafaq from source with that address changed, and the people you talk to need a build that uses the same relay." }
+    },
+    {
+      "@type": "Question",
+      "name": "Which platforms does Nafaq support? Is there an iPhone app?",
+      "acceptedAnswer": { "@type": "Answer", "text": "macOS (Apple Silicon and Intel), Windows (x64), Linux (AppImage, .deb and .rpm) and Android. There is no iOS app." }
+    },
+    {
+      "@type": "Question",
+      "name": "Will I get messages and calls when Nafaq is closed?",
+      "acceptedAnswer": { "@type": "Answer", "text": "No. There are no push notifications, because there is no server holding your messages. You are reachable while Nafaq is running. Messages sent while a contact is offline are queued and delivered when they come online." }
+    },
+    {
+      "@type": "Question",
+      "name": "How many people can join a group call?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Group calls are a full mesh: every participant connects to every other participant and sends them audio and video directly. That keeps calls peer-to-peer, but each extra person adds upload traffic for everyone, so group calls work best for small groups." }
+    },
+    {
+      "@type": "Question",
+      "name": "Where are my messages and contacts stored?",
+      "acceptedAnswer": { "@type": "Answer", "text": "On your device, in a local SQLite database. Nothing is stored on a server. Settings has an identity backup: export it to keep your Node ID when you move to another device, or to recover it." }
+    }
+  ]
+}
+</script>
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<svg class="defs" aria-hidden="true" focusable="false">
+  <symbol id="mark" viewBox="0 0 24 24">
+    <path fill="#a684ff" d="M2 12A10 10 0 0 0 22 12H18.5A6.5 6.5 0 0 1 5.5 12Z"/>
+    <path fill="#a684ff" d="M2.072 10.8A10 10 0 0 1 2.933 7.783L4.255 8.497A8.5 8.5 0 0 0 3.585 10.8Z"/>
+    <path fill="#a684ff" d="M3.503 6.727A10 10 0 0 1 5.517 4.386L6.421 5.587A8.5 8.5 0 0 0 4.826 7.442Z"/>
+    <path fill="#a684ff" d="M6.476 3.664A10 10 0 0 1 9.283 2.376L9.604 3.845A8.5 8.5 0 0 0 7.38 4.865Z"/>
+    <path fill="#a684ff" d="M10.456 2.12A10 10 0 0 1 13.544 2.12L13.223 3.589A8.5 8.5 0 0 0 10.777 3.589Z"/>
+    <path fill="#a684ff" d="M14.717 2.376A10 10 0 0 1 17.524 3.664L16.62 4.865A8.5 8.5 0 0 0 14.396 3.845Z"/>
+    <path fill="#a684ff" d="M18.483 4.386A10 10 0 0 1 20.497 6.727L19.174 7.442A8.5 8.5 0 0 0 17.579 5.587Z"/>
+    <path fill="#a684ff" d="M21.067 7.783A10 10 0 0 1 21.928 10.8L20.415 10.8A8.5 8.5 0 0 0 19.745 8.497Z"/>
+    <path fill="#ffffff" d="M12 9.5L14.5 12L12 14.5L9.5 12Z"/>
+  </symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M6.5 9.5 12 15l5.5-5.5M4 20h16"/></symbol>
+  <symbol id="i-github" viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></symbol>
+</svg>
+
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <div class="wrap topbar__in">
+    <a class="brand" href="./">
+      <svg class="brand__mark" width="24" height="24" aria-hidden="true" focusable="false"><use href="#mark"/></svg>
+      <span class="brand__wm">Nafaq</span>
+    </a>
+    <nav class="nav" aria-label="Sections">
+      <ul>
+        <li><a href="#how">How it works</a></li>
+        <li><a href="#features">Features</a></li>
+        <li><a href="#privacy">Privacy</a></li>
+        <li><a href="#download">Download</a></li>
+        <li><a href="#faq">FAQ</a></li>
+      </ul>
+    </nav>
+    <a class="key key--sm key--icon" href="https://github.com/KazBrekker1/nafaq">
+      <svg class="ic ic--fill" width="16" height="16" aria-hidden="true" focusable="false"><use href="#i-github"/></svg>
+      <span>GitHub</span>
+    </a>
+  </div>
+</header>
+
+<main id="main">
+
+  <!-- ── Hero ─────────────────────────────────────────────────────────── -->
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="wrap hero__grid">
+      <div class="hero__copy">
+        <p class="tags">
+          <span class="tag tag--v">Open source</span>
+          <span class="tag">AGPL-3.0</span>
+          <span class="tag">No account</span>
+          <span class="tag">Free</span>
+        </p>
+        <h1 id="hero-title">Peer-to-peer encrypted video calls and chat, without an&nbsp;account</h1>
+        <p class="lede">
+          Nafaq (<span lang="ar" dir="rtl">نفق</span>, Arabic for “tunnel”) is a private video calling and messaging app
+          for desktop and Android. It connects your device to the people you call over an end-to-end encrypted
+          connection. No sign-up, no phone number, no email: your identity is a key made on your device.
+        </p>
+        <div class="cta">
+          <a class="key key--primary key--lg" href="https://github.com/KazBrekker1/nafaq/releases/latest" data-dl-link>
+            <svg class="ic" width="18" height="18" aria-hidden="true" focusable="false"><use href="#i-download"/></svg>
+            <span data-dl-label>Download from GitHub</span>
+          </a>
+          <a class="key key--lg" href="#download">All platforms</a>
+        </div>
+        <p class="hint" data-dl-hint>macOS, Windows, Linux and Android. No iOS app.</p>
+      </div>
+
+      <aside class="module hero__module" aria-label="Spec sheet">
+        <div class="module__head" aria-hidden="true">
+          <span class="num num--v">N1</span><span class="label">Spec</span><span class="rule"></span>
+        </div>
+        <div class="lcd hero__lcd">
+          <svg class="nm nm--hero" viewBox="0 0 24 24" width="112" height="112" data-state="boot" role="img" aria-label="Nafaq logo: a tunnel seen head-on">
+            <path class="nm-bowl" d="M2 12A10 10 0 0 0 22 12H18.5A6.5 6.5 0 0 1 5.5 12Z"/>
+            <path class="nm-fill" d="M3.75 12A8.25 8.25 0 0 0 20.25 12" pathLength="100"/>
+            <path class="nm-seg nm-s1" d="M2.072 10.8A10 10 0 0 1 2.933 7.783L4.255 8.497A8.5 8.5 0 0 0 3.585 10.8Z"/>
+            <path class="nm-seg nm-s2" d="M3.503 6.727A10 10 0 0 1 5.517 4.386L6.421 5.587A8.5 8.5 0 0 0 4.826 7.442Z"/>
+            <path class="nm-seg nm-s3" d="M6.476 3.664A10 10 0 0 1 9.283 2.376L9.604 3.845A8.5 8.5 0 0 0 7.38 4.865Z"/>
+            <path class="nm-seg nm-s4" d="M10.456 2.12A10 10 0 0 1 13.544 2.12L13.223 3.589A8.5 8.5 0 0 0 10.777 3.589Z"/>
+            <path class="nm-seg nm-s5" d="M14.717 2.376A10 10 0 0 1 17.524 3.664L16.62 4.865A8.5 8.5 0 0 0 14.396 3.845Z"/>
+            <path class="nm-seg nm-s6" d="M18.483 4.386A10 10 0 0 1 20.497 6.727L19.174 7.442A8.5 8.5 0 0 0 17.579 5.587Z"/>
+            <path class="nm-seg nm-s7" d="M21.067 7.783A10 10 0 0 1 21.928 10.8L20.415 10.8A8.5 8.5 0 0 0 19.745 8.497Z"/>
+            <path class="nm-dot" d="M12 9.5L14.5 12L12 14.5L9.5 12Z"/>
+          </svg>
+          <p class="lcd__cap"><span lang="ar" dir="rtl">نفق</span> <span aria-hidden="true">·</span> tunnel</p>
+        </div>
+        <dl class="spec">
+          <div><dt>Transport</dt><dd>QUIC via Iroh</dd></div>
+          <div><dt>Encryption</dt><dd>End-to-end, TLS&nbsp;1.3</dd></div>
+          <div><dt>Path</dt><dd>Direct, relay fallback</dd></div>
+          <div><dt>Accounts</dt><dd>None</dd></div>
+          <div><dt>Messages</dt><dd>On your device</dd></div>
+          <div><dt>Platforms</dt><dd>macOS · Windows · Linux · Android</dd></div>
+          <div><dt>License</dt><dd>AGPL-3.0</dd></div>
+        </dl>
+      </aside>
+    </div>
+
+    <div class="wrap">
+      <figure class="shot shot--hero">
+        <figcaption class="shot__bar"><span class="label">Nafaq · desktop · home</span></figcaption>
+        <div class="shot__frame">
+          <img src="assets/screenshots/home.png" width="1440" height="900" fetchpriority="high" decoding="async"
+               alt="Nafaq home screen on desktop: a Relay online readout above your Node ID, buttons to start a call or join one with a ticket, contacts who are online now, and recent conversations.">
+        </div>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ── How it works ─────────────────────────────────────────────────── -->
+  <section id="how" class="section" aria-labelledby="how-title">
+    <div class="wrap">
+      <div class="sh" aria-hidden="true"><span class="num num--v">01</span><span class="label">How it works</span><span class="rule"></span></div>
+      <h2 id="how-title">How peer-to-peer calling works in Nafaq</h2>
+      <p class="section__lede">Three steps, and no server keeps a record of any of them.</p>
+
+      <ol class="steps">
+        <li class="step">
+          <span class="num" aria-hidden="true">01</span>
+          <h3>Install and open Nafaq</h3>
+          <p>On first launch Nafaq generates a key pair on your device. The private half never leaves it; the public half is your <strong>Node ID</strong>. That is your whole identity. There is nothing to sign up for.</p>
+        </li>
+        <li class="step">
+          <span class="num" aria-hidden="true">02</span>
+          <h3>Share your ticket or QR code</h3>
+          <p>Send your ticket, QR code or Node ID to a friend over a channel you already trust, or scan theirs. There is no central directory, so nobody can look you up unless you hand it over.</p>
+        </li>
+        <li class="step">
+          <span class="num" aria-hidden="true">03</span>
+          <h3>Call, chat and send files</h3>
+          <p>Nafaq opens an end-to-end encrypted QUIC connection between your two devices. Messages written while your contact is offline are queued and delivered when they come online.</p>
+        </li>
+      </ol>
+
+      <figure class="diagram">
+        <div class="dg">
+          <div class="dg__node">
+            <span class="label">Your device</span>
+            <strong>Private key</strong>
+            <span class="dg__sub">Contacts, messages, files</span>
+          </div>
+
+          <div class="dg__paths">
+            <div class="dg__path dg__path--relay">
+              <span class="dg__line" aria-hidden="true"></span>
+              <div class="dg__hop">
+                <svg class="nm nm--sm" viewBox="0 0 24 24" width="40" height="40" data-state="path-relayed" aria-hidden="true" focusable="false">
+                  <path class="nm-bowl" d="M2 12A10 10 0 0 0 22 12H18.5A6.5 6.5 0 0 1 5.5 12Z"/>
+                  <path class="nm-seg nm-s1" d="M2.072 10.8A10 10 0 0 1 2.933 7.783L4.255 8.497A8.5 8.5 0 0 0 3.585 10.8Z"/>
+                  <path class="nm-seg nm-s2" d="M3.503 6.727A10 10 0 0 1 5.517 4.386L6.421 5.587A8.5 8.5 0 0 0 4.826 7.442Z"/>
+                  <path class="nm-seg nm-s3" d="M6.476 3.664A10 10 0 0 1 9.283 2.376L9.604 3.845A8.5 8.5 0 0 0 7.38 4.865Z"/>
+                  <path class="nm-seg nm-s4" d="M10.456 2.12A10 10 0 0 1 13.544 2.12L13.223 3.589A8.5 8.5 0 0 0 10.777 3.589Z"/>
+                  <path class="nm-seg nm-s5" d="M14.717 2.376A10 10 0 0 1 17.524 3.664L16.62 4.865A8.5 8.5 0 0 0 14.396 3.845Z"/>
+                  <path class="nm-seg nm-s6" d="M18.483 4.386A10 10 0 0 1 20.497 6.727L19.174 7.442A8.5 8.5 0 0 0 17.579 5.587Z"/>
+                  <path class="nm-seg nm-s7" d="M21.067 7.783A10 10 0 0 1 21.928 10.8L20.415 10.8A8.5 8.5 0 0 0 19.745 8.497Z"/>
+                  <path class="nm-packet" d="M12 10.9L13.1 12L12 13.1L10.9 12Z"/>
+                  <path class="nm-dot" d="M12 9.5L14.5 12L12 14.5L9.5 12Z"/>
+                </svg>
+                <div>
+                  <span class="label">Fallback · relay</span>
+                  <p>When a direct path can't be opened, a relay forwards the encrypted packets. It can't read them.</p>
+                </div>
+              </div>
+            </div>
+
+            <div class="dg__path dg__path--direct">
+              <span class="dg__line" aria-hidden="true"></span>
+              <div class="dg__hop">
+                <svg class="nm nm--sm" viewBox="0 0 24 24" width="40" height="40" data-state="path-direct" aria-hidden="true" focusable="false">
+                  <path class="nm-bowl" d="M2 12A10 10 0 0 0 22 12H18.5A6.5 6.5 0 0 1 5.5 12Z"/>
+                  <path class="nm-seg nm-s1" d="M2.072 10.8A10 10 0 0 1 2.933 7.783L4.255 8.497A8.5 8.5 0 0 0 3.585 10.8Z"/>
+                  <path class="nm-seg nm-s2" d="M3.503 6.727A10 10 0 0 1 5.517 4.386L6.421 5.587A8.5 8.5 0 0 0 4.826 7.442Z"/>
+                  <path class="nm-seg nm-s3" d="M6.476 3.664A10 10 0 0 1 9.283 2.376L9.604 3.845A8.5 8.5 0 0 0 7.38 4.865Z"/>
+                  <path class="nm-seg nm-s4" d="M10.456 2.12A10 10 0 0 1 13.544 2.12L13.223 3.589A8.5 8.5 0 0 0 10.777 3.589Z"/>
+                  <path class="nm-seg nm-s5" d="M14.717 2.376A10 10 0 0 1 17.524 3.664L16.62 4.865A8.5 8.5 0 0 0 14.396 3.845Z"/>
+                  <path class="nm-seg nm-s6" d="M18.483 4.386A10 10 0 0 1 20.497 6.727L19.174 7.442A8.5 8.5 0 0 0 17.579 5.587Z"/>
+                  <path class="nm-seg nm-s7" d="M21.067 7.783A10 10 0 0 1 21.928 10.8L20.415 10.8A8.5 8.5 0 0 0 19.745 8.497Z"/>
+                  <path class="nm-packet" d="M12 10.9L13.1 12L12 13.1L10.9 12Z"/>
+                  <path class="nm-dot" d="M12 9.5L14.5 12L12 14.5L9.5 12Z"/>
+                </svg>
+                <div>
+                  <span class="label label--v">Preferred · direct</span>
+                  <p>Nafaq first tries a hole-punched QUIC connection straight between the two devices.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="dg__node">
+            <span class="label">Their device</span>
+            <strong>Private key</strong>
+            <span class="dg__sub">Contacts, messages, files</span>
+          </div>
+        </div>
+        <figcaption>Both paths carry the same end-to-end encrypted connection between the two devices' keys. Either way, the relay only ever handles ciphertext.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ── Features ─────────────────────────────────────────────────────── -->
+  <section id="features" class="section" aria-labelledby="features-title">
+    <div class="wrap">
+      <div class="sh" aria-hidden="true"><span class="num num--v">02</span><span class="label">Features</span><span class="rule"></span></div>
+      <h2 id="features-title">Calls, chat and files, peer to peer</h2>
+
+      <article class="feature">
+        <div class="feature__text">
+          <span class="label">A · Calls</span>
+          <h3>Encrypted video and voice calls</h3>
+          <ul class="ticks">
+            <li>One-to-one calls and small group calls. In a group, every participant connects directly to every other one (a full mesh).</li>
+            <li>Opus audio and H.264 video, encoded in Rust.</li>
+            <li>Adaptive quality that follows your connection, plus a data saver mode.</li>
+            <li>Echo cancellation and an active speaker highlight.</li>
+            <li>Mute, camera on/off, and flip camera on phones.</li>
+          </ul>
+        </div>
+        <figure class="shot">
+          <figcaption class="shot__bar"><span class="label">Group call · full mesh</span></figcaption>
+          <div class="shot__frame shot__frame--art">
+            <svg class="mesh" viewBox="0 0 480 300" role="img" aria-labelledby="mesh-title mesh-desc">
+              <title id="mesh-title">Group call as a full mesh</title>
+              <desc id="mesh-desc">Four participants, A, B, C and D. Each one has its own encrypted connection to each of the other three: six links in total. The violet outline marks the active speaker.</desc>
+              <g class="mesh__links">
+                <line x1="120" y1="70" x2="360" y2="70"/>
+                <line x1="120" y1="70" x2="120" y2="230"/>
+                <line x1="120" y1="70" x2="360" y2="230"/>
+                <line x1="360" y1="70" x2="120" y2="230"/>
+                <line x1="360" y1="70" x2="360" y2="230"/>
+                <line x1="120" y1="230" x2="360" y2="230"/>
+              </g>
+              <g class="mesh__node"><rect x="96" y="46" width="48" height="48" rx="4"/><text x="120" y="77">A</text></g>
+              <g class="mesh__node mesh__node--speaking"><rect x="336" y="46" width="48" height="48" rx="4"/><text x="360" y="77">B</text></g>
+              <g class="mesh__node"><rect x="96" y="206" width="48" height="48" rx="4"/><text x="120" y="237">C</text></g>
+              <g class="mesh__node"><rect x="336" y="206" width="48" height="48" rx="4"/><text x="360" y="237">D</text></g>
+              <text class="mesh__cap" x="240" y="290">4 peers · 6 encrypted links</text>
+            </svg>
+          </div>
+        </figure>
+      </article>
+
+      <article class="feature feature--flip">
+        <div class="feature__text">
+          <span class="label">B · Chat</span>
+          <h3>Messages and file transfer</h3>
+          <ul class="ticks">
+            <li>Direct messages that queue while your contact is offline and deliver when they come online.</li>
+            <li>Delivery status and online presence.</li>
+            <li>Send files straight to a contact, with a progress readout.</li>
+          </ul>
+        </div>
+        <figure class="shot">
+          <figcaption class="shot__bar"><span class="label">Chat</span></figcaption>
+          <div class="shot__frame">
+            <img src="assets/screenshots/chat.png" width="1440" height="900" loading="lazy" decoding="async"
+                 alt="A Nafaq chat on desktop: an end-to-end encrypted conversation with delivered messages, an incoming file offer to accept or decline, and a sent zip file.">
+          </div>
+        </figure>
+      </article>
+
+      <article class="feature">
+        <div class="feature__text">
+          <span class="label">C · Contacts</span>
+          <h3>Contacts you add yourself</h3>
+          <ul class="ticks">
+            <li>Add people by ticket, QR code or Node ID. There is no phone-book upload and no searchable directory.</li>
+            <li>Messages from people you haven't added arrive as requests you can accept or decline.</li>
+            <li>Block contacts you no longer want to hear from.</li>
+          </ul>
+        </div>
+        <figure class="shot">
+          <figcaption class="shot__bar"><span class="label">Contacts</span></figcaption>
+          <div class="shot__frame">
+            <img src="assets/screenshots/contacts.png" width="1440" height="900" loading="lazy" decoding="async"
+                 alt="Nafaq contacts screen on desktop: a message request from an unknown Node ID with accept and block buttons, trusted contacts with online status, and one contact's full Node ID with call, message, rename, block and remove.">
+          </div>
+        </figure>
+      </article>
+
+      <article class="feature feature--flip">
+        <div class="feature__text">
+          <span class="label">D · Your data</span>
+          <h3>Stored on your device, nowhere else</h3>
+          <ul class="ticks">
+            <li>Contacts and messages live in a local SQLite database on your device.</li>
+            <li>Export and import your identity from Settings to keep your Node ID on a new device.</li>
+            <li>Signed automatic updates on desktop and Android.</li>
+          </ul>
+        </div>
+        <figure class="shot">
+          <figcaption class="shot__bar"><span class="label">Settings</span></figcaption>
+          <div class="shot__frame">
+            <img src="assets/screenshots/settings.png" width="1440" height="900" loading="lazy" decoding="async"
+                 alt="Nafaq settings on desktop: display name, Node ID with QR and copy buttons, relay status, identity backup export and import, microphone, camera and speaker selection, video quality and data saver.">
+          </div>
+        </figure>
+      </article>
+
+      <h3 class="subhead">Under the hood</h3>
+      <ul class="grid4">
+        <li class="cell"><span class="label">Transport</span><p><a href="https://iroh.computer">Iroh</a> by n0: QUIC connections with hole punching and relay fallback.</p></li>
+        <li class="cell"><span class="label">Media</span><p>Opus audio and H.264 video, encoded and decoded in Rust.</p></li>
+        <li class="cell"><span class="label">App</span><p>Tauri 2 (Rust) with a Nuxt 4 / Vue 3 interface.</p></li>
+        <li class="cell"><span class="label">Source</span><p>AGPL-3.0. Read it, build it, audit it on <a href="https://github.com/KazBrekker1/nafaq">GitHub</a>.</p></li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ── Privacy ──────────────────────────────────────────────────────── -->
+  <section id="privacy" class="section" aria-labelledby="privacy-title">
+    <div class="wrap">
+      <div class="sh" aria-hidden="true"><span class="num num--v">03</span><span class="label">Privacy</span><span class="rule"></span></div>
+      <h2 id="privacy-title">What the relay can and can't see</h2>
+      <p class="section__lede">
+        Nafaq has no signaling server, no account server and no message store. The one server involved is a relay,
+        <code>iroh-relay.sanad.ink</code>, run by the project. Here is exactly what it handles.
+      </p>
+
+      <div class="split">
+        <div class="panel">
+          <h3 class="panel__title"><span class="led led--ok" aria-hidden="true"></span>Can't see, never stores</h3>
+          <ul class="ticks">
+            <li>The content of anything you send: messages, files, audio and video. Traffic is end-to-end encrypted with QUIC (TLS&nbsp;1.3) between your device keys, and the relay can't decrypt it.</li>
+            <li>Accounts. There aren't any.</li>
+            <li>Your contact list or message history. Both stay on your device.</li>
+          </ul>
+        </div>
+        <div class="panel">
+          <h3 class="panel__title"><span class="led led--warn" aria-hidden="true"></span>Handles in order to route</h3>
+          <ul class="ticks">
+            <li>The IP address and Node ID of each device connected to it, as any relay must, to deliver packets.</li>
+            <li>Encrypted packets passing between two Node IDs, when a direct connection isn't possible.</li>
+          </ul>
+          <p class="panel__note">
+            The relay setup is open source in
+            <a href="https://github.com/KazBrekker1/nafaq/tree/main/deploy/iroh-relay"><code>deploy/iroh-relay</code></a>.
+            On a direct connection, your contact's device sees your IP address, as with any peer-to-peer app.
+          </p>
+        </div>
+      </div>
+
+      <div class="panel panel--wide">
+        <h3 class="panel__title">Network connections Nafaq makes</h3>
+        <ul class="netlist">
+          <li><code>iroh-relay.sanad.ink</code><span>To reach contacts and as the encrypted fallback path.</span></li>
+          <li><code>Your contacts' devices</code><span>Direct, end-to-end encrypted QUIC connections.</span></li>
+          <li><code>GitHub Releases</code><span>To check for and download signed updates.</span></li>
+        </ul>
+      </div>
+
+      <h3 class="subhead">Honest limits</h3>
+      <ul class="grid4">
+        <li class="cell"><span class="label">Both need Nafaq</span><p>It only talks to other Nafaq installs. There is no bridge to phone numbers or other apps.</p></li>
+        <li class="cell"><span class="label">No push notifications</span><p>Nothing wakes the app when it's closed. You're reachable while Nafaq is running.</p></li>
+        <li class="cell"><span class="label">Small groups</span><p>Group calls are a mesh, so every person adds upload traffic for everyone. Best for a few people.</p></li>
+        <li class="cell"><span class="label">No iOS, unsigned</span><p>No iPhone app. Installers aren't signed by Apple or Microsoft yet, so expect a warning on first open.</p></li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ── Download ─────────────────────────────────────────────────────── -->
+  <section id="download" class="section" aria-labelledby="download-title">
+    <div class="wrap">
+      <div class="sh" aria-hidden="true"><span class="num num--v">04</span><span class="label">Download</span><span class="rule"></span></div>
+      <h2 id="download-title">Download Nafaq</h2>
+      <p class="section__lede">
+        Every build is on the <a href="https://github.com/KazBrekker1/nafaq/releases/latest">latest GitHub release</a>.
+        Open it and pick the file for your system (<code>&lt;version&gt;</code> is the release number, for example 0.13.0).
+      </p>
+
+      <ul class="dl">
+        <li class="dl__row" data-os="macos">
+          <div class="dl__os"><span class="label">macOS</span><strong>Apple Silicon</strong><span class="dl__here" hidden>Your system</span></div>
+          <div class="dl__files"><code>Nafaq_&lt;version&gt;_aarch64.dmg</code></div>
+        </li>
+        <li class="dl__row" data-os="macos">
+          <div class="dl__os"><span class="label">macOS</span><strong>Intel</strong><span class="dl__here" hidden>Your system</span></div>
+          <div class="dl__files"><code>Nafaq_&lt;version&gt;_x64.dmg</code></div>
+        </li>
+        <li class="dl__row" data-os="windows">
+          <div class="dl__os"><span class="label">Windows</span><strong>x64</strong><span class="dl__here" hidden>Your system</span></div>
+          <div class="dl__files"><code>Nafaq_&lt;version&gt;_x64-setup.exe</code> <span class="dl__note">recommended</span><br><code>Nafaq_&lt;version&gt;_x64_en-US.msi</code></div>
+        </li>
+        <li class="dl__row" data-os="linux">
+          <div class="dl__os"><span class="label">Linux</span><strong>x86-64</strong><span class="dl__here" hidden>Your system</span></div>
+          <div class="dl__files"><code>Nafaq_&lt;version&gt;_amd64.AppImage</code> <span class="dl__note">any distro</span><br><code>Nafaq_&lt;version&gt;_amd64.deb</code> <span class="dl__note">Debian, Ubuntu</span><br><code>Nafaq-&lt;version&gt;-1.x86_64.rpm</code> <span class="dl__note">Fedora, openSUSE</span></div>
+        </li>
+        <li class="dl__row" data-os="android">
+          <div class="dl__os"><span class="label">Android</span><strong>Phones and tablets</strong><span class="dl__here" hidden>Your system</span></div>
+          <div class="dl__files"><code>nafaq-v&lt;version&gt;-universal-release.apk</code></div>
+        </li>
+        <li class="dl__row dl__row--off" data-os="ios">
+          <div class="dl__os"><span class="label">iOS</span><strong>iPhone and iPad</strong><span class="dl__here" hidden>Your system</span></div>
+          <div class="dl__files"><span class="dl__note">Not available</span></div>
+        </li>
+      </ul>
+      <p class="fineprint">
+        The <code>.sig</code>, <code>.app.tar.gz</code> and <code>latest.json</code> files are for the built-in updater,
+        and the <code>.aab</code> is an Android app bundle that can't be installed directly. You can skip them.
+      </p>
+
+      <div class="cta cta--center">
+        <a class="key key--primary key--lg" href="https://github.com/KazBrekker1/nafaq/releases/latest">
+          <svg class="ic" width="18" height="18" aria-hidden="true" focusable="false"><use href="#i-download"/></svg>
+          <span>Open the latest release</span>
+        </a>
+      </div>
+
+      <h3 class="subhead" id="install">First launch: the security warning</h3>
+      <p class="section__lede section__lede--tight">
+        The installers aren't signed with an Apple or Microsoft developer certificate yet, so your system can't vouch
+        for the publisher and asks you to confirm once.
+      </p>
+      <ul class="grid4 grid4--3">
+        <li class="cell" data-os="macos"><span class="label">macOS</span><p>Try to open Nafaq once, then go to <b>System Settings → Privacy &amp; Security</b> and click <b>Open Anyway</b>.</p></li>
+        <li class="cell" data-os="windows"><span class="label">Windows</span><p>In the SmartScreen dialog, click <b>More info</b>, then <b>Run anyway</b>.</p></li>
+        <li class="cell" data-os="android"><span class="label">Android</span><p>When prompted, allow your browser to install apps, then install the APK.</p></li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ── FAQ ──────────────────────────────────────────────────────────── -->
+  <section id="faq" class="section" aria-labelledby="faq-title">
+    <div class="wrap wrap--narrow">
+      <div class="sh" aria-hidden="true"><span class="num num--v">05</span><span class="label">FAQ</span><span class="rule"></span></div>
+      <h2 id="faq-title">Frequently asked questions</h2>
+
+      <div class="faq">
+        <details>
+          <summary><h3>Is Nafaq really peer-to-peer?</h3></summary>
+          <p>Yes. Calls, messages and files travel over an encrypted QUIC connection between your device and your contact's device. Nafaq first tries a direct, hole-punched connection. If the networks in between block that, the same encrypted connection is carried through a relay that forwards packets without being able to read them. There is no signaling server, no account server and no server-side message store.</p>
+        </details>
+        <details>
+          <summary><h3>Does it work across different networks, like home Wi-Fi and mobile data?</h3></summary>
+          <p>Yes. Nafaq uses Iroh to open direct connections through NATs and firewalls, so devices on different networks can reach each other. When a direct path can't be opened, traffic falls back to the relay and the connection still works.</p>
+        </details>
+        <details>
+          <summary><h3>What does the relay see?</h3></summary>
+          <p>Encrypted packets. Traffic between devices is end-to-end encrypted with QUIC (TLS 1.3) between the devices' own keys, so the relay cannot decrypt messages, files, audio or video. It stores no accounts, contacts, messages, files or media. Like any relay, it does handle the IP addresses and Node IDs of the devices connected to it, because it needs them to route packets.</p>
+        </details>
+        <details>
+          <summary><h3>Is Nafaq serverless?</h3></summary>
+          <p>Nearly. There is no signaling server, no account server, no contact directory and no message storage. The one server involved is the relay (<code>iroh-relay.sanad.ink</code>), which helps devices reach each other and forwards encrypted traffic when a direct connection isn't possible. Its deployment files are open source too, in <a href="https://github.com/KazBrekker1/nafaq/tree/main/deploy/iroh-relay"><code>deploy/iroh-relay</code></a>.</p>
+        </details>
+        <details>
+          <summary><h3>Do I need an account, phone number or email?</h3></summary>
+          <p>No. On first launch Nafaq generates a key pair on your device. Your Node ID is the public half, and it is all your contacts need. To add someone, exchange tickets, QR codes or Node IDs over any channel you already use.</p>
+        </details>
+        <details>
+          <summary><h3>Is Nafaq free?</h3></summary>
+          <p>Yes. Nafaq costs nothing and is open-source software under the AGPL-3.0 license. The full source code is on <a href="https://github.com/KazBrekker1/nafaq">GitHub</a>.</p>
+        </details>
+        <details>
+          <summary><h3>Why do I get a security warning when installing Nafaq?</h3></summary>
+          <p>The installers aren't signed with an Apple or Microsoft developer certificate yet, so the operating system can't vouch for the publisher. On macOS, after the first attempt to open Nafaq, go to System Settings → Privacy &amp; Security and click <b>Open Anyway</b>. On Windows, in the SmartScreen dialog, click <b>More info</b> and then <b>Run anyway</b>. On Android, allow your browser to install the APK when prompted. Updates after that are signed.</p>
+        </details>
+        <details>
+          <summary><h3>Can I self-host the relay?</h3></summary>
+          <p>The relay is a standard Iroh relay, and its Docker Compose setup is in the repository under <a href="https://github.com/KazBrekker1/nafaq/tree/main/deploy/iroh-relay"><code>deploy/iroh-relay</code></a>. The relay address is currently built into the app, so using your own relay means building Nafaq from source with that address changed, and the people you talk to need a build that uses the same relay.</p>
+        </details>
+        <details>
+          <summary><h3>Which platforms does Nafaq support? Is there an iPhone app?</h3></summary>
+          <p>macOS (Apple Silicon and Intel), Windows (x64), Linux (AppImage, .deb and .rpm) and Android. There is no iOS app.</p>
+        </details>
+        <details>
+          <summary><h3>Will I get messages and calls when Nafaq is closed?</h3></summary>
+          <p>No. There are no push notifications, because there is no server holding your messages. You are reachable while Nafaq is running. Messages sent while a contact is offline are queued and delivered when they come online.</p>
+        </details>
+        <details>
+          <summary><h3>How many people can join a group call?</h3></summary>
+          <p>Group calls are a full mesh: every participant connects to every other participant and sends them audio and video directly. That keeps calls peer-to-peer, but each extra person adds upload traffic for everyone, so group calls work best for small groups.</p>
+        </details>
+        <details>
+          <summary><h3>Where are my messages and contacts stored?</h3></summary>
+          <p>On your device, in a local SQLite database. Nothing is stored on a server. Settings has an identity backup: export it to keep your Node ID when you move to another device, or to recover it.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="footer">
+  <div class="wrap footer__in">
+    <div class="footer__brand">
+      <a class="brand" href="./">
+        <svg class="brand__mark" width="24" height="24" aria-hidden="true" focusable="false"><use href="#mark"/></svg>
+        <span class="brand__wm">Nafaq</span>
+      </a>
+      <p>Peer-to-peer encrypted calls, chat and file transfer. Free and open source under AGPL-3.0.</p>
+    </div>
+    <nav aria-label="Project links">
+      <ul class="footer__links">
+        <li><a href="https://github.com/KazBrekker1/nafaq">Source code</a></li>
+        <li><a href="https://github.com/KazBrekker1/nafaq/releases/latest">Releases</a></li>
+        <li><a href="https://github.com/KazBrekker1/nafaq/blob/main/LICENSE">License (AGPL-3.0)</a></li>
+        <li><a href="https://github.com/KazBrekker1/nafaq/security/policy">Security policy</a></li>
+        <li><a href="https://github.com/KazBrekker1/nafaq/issues">Report an issue</a></li>
+        <li><a href="https://github.com/KazBrekker1/nafaq/tree/main/deploy/iroh-relay">Relay setup</a></li>
+      </ul>
+    </nav>
+  </div>
+  <div class="wrap footer__base">
+    <span class="label">This page makes no third-party requests: no analytics, no fonts, no trackers.</span>
+  </div>
+</footer>
+</body>
+</html>
