@@ -1,0 +1,1297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nafaq · Tube mark motion study</title>
+<style>
+/* ═══════════════════════════════════════════════════════════════════════════
+   NAFAQ · TUBE MARK MOTION STUDY
+   Same tokens as nafaq-te-mockups.html. Flat: no glows, gradients or bevels.
+   The mark only ever changes opacity, transform and stroke-dashoffset.
+   ═══════════════════════════════════════════════════════════════════════════ */
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --n950:#0a0a0a;--n900:#171717;--n850:#202020;--n800:#262626;--n750:#2e2e2e;--n700:#404040;--n600:#525252;--n500:#737373;--n400:#a1a1a1;--n300:#d4d4d4;--n200:#e5e5e5;
+  --v200:#ddd6ff;--v300:#c4b4ff;--v400:#a684ff;--v500:#8e51ff;
+  --ok:#05df72;--warn:#ffb900;--err:#fb2c36;--err-hi:#ff6467;
+  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,"Roboto Mono","JetBrains Mono",Consolas,monospace;
+  --sans:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --key:0 2px 0 #050505;
+  --recess:inset 0 1px 3px rgba(0,0,0,.85),inset 0 0 0 1px #050505;
+  /* mark tokens: AppLogo uses --ui-color-primary-400 / --ui-text-highlighted */
+  --nm-ring:var(--v400);--nm-dot:#fff;
+}
+html{background:#0c0c0c;color:var(--n200);font-family:var(--sans);-webkit-font-smoothing:antialiased;font-size:14.5px}
+body{min-width:1320px;background-image:linear-gradient(rgba(255,255,255,.02) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.02) 1px,transparent 1px);background-size:24px 24px;line-height:1.45}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+code{font:12px/1.5 var(--mono);color:var(--v300)}
+b{font-weight:700}
+
+/* ── the mark ───────────────────────────────────────────────────────────── */
+.nm{display:block;flex:none;overflow:visible}
+.nm path,.nm g{transform-box:view-box;transform-origin:12px 12px}
+.nm-bowl,.nm-seg,.nm-rib path{fill:var(--nm-ring)}
+.nm-fill{fill:none;stroke:var(--nm-ring);stroke-width:3.5;stroke-linecap:butt;opacity:0}
+.nm-dot{fill:var(--nm-dot)}
+.nm[data-dc="a"] .nm-dot{fill:var(--warn)}
+.nm[data-dc="r"] .nm-dot{fill:var(--err)}
+.nm-packet{fill:#fff;opacity:0}
+.nm-rib{opacity:0}
+
+/* ── primitives (from TE-01) ────────────────────────────────────────────── */
+.mono{font-family:var(--mono)}
+.lbl{font:700 10px/1.2 var(--mono);letter-spacing:.18em;text-transform:uppercase;color:var(--n400)}
+.legend{font:700 8px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--n500);white-space:nowrap}
+.num{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:16px;padding:0 4px;border-radius:2px;background:var(--n800);color:var(--n200);font:700 9px/1 var(--mono);letter-spacing:.06em;flex:none}
+.num.v{background:var(--v400);color:var(--n900)}
+.ic{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:square;stroke-linejoin:miter;flex:none;display:block}
+.ic.xs{width:13px;height:13px;stroke-width:2}
+.sp{flex:1}
+.sh{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+.sh .rule{flex:1;height:1px;background:repeating-linear-gradient(90deg,var(--n700) 0 2px,transparent 2px 5px)}
+.sh .meta{font:700 10px/1 var(--mono);color:var(--n500);letter-spacing:.1em}
+.led{display:inline-block;width:6px;height:6px;border-radius:50%;background:#2f2f2f;box-shadow:0 0 0 1px #0a0a0a;flex:none}
+.led.v{background:var(--v400)}.led.g{background:var(--ok)}.led.a{background:var(--warn)}.led.r{background:var(--err)}
+.lcd{position:relative;background:#0a0a0a;border-radius:3px;color:var(--v300);font-family:var(--mono);box-shadow:inset 0 0 0 1px #000,0 0 0 3px #131313,0 0 0 4px #2b2b2b}
+.lcd.flat{box-shadow:inset 0 0 0 1px #000}
+.ink{color:var(--v300)}.dim{color:rgba(196,180,255,.45)}
+.dm{display:inline-block;font-family:var(--mono);font-weight:800;letter-spacing:.06em;line-height:1;color:var(--v300);-webkit-text-stroke:var(--sw,.6px) currentColor;
+  -webkit-mask-image:radial-gradient(circle,#000 calc(var(--p,3px)*.31),transparent calc(var(--p,3px)*.38));-webkit-mask-size:var(--p,3px) var(--p,3px);
+  mask-image:radial-gradient(circle,#000 calc(var(--p,3px)*.31),transparent calc(var(--p,3px)*.38));mask-size:var(--p,3px) var(--p,3px)}
+.cnt{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:16px;padding:0 4px;border-radius:2px;background:#0a0a0a;color:var(--v300);font:700 10px/1 var(--mono);letter-spacing:.04em;box-shadow:inset 0 0 0 1px #000,0 0 0 1px #333;flex:none}
+.key{--face:#2b2b2b;--ink:var(--n200);position:relative;display:inline-flex;align-items:center;justify-content:center;gap:7px;height:40px;min-width:40px;padding:0 13px;border-radius:5px;background:var(--face);color:var(--ink);
+  border:1px solid #0b0b0b;box-shadow:var(--key);font:700 11px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;white-space:nowrap;flex:none}
+.key.sm{height:28px;min-width:28px;padding:0 9px;font-size:10px;border-radius:4px}
+.key.on{transform:translateY(2px);box-shadow:inset 0 1px 3px rgba(0,0,0,.7);--face:#141414;--ink:var(--v200)}
+.key.danger{--face:#f8333c;--ink:#fff;border-color:#3d0508;box-shadow:0 2px 0 #3a0306}
+.key .led{position:absolute;top:5px;left:5px;width:5px;height:5px}
+.well{display:flex;gap:2px;padding:3px;border-radius:7px;background:#0b0b0b;box-shadow:var(--recess)}
+.segbar{display:grid;grid-template-columns:repeat(24,1fr);gap:2px;height:8px}
+.segbar i{background:#1f1f1f;border-radius:1px}.segbar i.on{background:var(--v400)}
+.pips{display:flex;gap:3px}.pips i{width:12px;height:5px;border-radius:1px;background:rgba(166,132,255,.12)}.pips i.on{background:var(--v400)}
+
+/* ── document chrome ────────────────────────────────────────────────────── */
+.doc{padding:0 44px 120px;max-width:1440px;margin:0 auto}
+.dhead{display:grid;grid-template-columns:1fr auto;gap:24px;align-items:end;padding:40px 0 30px;border-bottom:1px solid #050505}
+.brandline{display:flex;align-items:center;gap:12px;margin-bottom:26px}
+.brandline .wm{font:900 18px/1 var(--sans);letter-spacing:.38em;color:#fff}
+.brandline .model{font:700 10px/1 var(--mono);letter-spacing:.16em;color:var(--n900);background:var(--v400);padding:4px 6px;border-radius:2px}
+.dhead h1{font:800 46px/1.02 var(--sans);letter-spacing:-.03em;color:#fff;max-width:880px}
+.dhead h1 em{font-style:normal;color:var(--v400)}
+.dhead p{margin-top:14px;max-width:800px;color:var(--n400);font-size:15px}
+.spec{display:grid;grid-template-columns:auto auto;gap:6px 18px;padding:14px 16px;font:700 10px/1.3 var(--mono);letter-spacing:.12em;text-transform:uppercase}
+.spec dt{color:var(--n500)}.spec dd{color:var(--v300)}
+.idx{display:flex;flex-wrap:wrap;gap:6px;margin-top:22px}
+.idx a{display:inline-flex;align-items:center;gap:7px;padding:5px 9px 5px 5px;border-radius:3px;background:#141414;box-shadow:inset 0 0 0 1px #262626;font:700 10px/1 var(--mono);letter-spacing:.12em;color:var(--n400);text-transform:uppercase;text-decoration:none}
+
+/* sticky console */
+.console{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:18px;padding:10px 0;background:#0c0c0c;border-bottom:1px solid #050505;box-shadow:0 1px 0 #1d1d1d}
+.console .grp{display:flex;align-items:center;gap:8px}
+.console .well .key{height:28px;min-width:0;padding:0 10px;font-size:10px;border-radius:4px}
+.console .stat{margin-left:auto;font:700 9px/1 var(--mono);letter-spacing:.14em;color:var(--n500);text-transform:uppercase}
+
+.dsec{margin-top:56px;scroll-margin-top:60px}
+.dsh{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+.dsh .letter{width:30px;height:30px;border-radius:3px;display:flex;align-items:center;justify-content:center;background:var(--v400);color:var(--n900);font:800 14px/1 var(--mono)}
+.dsh h2{font:800 13px/1 var(--mono);letter-spacing:.24em;text-transform:uppercase;color:#fff}
+.dsh .rule{flex:1;height:1px;background:repeating-linear-gradient(90deg,#3a3a3a 0 2px,transparent 2px 6px)}
+.dsh .meta{font:700 10px/1 var(--mono);letter-spacing:.14em;color:var(--n500);text-transform:uppercase}
+.sec-intro{color:var(--n400);max-width:900px;margin-bottom:22px;font-size:14px}
+.sec-intro b{color:var(--n200)}
+
+.mod{padding:16px 18px 18px;border-radius:6px;background:#1a1a1a;border:1px solid #070707}
+.mod h3{display:flex;align-items:center;gap:9px;font:800 11px/1 var(--mono);letter-spacing:.18em;text-transform:uppercase;color:#fff;margin-bottom:12px}
+.mod p,.mod li{font-size:13.5px;color:var(--n400);line-height:1.55}
+.mod ul{padding-left:18px;margin-top:6px}.mod li{margin:4px 0}
+.mod li b,.mod p b{color:var(--n200)}
+pre{margin-top:10px;padding:12px 14px;border-radius:4px;background:#0b0b0b;box-shadow:var(--recess);font:11.5px/1.6 var(--mono);color:var(--n300);overflow:auto;white-space:pre;tab-size:2}
+pre .c{color:var(--n500)}pre .v{color:var(--v300)}
+
+/* ── 0 · segment count ──────────────────────────────────────────────────── */
+.segcmp{display:grid;grid-template-columns:.8fr 1fr 1fr;gap:16px}
+.sc-card{position:relative}
+.sc-card.rec{box-shadow:inset 0 0 0 1px var(--v400)}
+.sc-card .tag{position:absolute;top:14px;right:14px;font:800 9px/1 var(--mono);letter-spacing:.16em;padding:4px 6px;border-radius:2px;background:var(--v400);color:var(--n900)}
+.sc-card .tag.ref{background:var(--n800);color:var(--n300)}
+.sc-row{display:flex;align-items:flex-end;gap:14px}
+.sc-big{width:184px;height:184px;display:flex;align-items:center;justify-content:center;flex:none}
+.sc-card.ref .sc-big{width:128px;height:128px}
+.sc-small{display:flex;flex-direction:column;gap:8px}
+.sc-pair{display:flex;gap:2px}
+.sc-cell{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;width:54px;height:58px;border-radius:3px}
+.sc-cell.lcdbg{background:#0a0a0a;box-shadow:inset 0 0 0 1px #000}
+.sc-cell.barbg{background:#1a1a1a;box-shadow:inset 0 0 0 1px #262626}
+.kvs{display:grid;grid-template-columns:auto 1fr;gap:5px 12px;margin-top:14px;font:700 9.5px/1.3 var(--mono);letter-spacing:.1em;text-transform:uppercase}
+.kvs dt{color:var(--n500)}.kvs dd{color:var(--n200)}
+.kvs dd.good{color:var(--v300)}.kvs dd.warn{color:var(--warn)}
+.recbox{margin-top:16px;display:grid;grid-template-columns:1fr 1fr;gap:16px}
+
+/* grammar */
+.grammar{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
+.gram-row{display:flex;align-items:center;gap:10px;margin:7px 0;font:700 10px/1.3 var(--mono);letter-spacing:.1em;color:var(--n300);text-transform:uppercase}
+.gram-row small{display:block;font:500 11.5px/1.35 var(--sans);letter-spacing:0;color:var(--n500);text-transform:none}
+.sw{width:28px;height:12px;border-radius:1px;flex:none;background:var(--v400)}
+
+/* ── state tiles ────────────────────────────────────────────────────────── */
+.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.tile{display:flex;flex-direction:column;gap:12px;padding:14px 14px 16px;border-radius:6px;background:#1a1a1a;border:1px solid #070707}
+.t-head{display:flex;align-items:center;gap:8px;min-height:18px}
+.t-head b{font:800 11px/1.2 var(--mono);letter-spacing:.16em;text-transform:uppercase;color:#fff}
+.t-head code{margin-left:auto;font-size:10.5px}
+.t-body{display:grid;grid-template-columns:196px 1fr;gap:10px}
+.stage{height:196px;display:flex;align-items:center;justify-content:center}
+.sizes{display:grid;grid-template-rows:repeat(3,1fr);gap:6px}
+.sz{display:flex;align-items:center;gap:10px;padding:0 10px;border-radius:3px;background:#0a0a0a;box-shadow:inset 0 0 0 1px #000;min-width:0}
+.sz .nmw{width:40px;display:flex;justify-content:center;flex:none}
+.sz .legend{line-height:1.35;white-space:normal}
+.sz .legend em{display:block;font-style:normal;color:var(--n600);letter-spacing:.1em}
+.badges{display:flex;flex-wrap:wrap;gap:5px}
+.bdg{font:800 8.5px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;padding:4px 6px;border-radius:2px;background:#101010;color:var(--n400);box-shadow:inset 0 0 0 1px #2e2e2e}
+.bdg.v{color:var(--v300);box-shadow:inset 0 0 0 1px rgba(166,132,255,.55)}
+.bdg.a{color:var(--warn);box-shadow:inset 0 0 0 1px rgba(255,185,0,.45)}
+.t-text{display:flex;flex-direction:column;gap:8px}
+.t-text .row{display:grid;grid-template-columns:58px 1fr;gap:8px;font-size:12.5px;color:var(--n400);line-height:1.45}
+.t-text .row>span:first-child{font:700 8.5px/1.9 var(--mono);letter-spacing:.14em;color:var(--n500);text-transform:uppercase}
+.t-text .row b{color:var(--n200);font-weight:600}
+.timing{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;padding:9px 10px;border-radius:3px;background:#0a0a0a;box-shadow:inset 0 0 0 1px #000;font:700 9.5px/1.35 var(--mono);letter-spacing:.08em}
+.timing dt{color:var(--n500);text-transform:uppercase}.timing dd{color:var(--v300)}
+.ctl{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:3px;background:#101010;box-shadow:inset 0 0 0 1px #262626}
+.ctl .cnt{min-width:40px}
+.ctl label{display:flex;align-items:center;gap:5px;font:700 9px/1 var(--mono);letter-spacing:.12em;color:var(--n400);cursor:pointer}
+input[type=range]{-webkit-appearance:none;appearance:none;flex:1;height:18px;background:transparent;cursor:pointer}
+input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:2px;background:#0b0b0b;box-shadow:var(--recess)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:18px;margin-top:-6px;border-radius:2px;background:#3a3a3a;border:1px solid #0b0b0b;box-shadow:inset 0 0 0 1px #4a4a4a}
+input[type=range]::-moz-range-track{height:6px;border-radius:2px;background:#0b0b0b}
+input[type=range]::-moz-range-thumb{width:12px;height:18px;border-radius:2px;background:#3a3a3a;border:1px solid #0b0b0b}
+input[type=range]:focus-visible{outline:2px solid var(--v400);outline-offset:2px}
+input[type=checkbox]{accent-color:var(--v400)}
+
+/* ── F · small sizes strip ──────────────────────────────────────────────── */
+.strip{display:grid;grid-template-columns:repeat(12,1fr);gap:2px;padding:3px;border-radius:7px;background:#0b0b0b;box-shadow:var(--recess)}
+.strip+.strip{margin-top:10px}
+.sc{display:flex;flex-direction:column;align-items:center;gap:7px;padding:10px 4px 9px;border-radius:4px;background:#1a1a1a}
+.sc .pair{display:flex;align-items:center;gap:10px;height:34px}
+.sc .legend{font-size:7.5px;letter-spacing:.1em;text-align:center;white-space:normal;line-height:1.3}
+.sc.simp{box-shadow:inset 0 -2px 0 var(--v400)}
+
+/* ── G · in context ─────────────────────────────────────────────────────── */
+.ctxgrid{display:grid;grid-template-columns:380px 380px 1fr;gap:28px 24px;align-items:start}
+.ctx{display:flex;flex-direction:column;gap:12px}
+.ctx figcaption{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;align-items:center;min-height:48px}
+.ctx figcaption b{font:800 11px/1.2 var(--mono);letter-spacing:.18em;text-transform:uppercase;color:#fff}
+.ctx figcaption em{grid-column:2;font-style:normal;font-size:12.5px;color:var(--n500)}
+.panel{border-radius:14px;overflow:hidden;background:var(--n900);box-shadow:0 0 0 1px #2a2a2a,0 0 0 7px #0b0b0b,0 0 0 8px #303030}
+.panel.black{background:#000}
+.appbar{height:52px;display:flex;align-items:center;justify-content:space-between;padding:0 16px 0 18px;background:#1a1a1a;border-bottom:1px solid #050505}
+.brand{display:flex;align-items:center;gap:9px}
+.brand span{font:900 14px/1 var(--sans);letter-spacing:.36em;color:#fff}
+.crumb{display:flex;align-items:center;gap:8px}
+.blk{padding:16px 16px 18px}
+.status{padding:12px 14px 11px}
+.st-row{display:flex;align-items:center;gap:9px;font-size:11px;letter-spacing:.14em;font-weight:700}
+.st-title{font-size:12px;letter-spacing:.18em}
+.st-meta{margin-left:auto;font-size:10px}
+.st-id{margin:12px 0 10px}
+.st-foot{font-size:9px}
+.hint{font:600 10px/1.4 var(--mono);letter-spacing:.08em;color:var(--n600);padding:0 16px 14px}
+/* lobby */
+.lobby{display:flex;flex-direction:column;gap:14px;padding:16px 16px 0}
+.lob-top{display:flex;align-items:center;justify-content:space-between}
+.callee{display:flex;align-items:center;gap:16px;padding:4px 2px}
+.ringbox{width:96px;height:96px;flex:none;display:flex;align-items:center;justify-content:center;border-radius:6px;background:#0a0a0a;box-shadow:inset 0 0 0 1px #262626}
+.dockrow{display:flex;justify-content:center;padding:14px 8px 16px}
+.dock{display:flex;align-items:flex-start;gap:4px;padding:7px 7px 6px;border-radius:12px;background:#1b1b1b;border:1px solid #050505;box-shadow:0 0 0 1px #262626}
+.dock .cell{display:flex;flex-direction:column;align-items:center;gap:5px}
+.dk{width:42px;height:42px;min-width:0;padding:0;border-radius:6px}
+.dock .div{width:1px;align-self:stretch;margin:4px 2px 15px;background:#050505}
+/* file card */
+.thread{padding:16px 14px;display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+.mh{display:flex;gap:8px;font:700 9px/1 var(--mono);letter-spacing:.14em;color:var(--n500)}
+.mh .who{color:var(--v300)}
+.filecard{width:290px;border-radius:5px;background:#1f1f1f;border:1px solid #070707;overflow:hidden}
+.fc-h{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid #0a0a0a}
+.fc-b{display:flex;align-items:center;gap:11px;padding:11px 10px}
+.fglyph{width:34px;height:42px;flex:none;position:relative;background:#0e0e0e;border-radius:2px;box-shadow:inset 0 0 0 1px #333;display:flex;align-items:flex-end;justify-content:center;padding-bottom:5px;font:800 8px/1 var(--mono);letter-spacing:.08em;color:var(--v300)}
+.fn{font:700 13.5px/1.25 var(--sans);color:#fff}
+.fs{font:600 10px/1 var(--mono);letter-spacing:.08em;color:var(--n500);margin-top:4px}
+.fc-p{padding:0 10px 11px}
+.fc-p .lcd{padding:8px 9px}
+.fc-p .rd{display:flex;justify-content:space-between;margin-top:7px;font:700 9px/1 var(--mono);letter-spacing:.1em}
+.mstat{font:700 9px/1 var(--mono);letter-spacing:.14em;color:var(--n500)}
+/* desktop */
+.desk{border-radius:10px;overflow:hidden;background:var(--n900);box-shadow:0 0 0 1px #2e2e2e}
+.titlebar{position:relative;height:34px;display:flex;align-items:center;gap:8px;padding:0 14px;background:#121212;border-bottom:1px solid #050505}
+.titlebar .tl{width:11px;height:11px;border-radius:50%;background:#3a3a3a}
+.titlebar .ttl{position:absolute;left:50%;transform:translateX(-50%);font:700 10px/1 var(--mono);letter-spacing:.3em;color:var(--n500)}
+.titlebar .rt{margin-left:auto;display:flex;align-items:center;gap:8px;font:700 9px/1 var(--mono);letter-spacing:.14em;color:var(--n400)}
+.dbody{display:grid;grid-template-columns:76px 1fr;height:356px}
+.rail{display:flex;flex-direction:column;align-items:center;gap:8px;padding:14px 0;background:#181818;border-right:1px solid #050505}
+.rail .logo{width:58px;height:44px;display:flex;align-items:center;justify-content:center;margin-bottom:4px}
+.rk{position:relative;width:58px;height:58px;border-radius:6px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:var(--n500)}
+.rk b{font:700 8px/1 var(--mono);letter-spacing:.12em}
+.rk .tn{position:absolute;top:5px;right:6px;font:700 7.5px/1 var(--mono);color:var(--n600)}
+.rk>.led{position:absolute;top:6px;left:6px;width:5px;height:5px}
+.rk.on{background:#0f0f0f;box-shadow:var(--recess);color:var(--v300)}
+.pane{display:flex;flex-direction:column;min-width:0}
+.panehead{height:52px;display:flex;align-items:center;justify-content:space-between;padding:0 16px;border-bottom:1px solid #050505}
+.callpill{display:flex;align-items:center;gap:10px;margin:14px 16px 0;padding:10px 12px;border-radius:4px;background:#0a0a0a;box-shadow:inset 0 0 0 1px #000;font:700 10px/1 var(--mono);letter-spacing:.14em}
+.skel{margin:12px 16px 0;display:flex;flex-direction:column;gap:2px}
+.skel div{height:52px;border-radius:3px;background:#1c1c1c;display:flex;align-items:center;gap:12px;padding:0 12px}
+.skel i{width:32px;height:32px;border-radius:4px;background:#2a2a2a;flex:none}
+.skel s{display:block;height:8px;border-radius:1px;background:#2a2a2a;text-decoration:none}
+
+/* ── H · spec ───────────────────────────────────────────────────────────── */
+.specgrid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.specgrid .wide{grid-column:1/-1}
+.specgrid>*,.ctxgrid>*,.ctx,.mod{min-width:0}
+.pathgrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+table.st{width:100%;border-collapse:collapse;margin-top:8px;font:12px/1.4 var(--sans)}
+table.st th{text-align:left;font:700 8.5px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--n500);padding:8px 8px;border-bottom:1px solid #2a2a2a}
+table.st td{padding:7px 8px;border-bottom:1px solid #222;color:var(--n400);vertical-align:top}
+table.st td:first-child{font:600 11px/1.4 var(--mono);color:var(--v300);white-space:nowrap}
+table.st td.k{font:700 9.5px/1.4 var(--mono);letter-spacing:.08em;color:var(--n200);white-space:nowrap;text-transform:uppercase}
+.gen{max-height:520px}
+.decisions{counter-reset:d}
+.decisions li{list-style:none;position:relative;padding-left:30px;margin:10px 0}
+.decisions li::before{counter-increment:d;content:counter(d,decimal-leading-zero);position:absolute;left:0;top:1px;font:700 9px/1 var(--mono);padding:3px 4px;border-radius:2px;background:var(--v400);color:var(--n900)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+</style>
+</head>
+<body>
+<div class="doc">
+
+<header class="dhead">
+  <div>
+    <div class="brandline"><span id="brand-mark"></span><span class="wm">NAFAQ</span><span class="model">MOTION · TUBE</span></div>
+    <h1>The tunnel mark, <em>in motion</em>, for every state the app can be in.</h1>
+    <p>One mark, four kinds of part. The bowl is your node and the floor of the ن. The lining is the network, and its crown segment stands for the relay. The dot is the light at the end of the tunnel: the peer, or the goal. Each state is a short score of held frames for those parts. Parts only change opacity, transform and dash offset, with no tweening, glow or blur. The motion is LCD and LED hardware, not web easing.</p>
+    <nav class="idx" aria-label="Sections">
+      <a href="#seg"><span class="num v">0</span>Segment count</a><a href="#grammar"><span class="num">·</span>Grammar</a>
+      <a href="#A"><span class="num">A</span>System</a><a href="#B"><span class="num">B</span>Relay</a><a href="#C"><span class="num">C</span>Call</a><a href="#D"><span class="num">D</span>Path</a><a href="#E"><span class="num">E</span>Data &amp; results</a>
+      <a href="#F"><span class="num">F</span>Small sizes</a><a href="#G"><span class="num">G</span>In context</a><a href="#H"><span class="num">H</span>Implementation</a>
+    </nav>
+  </div>
+  <dl class="lcd spec">
+    <dt>Grid</dt><dd>24 U · ring r 10 / 8.5</dd>
+    <dt>Lining</dt><dd id="spec-n">7 segments</dd>
+    <dt>Frame</dt><dd>60–125 ms held</dd>
+    <dt>Easing</dt><dd>none · step-end</dd>
+    <dt>Animates</dt><dd>opacity · transform · dashoffset</dd>
+    <dt>Levels</dt><dd>lit 100 · half 45 · ghost 16</dd>
+    <dt>States</dt><dd id="spec-count">23</dd>
+  </dl>
+</header>
+
+<div class="console" role="toolbar" aria-label="Study controls">
+  <div class="grp"><span class="lbl">Lining</span><div class="well" id="ctl-n"><button class="key" data-n="5">N=5</button><button class="key on" data-n="7">N=7 · rec</button></div></div>
+  <div class="grp"><span class="lbl">Speed</span><div class="well" id="ctl-speed"><button class="key on" data-s="1">1×</button><button class="key" data-s="0.25">¼×</button></div></div>
+  <div class="grp"><span class="lbl">Clock</span><div class="well"><button class="key" id="ctl-pause">Pause</button></div></div>
+  <div class="grp"><span class="lbl">Motion</span><div class="well" id="ctl-rm"><button class="key on" data-rm="0">System</button><button class="key" data-rm="1">Force reduced</button></div></div>
+  <span class="stat" id="ctl-stat"></span>
+</div>
+
+<!-- ═══════════════ 0 · SEGMENT COUNT ═══════════════ -->
+<section class="dsec" id="seg">
+  <div class="dsh"><span class="letter">0</span><h2>Segment count · lining N</h2><i class="rule"></i><span class="meta">today 3 · proposed 5 or 7</span></div>
+  <p class="sec-intro">The lining is redrawn as <b>N equal segments</b> on today's radii (outer 10, inner 8.5, centre 12,12), across the top half above the bowl. The gaps are <b>parallel-sided 1.2-unit slots</b>, like machined cuts, not radial wedges, so a gap is the same width at the inner and outer edge. The gap between the bowl and the lining is the same 1.2 units. Each card shows the mark at 160, 32, 20 and 16&nbsp;px, on the LCD well and on the app-bar panel.</p>
+  <div class="segcmp">
+    <article class="mod sc-card ref" id="sc-3"><span class="tag ref">TODAY · REF</span><h3><span class="num">03</span>N = 3</h3><div class="sc-row"><div class="sc-big lcd flat" data-slot="big"></div><div class="sc-small" data-slot="small"></div></div>
+      <dl class="kvs"><dt>Segment</dt><dd>8.49 u · 52.6°</dd><dt>Gap</dt><dd>radial 1.10–1.29 u · bowl 0.65 u</dd><dt>Progress step</dt><dd>33 %</dd><dt>Scan positions</dt><dd>4</dd><dt>Crown</dt><dd>yes</dd></dl></article>
+    <article class="mod sc-card" id="sc-5"><span class="tag ref">OPTION</span><h3><span class="num">05</span>N = 5</h3><div class="sc-row"><div class="sc-big lcd flat" data-slot="big"></div><div class="sc-small" data-slot="small"></div></div>
+      <dl class="kvs"><dt>Segment</dt><dd>4.37 u · 27.1°</dd><dt>@ 20 px</dt><dd>3.6 px long · 1.0 px gap</dd><dt>@ 16 px</dt><dd class="warn">2.9 px long · 0.8 px gap</dd><dt>Progress step</dt><dd>20 %</dd><dt>Scan positions</dt><dd>8</dd><dt>Crown</dt><dd>yes (odd N)</dd></dl></article>
+    <article class="mod sc-card rec" id="sc-7"><span class="tag">RECOMMENDED</span><h3><span class="num v">07</span>N = 7</h3><div class="sc-row"><div class="sc-big lcd flat" data-slot="big"></div><div class="sc-small" data-slot="small"></div></div>
+      <dl class="kvs"><dt>Segment</dt><dd>2.78 u · 17.2°</dd><dt>@ 20 px</dt><dd>2.3 px long · 1.0 px gap</dd><dt>@ 16 px</dt><dd class="warn">1.9 px long · 0.8 px gap</dd><dt>Progress step</dt><dd class="good">14.3 %</dd><dt>Scan positions</dt><dd class="good">12</dd><dt>Crown</dt><dd>yes (odd N)</dd></dl></article>
+  </div>
+  <div class="recbox">
+    <div class="mod"><h3><span class="num v">R</span>Recommendation · N = 7</h3>
+      <ul>
+        <li><b>Smoother motion where it shows.</b> A scan has 12 positions instead of 8, progress steps by 14&nbsp;% instead of 20&nbsp;%, and the level meter has 4 rungs instead of 3. Sweeps read as travel, not as jumps.</li>
+        <li><b>The crown survives.</b> Both options are odd, so there is a centre segment directly over the dot. The motion grammar uses it as "the relay" (relayed path, degraded, reconnecting). Any even N would lose it.</li>
+        <li><b>It reads as a tunnel.</b> At 32&nbsp;px and up, seven cells look like the ring segments of a bored tunnel lining. Five look like a gauge.</li>
+        <li><b>Gaps stay open at 20&nbsp;px.</b> A 1.2&nbsp;u slot is 1.0 CSS&nbsp;px at 20&nbsp;px, which is 2 device pixels on the Retina Mac and on any Android at 2× or more. The segments are 2.3&nbsp;px long and 1.25&nbsp;px thick there, so they read as a dashed arc, which is the intent.</li>
+      </ul>
+    </div>
+    <div class="mod"><h3><span class="num" style="background:var(--warn);color:#111">!</span>Where N = 7 is weakest</h3>
+      <ul>
+        <li><b>16&nbsp;px on a 1× screen</b> (an external non-Retina monitor, or a tray or favicon raster). The gap falls to 0.8&nbsp;px and antialiases to grey, so the seven cells read as a dotted line rather than separate cells. The 16&nbsp;px cells above show this; compare them on your display.</li>
+        <li>Nothing in the app UI draws the mark below 20&nbsp;px, so this only affects <b>raster icons</b>. Proposal: the app icon, Android foreground and in-app mark use N&nbsp;=&nbsp;7. If the 16&nbsp;px tray/favicon rasters look muddy, export those from the N&nbsp;=&nbsp;5 path (decision 02 in section H).</li>
+        <li>If you want one geometry everywhere with no caveat, N&nbsp;=&nbsp;5 is the safe choice. The console toggle switches every state on this page so you can judge the motion both ways.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════════ GRAMMAR ═══════════════ -->
+<section class="dsec" id="grammar">
+  <div class="dsh"><span class="letter">·</span><h2>Motion grammar</h2><i class="rule"></i><span class="meta">parts · levels · tempo</span></div>
+  <div class="grammar">
+    <div class="mod"><h3>Parts</h3>
+      <div class="gram-row"><span class="sw"></span><span>Bowl<small>Your node, the floor of ن. Fills for downloads.</small></span></div>
+      <div class="gram-row"><span class="sw" style="background:repeating-linear-gradient(90deg,var(--v400) 0 3px,transparent 3px 4px)"></span><span>Lining · N cells<small>The network. Scans, fills, meters.</small></span></div>
+      <div class="gram-row"><span class="sw" style="width:8px;margin:0 10px"></span><span>Crown cell<small>The centre cell, meaning the relay.</small></span></div>
+      <div class="gram-row"><span class="sw" style="width:9px;height:9px;transform:rotate(45deg);background:#fff;margin:0 9px"></span><span>Dot<small>The peer, the goal, the light. Lights on arrival.</small></span></div>
+    </div>
+    <div class="mod"><h3>Extra parts · full detail only</h3>
+      <div class="gram-row"><span class="sw" style="background:none;box-shadow:inset 0 2px 0 var(--v400)"></span><span>Rib<small>A copy of the lining scaled about the centre. Shrinking means going away down the tunnel, growing means coming toward you.</small></span></div>
+      <div class="gram-row"><span class="sw" style="width:6px;height:6px;transform:rotate(45deg);background:#fff;margin:0 11px"></span><span>Packet<small>A small diamond that crosses the bore, used for the path states.</small></span></div>
+      <p style="margin-top:8px;font-size:12px">Below 40&nbsp;px, ribs and packets are not rendered. Their states switch to a compact score.</p>
+    </div>
+    <div class="mod"><h3>Levels</h3>
+      <div class="gram-row"><span class="sw"></span><span>Lit · 100</span></div>
+      <div class="gram-row"><span class="sw" style="opacity:.45"></span><span>Half · 45<small>Tails, the active cell, standby.</small></span></div>
+      <div class="gram-row"><span class="sw" style="opacity:.16"></span><span>Ghost · 16<small>Unlit LCD segment. Never 0, so the shape stays legible.</small></span></div>
+      <div class="gram-row"><span class="sw" style="width:9px;height:9px;transform:rotate(45deg);background:var(--warn);margin:0 9px"></span><span>Dot colour<small>White, amber (degraded, reconnecting) or red (error). The colour switches between states and is never tweened.</small></span></div>
+    </div>
+    <div class="mod"><h3>Tempo</h3>
+      <div class="gram-row"><span class="num">60</span><span>Latching, settling<small>Fast, decisive frames.</small></span></div>
+      <div class="gram-row"><span class="num">70–90</span><span>Travel, chase, confirm</span></div>
+      <div class="gram-row"><span class="num">100–125</span><span>Scan, handshake, ring</span></div>
+      <div class="gram-row"><span class="num">400+</span><span>Standby, blink cursor</span></div>
+      <p style="margin-top:6px;font-size:12px">Every frame is held (<code>step-end</code>), and no transition interpolates. Full-area flashes stay under 3&nbsp;Hz.</p>
+    </div>
+  </div>
+</section>
+
+<div id="state-sections"></div>
+
+<!-- ═══════════════ F · SMALL SIZES ═══════════════ -->
+<section class="dsec" id="F">
+  <div class="dsh"><span class="letter">F</span><h2>At small sizes · 32 and 20 px</h2><i class="rule"></i><span class="meta">rail · phone header · LED spots</span></div>
+  <p class="sec-intro">All states side by side at the sizes the app really uses: the 72&nbsp;px desktop rail draws the mark at about 28–32&nbsp;px, the phone header at 20&nbsp;px, and status spots at 20&nbsp;px. Below 40&nbsp;px the mark renders in <b>compact detail</b>, without ribs or packets. Cells with a violet underline switch to a simpler score there. The rest play the same score at every size.</p>
+  <div class="strip" id="strip-a"></div>
+  <div class="strip" id="strip-b"></div>
+</section>
+
+<!-- ═══════════════ G · IN CONTEXT ═══════════════ -->
+<section class="dsec" id="G">
+  <div class="dsh"><span class="letter">G</span><h2>In context</h2><i class="rule"></i><span class="meta">live scenarios · text carries aria-live</span></div>
+  <p class="sec-intro">Each frame runs a scripted scenario through real state changes. One-shot states (online settle, success, call ended, error) play once and hold, as they would in the app. The status text next to each mark is the live region. The marks themselves stay silent (<code>aria-hidden</code>) because the text already says the same thing.</p>
+  <div class="ctxgrid">
+
+    <figure class="ctx" id="g1">
+      <figcaption><span class="num v">G1</span><b>Home · relay status LCD</b><em>The mark replaces the status LED in the LCD. The header mark at 20&nbsp;px follows the same state in compact detail.</em></figcaption>
+      <div class="panel">
+        <header class="appbar"><div class="brand"><span data-ctx="c1h"></span><span>NAFAQ</span></div><div class="crumb"><span class="lbl">Home</span><span class="num">01</span></div></header>
+        <div class="blk">
+          <div class="sh"><span class="num">01</span><span class="lbl">Node</span><i class="rule"></i><span class="meta">IROH 1.4</span></div>
+          <div class="lcd status">
+            <div class="st-row"><span data-ctx="c1"></span><span class="ink st-title" id="c1-title" aria-live="polite">RELAY ONLINE</span><span class="dim st-meta" id="c1-meta">EU-1 · 38 MS</span></div>
+            <div class="st-id"><span class="dm" style="--p:3px;font-size:31px">3753…EBC4</span></div>
+            <div class="st-row st-foot"><span class="pips" id="c1-pips"><i></i><i></i><i></i></span><span class="dim" id="c1-foot">NODE · RELAY · READY</span><span class="ink" style="margin-left:auto">PERSISTENT</span></div>
+          </div>
+        </div>
+        <div class="hint">BOOT → CONNECTING → ONLINE → DEGRADED → OFFLINE</div>
+      </div>
+    </figure>
+
+    <figure class="ctx" id="g2">
+      <figcaption><span class="num v">G2</span><b>Call lobby · "Calling Omar…"</b><em>A 76&nbsp;px mark takes the place of the avatar ring pulse. It runs calling → connecting → direct path → in call → ended.</em></figcaption>
+      <div class="panel black">
+        <div class="lobby">
+          <div class="lob-top"><span class="lbl" style="display:flex;align-items:center;gap:8px"><span class="led v" id="c2-led"></span>Outgoing · 1:1</span><span class="lbl" style="display:flex;align-items:center;gap:6px"><svg class="ic xs" viewBox="0 0 24 24"><path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3"/></svg>E2E</span></div>
+          <div class="lcd" style="display:flex;align-items:center;justify-content:space-between;padding:11px 12px;margin:0 4px">
+            <span class="ink" style="font:700 11px/1 var(--mono);letter-spacing:.24em" id="c2-title" aria-live="polite">CALLING…</span>
+            <span class="ink" style="font:700 15px/1 var(--mono);letter-spacing:.12em" id="c2-timer">00:00</span>
+          </div>
+          <div class="callee">
+            <div class="ringbox"><span data-ctx="c2"></span></div>
+            <div>
+              <span class="dm" style="--p:3.4px;--sw:1.4px;font-size:44px">OMAR</span>
+              <div class="mono" style="font-size:10.5px;letter-spacing:.14em;color:var(--n400);margin-top:8px" id="c2-sub">3753…EBC4 · CONTACT</div>
+            </div>
+          </div>
+        </div>
+        <div class="dockrow">
+          <div class="dock">
+            <div class="cell"><div class="well"><button class="key dk" aria-label="Mic"><span class="led v"></span><svg class="ic" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></button></div><span class="legend">Mic</span></div>
+            <div class="cell"><div class="well"><button class="key dk" aria-label="Camera"><span class="led v"></span><svg class="ic" viewBox="0 0 24 24"><path d="M3 7h12v10H3zM15 10.5l6-3.5v10l-6-3.5"/></svg></button></div><span class="legend">Cam</span></div>
+            <i class="div"></i>
+            <div class="cell"><button class="key danger dk" style="width:118px;gap:8px" id="c2-end"><svg class="ic" viewBox="0 0 24 24"><path d="M3 14.5c5-4.5 13-4.5 18 0l-2.5 2.5-3-1.5v-2.5c-2-.7-5-.7-7 0v2.5l-3 1.5z"/></svg>Cancel</button><span class="legend">End</span></div>
+          </div>
+        </div>
+      </div>
+    </figure>
+
+    <div style="display:flex;flex-direction:column;gap:28px">
+      <figure class="ctx" id="g3">
+        <figcaption><span class="num v">G3</span><b>File-transfer card</b><em>A 20&nbsp;px mark in the card header, where the LED was. The lining tracks the 24-step bar at N-step resolution, then shows sent or failed.</em></figcaption>
+        <div class="panel"><div class="thread">
+          <div class="mh"><span>14:04</span><span class="who">YOU</span></div>
+          <div class="filecard">
+            <div class="fc-h"><span data-ctx="c3"></span><span class="lbl" style="font-size:9px" id="c3-title" aria-live="polite">Sending</span><span class="sp"></span><span class="num" id="c3-num">02</span></div>
+            <div class="fc-b"><div class="fglyph">ZIP</div><div style="min-width:0"><div class="fn">site-photos.zip</div><div class="fs">18.6 MB · TO OMAR</div></div></div>
+            <div class="fc-p"><div class="lcd flat"><div class="segbar" id="c3-bar"></div><div class="rd"><span class="ink" id="c3-pct">0%</span><span class="dim" id="c3-mb">0.0 / 18.6 MB</span><span class="dim" id="c3-rate">2.1 MB/S</span></div></div></div>
+          </div>
+          <div class="mstat" id="c3-stat">SENDING…</div>
+        </div></div>
+      </figure>
+
+      <figure class="ctx" id="g4">
+        <figcaption><span class="num v">G4</span><b>Desktop rail · connecting</b><em>The rail logo at 28&nbsp;px, in compact detail, carries relay and call state. The title-bar text is the live region.</em></figcaption>
+        <div class="desk">
+          <div class="titlebar"><i class="tl"></i><i class="tl"></i><i class="tl"></i><span class="ttl">NAFAQ</span><span class="rt"><span id="c4-title" aria-live="polite">RELAY CONNECTING</span></span></div>
+          <div class="dbody">
+            <nav class="rail" aria-label="Main">
+              <div class="logo"><span data-ctx="c4"></span></div>
+              <a class="rk"><span class="led"></span><span class="tn">01</span><svg class="ic" viewBox="0 0 24 24"><path d="M4 11.5L12 5l8 6.5V19H4z"/></svg><b>HOME</b></a>
+              <a class="rk on"><span class="led v"></span><span class="tn">02</span><svg class="ic" viewBox="0 0 24 24"><path d="M4 5h16v11h-9l-5 4v-4H4z"/></svg><b>MSGS</b></a>
+              <a class="rk"><span class="led"></span><span class="tn">03</span><svg class="ic" viewBox="0 0 24 24"><path d="M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3.5 19c.5-3 2.6-5 5.5-5s5 2 5.5 5M16 5.5a3 3 0 0 1 0 5.5M17 14c2 .5 3.2 2.2 3.5 5"/></svg><b>PEOPLE</b></a>
+              <a class="rk"><span class="led"></span><span class="tn">04</span><svg class="ic" viewBox="0 0 24 24"><path d="M5 4v16M12 4v16M19 4v16M3 8h4M10 15h4M17 10h4"/></svg><b>SETUP</b></a>
+            </nav>
+            <div class="pane">
+              <div class="panehead"><span style="display:flex;align-items:center;gap:8px"><span class="num">02</span><span class="lbl" style="color:#fff">Messages</span></span></div>
+              <div class="callpill"><span data-ctx="c4p"></span><span class="ink" id="c4-pill">NO ACTIVE CALL</span><span class="sp"></span><span class="dim" id="c4-pill2">—</span></div>
+              <div class="skel"><div><i></i><span style="flex:1"><s style="width:30%"></s><s style="width:60%;margin-top:7px;opacity:.6"></s></span></div><div><i></i><span style="flex:1"><s style="width:24%"></s><s style="width:48%;margin-top:7px;opacity:.6"></s></span></div><div><i></i><span style="flex:1"><s style="width:36%"></s><s style="width:52%;margin-top:7px;opacity:.6"></s></span></div></div>
+            </div>
+          </div>
+        </div>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════════ H · IMPLEMENTATION ═══════════════ -->
+<section class="dsec" id="H">
+  <div class="dsh"><span class="letter">H</span><h2>Implementation spec</h2><i class="rule"></i><span class="meta">NafaqMark.vue · replaces AppLogo.vue</span></div>
+  <div class="specgrid">
+
+    <div class="mod"><h3><span class="num v">01</span>Component API</h3>
+<pre><span class="c">// app/components/ui/NafaqMark.vue  (AppLogo.vue becomes &lt;NafaqMark /&gt; with state 'idle')</span>
+<span class="v">export type</span> NafaqMarkState =
+  | 'idle'                                          <span class="c">// static mark (default)</span>
+  | 'boot' | 'loading' | 'empty' | 'update'         <span class="c">// system</span>
+  | 'relay-connecting' | 'relay-online'
+  | 'relay-degraded'   | 'relay-offline'            <span class="c">// relay</span>
+  | 'call-outgoing' | 'call-incoming' | 'call-connecting'
+  | 'call-active'   | 'call-speaking' | 'call-muted'
+  | 'call-reconnecting' | 'call-ended'              <span class="c">// call</span>
+  | 'path-direct' | 'path-relayed'                  <span class="c">// path</span>
+  | 'verifying' | 'transfer' | 'success' | 'error'  <span class="c">// data + results</span>
+
+<span class="v">interface</span> NafaqMarkProps {
+  state?: NafaqMarkState        <span class="c">// default 'idle'</span>
+  value?: number                <span class="c">// 0..1 · transfer, update = progress; call-speaking = level</span>
+  size?: number                 <span class="c">// px, default 20</span>
+  detail?: 'auto' | 'full' | 'compact'  <span class="c">// auto: compact below 40 px</span>
+  label?: string                <span class="c">// overrides the per-state aria-label</span>
+  decorative?: boolean          <span class="c">// aria-hidden; use when adjacent text says the same</span>
+}
+<span class="v">const</span> emit = defineEmits&lt;{ settled: [state: NafaqMarkState] }&gt;()
+<span class="c">// 'settled' fires when a one-shot state finishes (boot, relay-online,
+// verifying, success, call-ended, error) so the caller can move on.</span>
+
+<span class="c">// usage</span>
+&lt;NafaqMark :state="relayState" :size="28" decorative /&gt;
+&lt;NafaqMark state="transfer" :value="t.sent / t.total" :size="20" /&gt;
+&lt;NafaqMark state="call-speaking" :value="peerLevel" :size="24" /&gt;</pre>
+    </div>
+
+    <div class="mod"><h3><span class="num v">02</span>SVG anatomy · separate elements</h3>
+<pre>&lt;svg class="nm" viewBox="0 0 24 24" role="img" aria-label="Relay connecting"
+     data-state="relay-connecting" data-detail="full"&gt;
+  &lt;g class="nm-rib nm-r1"&gt;…N lining paths…&lt;/g&gt;   <span class="c">&lt;!-- v-if full detail --&gt;</span>
+  &lt;g class="nm-rib nm-r2"&gt;…N lining paths…&lt;/g&gt;
+  &lt;path class="nm-bowl" d="M2 12A10 10 0 0 0 22 12H18.5A6.5 6.5 0 0 1 5.5 12Z"/&gt;
+  &lt;path class="nm-fill" d="M3.75 12A8.25 8.25 0 0 0 20.25 12"
+        pathLength="100"/&gt;  <span class="c">&lt;!-- stroke 3.5 = exactly the bowl; boot/update/loading --&gt;</span>
+  &lt;path class="nm-seg nm-s1" d="…"/&gt; … &lt;path class="nm-seg nm-sN" d="…"/&gt;
+  &lt;path class="nm-packet" d="M12 10.9L13.1 12L12 13.1L10.9 12Z"/&gt;  <span class="c">&lt;!-- full only --&gt;</span>
+  &lt;path class="nm-dot" d="M12 9.5L14.5 12L12 14.5L9.5 12Z"/&gt;
+&lt;/svg&gt;</pre>
+      <ul>
+        <li>Paint order: ribs, bowl, fill, segments, packet, dot. Every part sets <code>transform-box: view-box; transform-origin: 12px 12px</code>, so a scale is always about the bore centre.</li>
+        <li>Fills: the bowl, segments and ribs use <code>--ui-color-primary-400</code>. The dot uses <code>--ui-text-highlighted</code>, or <code>--ui-warning</code> / <code>--ui-error</code> when <code>data-dc</code> is <code>a</code> / <code>r</code>.</li>
+        <li>The bowl fill is a <b>stroke on the bowl's centreline</b> (r 8.25, width 3.5), so progress is a plain <code>stroke-dashoffset</code> with no clip path. Its <code>stroke-dasharray</code> is fixed per state (<code>100 100</code> for progress, <code>50 150</code> for loading) and never animates.</li>
+      </ul>
+    </div>
+
+    <div class="mod wide"><h3><span class="num v">03</span>Lining path data · regenerate the icon source</h3>
+      <p>Ring centre 12,12, outer r 10, inner r 8.5, top half only. Gaps are parallel-sided slots of W = 1.2 u, and the gap to the bowl's flat top (y = 12) is also W. Segments are equal in angle at the mid radius 9.25. The end cells differ from the inner cells by under 0.05 u. The bowl and dot paths are unchanged from <code>src-tauri/icons/source/nafaq-mark.svg</code>.</p>
+      <div class="pathgrid">
+        <div><span class="lbl">nafaq-mark.svg · N = 7 (recommended)</span><pre id="svg7"></pre></div>
+        <div><span class="lbl">nafaq-mark-n5.svg · N = 5</span><pre id="svg5"></pre></div>
+      </div>
+      <span class="lbl" style="display:block;margin-top:14px">Generator (node or browser) · change N or W and re-run</span>
+<pre id="genfn"></pre>
+    </div>
+
+    <div class="mod wide"><h3><span class="num v">04</span>State table · driver, app behaviour, small form, reduced motion, label</h3>
+      <table class="st" id="state-table"><thead><tr><th>state</th><th>driver</th><th>in app</th><th>&lt; 40 px</th><th>reduced motion</th><th>aria-label</th></tr></thead><tbody></tbody></table>
+    </div>
+
+    <div class="mod"><h3><span class="num v">05</span>CSS keyframes vs JS-driven values</h3>
+      <ul>
+        <li><b>CSS keyframes</b> drive every time-based state, looping and one-shot. Each part gets its own keyframes with <code>step-end</code> timing, generated from the frame tables on this page for the chosen N (the generator below). They need no JavaScript at runtime, <code>display:none</code> stops them for free, and <code>prefers-reduced-motion</code> is a single media query.</li>
+        <li><b>One-shots</b> (boot, relay-online, verifying, success, call-ended, error) use <code>1 forwards</code>, with the trailing hold trimmed. Every part in a state shares one duration, so the first <code>animationend</code> after a state change fires <code>settled</code>. After that the mark is static, and nothing runs at rest.</li>
+        <li><b>JS-driven values</b>: <code>transfer</code>, <code>update</code> and <code>call-speaking</code>. Vue binds inline <code>opacity</code> or <code>stroke-dashoffset</code> from a <b>quantised</b> value (N cells, 24 bowl steps, N/2+1 levels), so Vue patches only when a step changes. The one exception is the transfer active-cell blink, a CSS keyframe on a <code>.nm-active</code> class.</li>
+        <li><b>Speaking level</b> is sampled at no more than 15&nbsp;Hz (an <code>AnalyserNode</code> RMS with a 120&nbsp;ms release), then quantised. Never bind raw per-frame audio.</li>
+        <li>State changes cut hard to frame 0 of the new state, with no cross-fade. That is the hardware feel, and it avoids two animations overlapping.</li>
+      </ul>
+    </div>
+
+    <div class="mod"><h3><span class="num v">06</span>Performance</h3>
+      <ul>
+        <li>Animate <b>only opacity, transform (scale/translate) and stroke-dashoffset</b>. No filter, blur, shadow, colour tween, <code>d</code> morphing or stroke-width animation.</li>
+        <li>All frames are held, so the picture changes 8–16 times a second instead of interpolating at 60&nbsp;fps. SVG child animation is not GPU-composited in WebKit or Chromium, so each step repaints only the mark's own box, which is at most 160&nbsp;px square. Put <code>contain: strict</code> on the wrapper, since its size is known. Don't add <code>will-change</code> to SVG children.</li>
+        <li><b>Pause when off-screen</b>: an <code>IntersectionObserver</code> sets <code>data-paused</code>, which applies <code>animation-play-state: paused</code> to every part. <b>Pause when hidden</b>: on <code>visibilitychange</code> and on Tauri window blur or minimise, do the same.</li>
+        <li>Ribs and the packet use <code>v-if</code> on full detail. The compact mark has N+2 paths and no hidden extras.</li>
+        <li>Budget for low-end Android WebView: no more than <b>3 animated marks on screen</b> at once (header, one content mark, one toast). Lists never animate a mark per row. A row shows a static mark or an LED.</li>
+        <li>At rest (relay online, idle) Nafaq runs zero animations.</li>
+      </ul>
+    </div>
+
+    <div class="mod"><h3><span class="num v">07</span>Accessibility</h3>
+      <ul>
+        <li><code>role="img"</code> with a per-state <code>aria-label</code> (see the table). Value states append the percentage. If visible text next to the mark already says the same thing (status LCD, lobby, file card), pass <code>decorative</code> to set <code>aria-hidden="true"</code> and avoid a double announcement.</li>
+        <li><b>Never put <code>aria-live</code> on the mark.</b> The live region is the surrounding text: polite for relay status and transfer, and the incoming-call banner's own <code>role="alert"</code> region.</li>
+        <li>Meaning never depends on motion or colour alone. Every state ships with words, and amber or red on the dot always has a text twin.</li>
+        <li><code>prefers-reduced-motion: reduce</code> swaps each state for its static frame (shown in every tile). Value states still update when the value changes, but nothing moves on its own, and the speaking pulse is off.</li>
+        <li>Flash safety: whole-mark flashes stay at or below 1.7&nbsp;Hz (incoming, compact). Faster flicker (the degraded crown, the error fault code) is small-area, well under the WCAG 2.3.1 area threshold even at 160&nbsp;px.</li>
+      </ul>
+    </div>
+
+    <div class="mod"><h3><span class="num v">08</span>Decisions for you</h3>
+      <ol class="decisions">
+        <li><b>N = 7 or N = 5.</b> I recommend 7 (section 0). The page toggle shows every state both ways.</li>
+        <li><b>Tray and favicon rasters at 16&nbsp;px</b>: use the same N = 7 path, or export those from N = 5 if they look muddy on 1× screens.</li>
+        <li><b>The silhouette changes slightly.</b> The bowl-to-lining gap grows from 0.65 to 1.2 u to match the segment slots, and the slots become parallel-sided instead of wedges. Keep that, or go back to radial cuts?</li>
+        <li><b>Signal colours on the dot</b> (amber for degraded and reconnecting, red for error). This treats the dot as the mark's LED, in line with "green, amber and red appear only as LEDs". Alternatively keep the dot white and rely on the text only.</li>
+        <li><b>The mark replaces the status LED</b> in the Home LCD and the file-card header, and the avatar ring pulse in the lobby (G1–G3), rather than sitting next to them.</li>
+        <li><b>In-call heartbeat</b>: <code>call-active</code> dips the dot once every 4&nbsp;s. Keep it, or make in-call fully static?</li>
+        <li><b>Two added states</b> that weren't in the brief: <code>call-muted</code> and <code>verifying</code> (QR or ticket add, first E2EE handshake). Drop them if they're not wanted.</li>
+      </ol>
+    </div>
+
+    <div class="mod"><h3><span class="num v">09</span>Keyframe generator</h3>
+      <p>This generates the production CSS from the frame tables above, for the N currently selected on the page: one keyframes block per part per state, <code>step-end</code> timing, compact overrides, and a reduced-motion block. Paste the output into <code>NafaqMark.vue</code>'s <code>&lt;style&gt;</code>.</p>
+      <div style="display:flex;gap:8px;margin-top:10px"><button class="key sm" id="gen-btn">Generate for N = 7</button><button class="key sm" id="gen-sel">Select all</button></div>
+      <pre class="gen" id="gen-out"><span class="c">/* press Generate */</span></pre>
+    </div>
+  </div>
+</section>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     1 · PURE MOTION DATA. No DOM in this block: every state is a table of
+     held frames. A frame sets each part's opacity / transform / dashoffset.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<script id="motion-data">
+"use strict";
+const G = .16, H = .45;           // ghost, half
+const SEGS = {
+  5: [
+    "M2.072 10.8A10 10 0 0 1 3.789 6.293L4.969 7.223A8.5 8.5 0 0 0 3.585 10.8Z",
+    "M4.531 5.35A10 10 0 0 1 8.466 2.645L8.912 4.081A8.5 8.5 0 0 0 5.712 6.281Z",
+    "M9.612 2.289A10 10 0 0 1 14.388 2.289L13.942 3.725A8.5 8.5 0 0 0 10.058 3.725Z",
+    "M15.534 2.645A10 10 0 0 1 19.469 5.35L18.288 6.281A8.5 8.5 0 0 0 15.088 4.081Z",
+    "M20.211 6.293A10 10 0 0 1 21.928 10.8L20.415 10.8A8.5 8.5 0 0 0 19.031 7.223Z"
+  ],
+  7: [
+    "M2.072 10.8A10 10 0 0 1 2.933 7.783L4.255 8.497A8.5 8.5 0 0 0 3.585 10.8Z",
+    "M3.503 6.727A10 10 0 0 1 5.517 4.386L6.421 5.587A8.5 8.5 0 0 0 4.826 7.442Z",
+    "M6.476 3.664A10 10 0 0 1 9.283 2.376L9.604 3.845A8.5 8.5 0 0 0 7.38 4.865Z",
+    "M10.456 2.12A10 10 0 0 1 13.544 2.12L13.223 3.589A8.5 8.5 0 0 0 10.777 3.589Z",
+    "M14.717 2.376A10 10 0 0 1 17.524 3.664L16.62 4.865A8.5 8.5 0 0 0 14.396 3.845Z",
+    "M18.483 4.386A10 10 0 0 1 20.497 6.727L19.174 7.442A8.5 8.5 0 0 0 17.579 5.587Z",
+    "M21.067 7.783A10 10 0 0 1 21.928 10.8L20.415 10.8A8.5 8.5 0 0 0 19.745 8.497Z"
+  ]
+};
+const BOWL = "M2 12A10 10 0 0 0 22 12H18.5A6.5 6.5 0 0 1 5.5 12Z";
+const BOWL_MID = "M3.75 12A8.25 8.25 0 0 0 20.25 12";
+const DOT = "M12 9.5L14.5 12L12 14.5L9.5 12Z";
+const PKT = "M12 10.9L13.1 12L12 13.1L10.9 12Z";
+const ORIGINAL_RING = "M2 12A10 10 0 0 0 22 12H18.5A6.5 6.5 0 0 1 5.5 12ZM2.021 11.355A10 10 0 0 1 6.452 3.68L7.284 4.928A8.5 8.5 0 0 0 3.518 11.451ZM7.569 3.035A10 10 0 0 1 16.431 3.035L15.766 4.38A8.5 8.5 0 0 0 8.234 4.38ZM17.548 3.68A10 10 0 0 1 21.979 11.355L20.482 11.451A8.5 8.5 0 0 0 16.716 4.928Z";
+
+const mid = N => (N - 1) >> 1;                          // crown index
+const fromHorn = (i, N) => Math.min(i, N - 1 - i);
+const fromCrown = (i, N) => Math.abs(i - mid(N));
+const all = (N, v) => Array(N).fill(v);
+const cells = (N, fn) => Array.from({ length: N }, (_, i) => fn(i));
+const fillTo = p => ["100 100", +(100 - p * 100).toFixed(3)];   // bowl fill 0..p
+const win = (a, len) => [`${len} ${200 - len}`, -a];            // bowl window [a, a+len)
+const pp = (k, N) => { const p = 2 * (N - 1); k = ((k % p) + p) % p; return k < N ? k : p - k; };
+function hash(n) { n = (n ^ 61) ^ (n >>> 16); n = n + (n << 3); n = n ^ (n >>> 4); n = Math.imul(n, 0x27d4eb2d); n = n ^ (n >>> 15); return n >>> 0; }
+const clamp01 = v => Math.max(0, Math.min(1, v || 0));
+// frame: b bowl · s cells · d dot · ds dot scale · dc dot colour · f bowl fill [dasharray, offset] · p packet [x,y] · r ribs [[scale, opacity] ×2]
+const F = (N, o) => Object.assign({ b: 1, s: all(N, 1), d: 1, ds: 1, dc: "w", f: null, p: null, r: null }, o || {});
+
+const RIB_OUT = [[.86, 1], [.72, .8], [.58, .6], [.46, .4], [.36, .25]];
+const RIB_IN = [[.32, .35], [.46, .5], [.6, .65], [.74, .8], [.88, 1]];
+const XS = [3.75, 6.5, 9.25, 12, 14.75, 17.5, 20.25];
+const RELAY_PATH = [[3.75, 12], [6.5, 9.4], [9.25, 6.8], [12, 4.4], [12, 4.4], [12, 4.4], [14.75, 6.8], [17.5, 9.4], [20.25, 12]];
+const FLICKER = [1, 1, 1, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1];
+const NOP = [1, 0];
+
+const xfer = (N, v, active) => { v = clamp01(v); if (v >= 1) return F(N); const n = Math.floor(v * N + 1e-9); return F(N, { s: cells(N, i => i < n ? 1 : i === n ? active : G), d: G }); };
+const upd = (N, v) => { v = clamp01(v); if (v >= 1) return F(N); return F(N, { b: G, f: fillTo(Math.floor(v * 24) / 24), s: all(N, G), d: G }); };
+const speak = (N, v, c) => { const top = mid(N) + 1; const lvl = Math.round(clamp01(v) * top); return F(N, { s: cells(N, i => fromHorn(i, N) < lvl ? 1 : .4), ds: c ? 1 : 1 + .12 * Math.min(lvl, 3) }); };
+
+/* Each state: step (ms/frame), len(N) frames, fr(k, N, value, compact) → frame, rm(N, value) → static frame.
+   once: plays once in the app and holds the last frame (the study loops it). value: JS-driven. */
+const STATES = {
+  "idle": { step: 1000, len: () => 1, fr: (k, N) => F(N), rm: N => F(N) },
+
+  "boot": { step: 80, once: true, len: N => 22 + N,
+    fr(k, N) {
+      if (k < 4) return F(N, { b: G, s: all(N, G), d: G });
+      if (k < 8) return F(N, { b: G, f: fillTo((k - 3) / 4), s: all(N, G), d: G });
+      if (k < 8 + N) { const j = k - 8; return F(N, { s: cells(N, i => i <= j ? 1 : G), d: G }); }
+      if (k < 11 + N) return F(N, { d: k - 8 - N === 1 ? G : 1 });
+      return F(N);
+    },
+    rm: N => F(N, { d: G }) },
+
+  "loading": { step: 90, len: N => N + 2,
+    fr(k, N) {
+      const s = all(N, G); let f = null; const prev = (k + N + 1) % (N + 2);
+      if (prev < N) s[prev] = H;
+      if (k < N) s[k] = 1; else f = k === N ? win(50, 50) : win(0, 50);
+      return F(N, { b: G, s, f });
+    },
+    rm: N => F(N, { s: cells(N, i => (i === 0 || i === mid(N) || i === N - 1) ? 1 : G) }) },
+
+  "empty": { step: 450, len: () => 8,
+    fr: (k, N) => F(N, { b: .3, s: all(N, G), d: [1, .8, .55, .35, .35, .55, .8, 1][k], ds: .6 }),
+    rm: N => F(N, { b: .3, s: all(N, G), ds: .6 }) },
+
+  "update": { step: 1000, value: true, len: () => 1, fr: (k, N, v) => upd(N, v), rm: (N, v) => upd(N, v) },
+
+  "relay-connecting": { step: 110, len: N => 2 * (N - 1),
+    fr(k, N) { const s = all(N, G); s[pp(k - 1, N)] = H; s[pp(k, N)] = 1; return F(N, { s, d: G }); },
+    rm: N => F(N, { s: cells(N, i => i % 2 ? G : 1), d: G }) },
+
+  "relay-online": { step: 60, once: true, len: N => N + 45,
+    fr(k, N) {
+      if (k < 2) return F(N, { s: all(N, G), d: G });
+      if (k < 2 + N) { const j = k - 2; return F(N, { s: cells(N, i => i <= j ? 1 : G), d: G }); }
+      const j = k - 2 - N; if (j < 3) return F(N, { ds: [1.5, 1.25, 1][j] });
+      return F(N);
+    },
+    rm: N => F(N) },
+
+  "relay-degraded": { step: 90, len: () => 20,
+    fr(k, N) { const s = all(N, 1); s[mid(N)] = FLICKER[k] ? 1 : G; return F(N, { s, dc: "a" }); },
+    rm(N) { const s = all(N, 1); s[mid(N)] = G; return F(N, { s, dc: "a" }); } },
+
+  "relay-offline": { step: 120, len: () => 25,
+    fr: (k, N) => F(N, { b: G, s: all(N, G), d: k === 0 ? .7 : G }),
+    rm: N => F(N, { b: G, s: all(N, G), d: G }) },
+
+  "call-outgoing": { step: 100, len: () => 30, compact: true,
+    fr(k, N, v, c) {
+      const ring = k < 4 || (k >= 6 && k < 10);
+      let r = null;
+      if (!c) { const a = k < 5 ? RIB_OUT[k] : null, b = (k >= 6 && k < 11) ? RIB_OUT[k - 6] : null; if (a || b) r = [a || NOP, b || NOP]; }
+      return F(N, { d: ring ? 1 : G, r });
+    },
+    rm: N => F(N, { r: [[.58, .6], NOP] }) },
+
+  "call-incoming": { step: 75, len: () => 16, compact: true,
+    fr(k, N, v, c) {
+      if (c) { const on = k < 2 || (k >= 4 && k < 6); return F(N, { s: all(N, on ? 1 : G) }); }
+      const a = k < 5 ? RIB_IN[k] : null, b = (k >= 3 && k < 8) ? RIB_IN[k - 3] : null;
+      return F(N, { r: (a || b) ? [a || NOP, b || NOP] : null, ds: (k === 5 || k === 8) ? 1.3 : 1 });
+    },
+    rm: N => F(N, { r: [[.46, .5], [.72, .85]] }) },
+
+  "call-connecting": { step: 100, len: N => mid(N) + 7,
+    fr(k, N) {
+      const m = mid(N);
+      if (k <= m) return F(N, { s: cells(N, i => fromHorn(i, N) <= k ? 1 : G), d: G });
+      const j = k - m - 1;
+      if (j === 0) return F(N, { ds: 1.4 });
+      if (j === 1) return F(N, { ds: 1.15 });
+      if (j < 4) return F(N);
+      return F(N, { s: all(N, G), d: G });
+    },
+    rm: N => F(N, { s: cells(N, i => fromHorn(i, N) === 0 ? 1 : G), d: G }) },
+
+  "call-active": { step: 100, len: () => 40, fr: (k, N) => F(N, { d: k === 0 ? .35 : 1 }), rm: N => F(N) },
+
+  "call-speaking": { step: 66, value: true, len: () => 1, fr: (k, N, v, c) => speak(N, v, c), rm: N => F(N) },
+
+  "call-muted": { step: 1000, len: () => 1, fr: (k, N) => F(N, { d: G }), rm: N => F(N, { d: G }) },
+
+  "call-reconnecting": { step: 125, len: () => 8,
+    fr(k, N) {
+      const d = Math.floor(k / 2) % 2 === 0 ? 1 : G;
+      const s = k === 0 ? all(N, G) : cells(N, i => fromCrown(i, N) <= k - 1 ? 1 : G);
+      return F(N, { s, d, dc: "a" });
+    },
+    rm: N => F(N, { s: cells(N, i => i === mid(N) ? 1 : G), dc: "a" }) },
+
+  "call-ended": { step: 70, once: true, len: N => N + 23,
+    fr(k, N) {
+      if (k < 3) return F(N);
+      let j = k - 3;
+      if (j < N) return F(N, { s: cells(N, i => i >= N - 1 - j ? G : 1) });
+      j -= N;
+      if (j < 2) return F(N, { s: all(N, G), ds: [.6, .3][j] });
+      if (j === 2) return F(N, { s: all(N, G), d: G });
+      return F(N, { b: G, s: all(N, G), d: G });
+    },
+    rm: N => F(N, { b: G, s: all(N, G), d: G }) },
+
+  "path-direct": { step: 70, len: () => 14, compact: true,
+    fr(k, N, v, c) {
+      if (c || k >= 7) return F(N);
+      if (k === 3) return F(N, { ds: 1.3 });
+      return F(N, { p: [XS[k], 12] });
+    },
+    rm: N => F(N) },
+
+  "path-relayed": { step: 90, len: () => 14, compact: true,
+    fr(k, N, v, c) {
+      const s = all(N, 1), m = mid(N);
+      if (c) { if (k === 0 || k === 2) s[m] = G; return F(N, { s }); }
+      let p = null;
+      if (k < 9) { p = RELAY_PATH[k]; if (k === 4) s[m] = G; }
+      return F(N, { s, p });
+    },
+    rm(N) { const s = all(N, 1); s[mid(N)] = H; return F(N, { s }); } },
+
+  "verifying": { step: 80, once: true, len: N => N + 25,
+    fr(k, N) {
+      const bits = cells(N, i => (hash(i * 7919 + k * 104729 + 13) & 1) ? 1 : G);
+      if (k < 10) return F(N, { s: bits, d: G });
+      let j = k - 10;
+      if (j < N) return F(N, { s: cells(N, i => i <= j ? 1 : bits[i]), d: G });
+      j -= N;
+      if (j < 3) return F(N, { ds: [1.4, 1.15, 1][j] });
+      return F(N);
+    },
+    rm: N => F(N, { s: cells(N, i => [1, 0, 0, 1, 0, 1, 1][i % 7] ? 1 : G), d: G }) },
+
+  "transfer": { step: 400, value: true, len: () => 2, fr: (k, N, v) => xfer(N, v, k === 0 ? 1 : G), rm: (N, v) => xfer(N, v, H) },
+
+  "success": { step: 70, once: true, len: () => 26,
+    fr(k, N) {
+      if (k === 0) return F(N, { s: all(N, G), d: G });
+      if (k === 1) return F(N, { ds: 1.6 });
+      if (k === 2) return F(N, { s: all(N, G), ds: 1.3 });
+      return F(N);
+    },
+    rm: N => F(N) },
+
+  "error": { step: 110, once: true, len: () => 20,
+    fr(k, N) {
+      if (k < 6) return F(N, { s: cells(N, i => (i + k) % 2 === 0 ? 1 : G), dc: "r" });
+      return F(N, { s: all(N, G), dc: "r" });
+    },
+    rm: N => F(N, { s: all(N, G), dc: "r" }) }
+};
+
+const LABELS = {
+  "idle": "Nafaq", "boot": "Starting", "loading": "Loading", "empty": "Nafaq", "update": "Downloading update",
+  "relay-connecting": "Relay connecting", "relay-online": "Relay online", "relay-degraded": "Relay degraded", "relay-offline": "Offline",
+  "call-outgoing": "Calling", "call-incoming": "Incoming call", "call-connecting": "Connecting call", "call-active": "In call",
+  "call-speaking": "Speaking", "call-muted": "Microphone muted", "call-reconnecting": "Reconnecting", "call-ended": "Call ended",
+  "path-direct": "Direct connection", "path-relayed": "Relayed connection", "verifying": "Verifying key", "transfer": "Transferring",
+  "success": "Done", "error": "Failed"
+};
+
+/* Keyframe generator: samples the frame tables into per-part CSS keyframes. */
+function partsOf(f) {
+  const P = {};
+  P[".nm-bowl"] = `opacity:${f.b}`;
+  P[".nm-fill"] = f.f ? `opacity:1;stroke-dashoffset:${f.f[1]}` : "opacity:0";
+  f.s.forEach((o, i) => { P[`.nm-s${i + 1}`] = `opacity:${o}`; });
+  P[".nm-dot"] = `opacity:${f.d};transform:scale(${f.ds})`;
+  P[".nm-packet"] = f.p ? `opacity:1;transform:translate(${+(f.p[0] - 12).toFixed(3)}px,${+(f.p[1] - 12).toFixed(3)}px)` : "opacity:0";
+  [0, 1].forEach(j => { const r = f.r && f.r[j]; P[`.nm-r${j + 1}`] = r && r[1] > 0 ? `opacity:${r[1]};transform:scale(${r[0]})` : "opacity:0"; });
+  return P;
+}
+const DC = { a: "var(--ui-warning)", r: "var(--ui-error)" };
+const DEFAULT_PART = k => (k === ".nm-fill" || k === ".nm-packet" || k.startsWith(".nm-r")) ? "opacity:0" : k === ".nm-dot" ? "opacity:1;transform:scale(1)" : "opacity:1";
+let PINNED = {};
+function genCSS(N) {
+  PINNED = {};
+  const out = [
+    `/* NafaqMark · N=${N} · generated from nafaq-logo-motion.html frame tables.`,
+    `   Timing is step-end everywhere: frames are held, never interpolated. */`,
+    `.nm path,.nm g{transform-box:view-box;transform-origin:12px 12px}`,
+    `.nm-fill{fill:none;stroke:var(--ui-color-primary-400);stroke-width:3.5;opacity:0}`,
+    `.nm-packet,.nm-rib{opacity:0}`,
+    `.nm[data-paused] *{animation-play-state:paused!important}`,
+    ``
+  ];
+  const short = id => id.replace(/^(relay|call|path)-/, (m, a) => a[0] + "-");
+  for (const id of Object.keys(STATES)) {
+    const st = STATES[id];
+    if (id === "idle" || st.value) continue;
+    for (const c of st.compact ? [false, true] : [false]) {
+      let frames = []; let fill = null, dc = "w";
+      for (let k = 0; k < st.len(N); k++) { const f = st.fr(k, N, 0, c); if (f.f && !fill) fill = f.f[0]; dc = f.dc; frames.push(partsOf(f)); }
+      if (st.once) { const same = (a, b) => JSON.stringify(a) === JSON.stringify(b); while (frames.length > 1 && same(frames[frames.length - 1], frames[frames.length - 2])) frames.pop(); }
+      const n = frames.length, dur = n * st.step;
+      const sel = `.nm[data-state="${id}"]${c ? '[data-detail="compact"]' : ""}`;
+      out.push(`/* ${id}${c ? " · compact" : ""} · ${n} × ${st.step} ms = ${dur} ms · ${st.once ? "once, holds" : "loop"} */`);
+      if (fill) out.push(`${sel} .nm-fill{stroke-dasharray:${fill}}`);
+      if (dc !== "w") out.push(`${sel} .nm-dot{fill:${DC[dc]}}`);
+      for (const part of Object.keys(frames[0])) {
+        const vals = frames.map(fr => fr[part]);
+        if (vals.every(v => v === vals[0])) {
+          if (!c) (PINNED[id] = PINNED[id] || {})[part] = vals[0];
+          if (c) out.push(`${sel} ${part}{${vals[0]};animation:none}`);
+          else if (vals[0] !== DEFAULT_PART(part)) out.push(`${sel} ${part}{${vals[0]}}`);
+          continue;
+        }
+        const name = `nm-${short(id)}${c ? "-c" : ""}-${part.slice(4)}`;
+        const stops = [];
+        vals.forEach((v, k) => { if (k === 0 || v !== vals[k - 1]) stops.push(`${+(k / n * 100).toFixed(3)}%{${v}}`); });
+        stops.push(`100%{${vals[n - 1]}}`);
+        out.push(`${sel} ${part}{animation:${name} ${dur}ms step-end ${st.once ? "1 forwards" : "infinite"}}`);
+        out.push(`@keyframes ${name}{${stops.join("")}}`);
+      }
+      out.push("");
+    }
+  }
+  // Reduced motion: every state's static frame. Selectors carry [data-detail] so they
+  // outrank compact rules; parts pinned by the normal block are reset when they differ.
+  out.push(`@media (prefers-reduced-motion:reduce){`, `  .nm *{animation:none!important}`);
+  for (const id of Object.keys(STATES)) {
+    const st = STATES[id]; if (id === "idle" || st.value) continue;
+    const f = st.rm(N, 0), P = partsOf(f), pinned = PINNED[id] || {};
+    const sel = `.nm[data-state="${id}"][data-detail]`;
+    if (f.dc !== "w") out.push(`  ${sel} .nm-dot{fill:${DC[f.dc]}}`);
+    for (const [k, v] of Object.entries(P)) if (v !== DEFAULT_PART(k) || (k in pinned && pinned[k] !== v)) out.push(`  ${sel} ${k}{${v}}`);
+  }
+  out.push(`}`);
+  return out.join("\n");
+}
+if (typeof module !== "undefined") module.exports = { STATES, SEGS, genCSS, LABELS };
+</script>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     2 · PAGE: tiles, one shared clock, scenarios. Off-screen marks are skipped.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<script>
+"use strict";
+const NS = "http://www.w3.org/2000/svg";
+let CUR_N = 7, SPEED = 1, PAUSED = false, FORCE_RM = false, T = 0;
+const mqRM = matchMedia("(prefers-reduced-motion: reduce)");
+const RM = () => FORCE_RM || mqRM.matches;
+
+/* ── tile copy ─────────────────────────────────────────────────────────── */
+const GROUPS = [
+  ["A", "System", "boot · loading · empty · update", ["boot", "loading", "empty", "update"]],
+  ["B", "Relay", "iroh relay reachability", ["relay-connecting", "relay-online", "relay-degraded", "relay-offline"]],
+  ["C", "Call", "1:1 and group call lifecycle", ["call-outgoing", "call-incoming", "call-connecting", "call-active", "call-speaking", "call-muted", "call-reconnecting", "call-ended"]],
+  ["D", "Path", "how the bytes travel", ["path-direct", "path-relayed"]],
+  ["E", "Data & results", "verify · transfer · outcome", ["verifying", "transfer", "success", "error"]]
+];
+const m_ = N => (N - 1) >> 1;
+const COPY = {
+  "boot": { name: "Node boot", where: "First launch splash, and the Home status LCD while the iroh node starts and identity loads.",
+    motion: "Power-on self-test. The bowl fills in four steps, the lining latches left to right, the dot blinks twice, then it holds.",
+    timing: N => [`${(11 + N) * 80} ms · once, then relay-connecting (loop here ${(22 + N) * 80} ms)`, "none · held frames", `${22 + N} × 80 ms (4 off · 4 fill · ${N} latch · 3 blink · 11 hold)`],
+    small: "Same score at every size.", rm: "Assembled: bowl and lining lit, dot dark (identity not ready)." },
+  "loading": { name: "Loading", where: "Replaces every generic spinner: list fetch, contact lookup, ticket parsing, settings save.",
+    motion: "One lit cell runs the ring clockwise, along the lining left to right and then back through the bowl's two halves, with a one-frame half tail.",
+    timing: N => [`${(N + 2) * 90} ms loop`, "none · held frames", `${N + 2} × 90 ms (${N} cells + 2 bowl halves)`],
+    small: "Same score.", rm: "Ellipsis: first, crown and last cells lit." },
+  "empty": { name: "Empty · standby", where: "No chats, no contacts, no call history. Drawn at 96–160 px above the empty-state copy.",
+    motion: "The ring is unlit and the dot sits small, far down the tunnel, stepping through four brightness levels like a standby LED.",
+    timing: () => ["3600 ms loop", "none · 4 levels, held", "8 × 450 ms (100 · 80 · 55 · 35 · 35 · 55 · 80 · 100)"],
+    small: "Same score. Rarely used small.", rm: "The small dot lit and still." },
+  "update": { name: "Update downloading", where: "Settings › About, and the update toast. Value is bytes received divided by total.",
+    motion: "The bowl fills left to right in 24 steps, on the same grid as the 24-step progress bar. The lining and dot light when the update is ready to install.",
+    timing: () => ["value-driven", "none · quantised", "24 steps (4.17 % each) · stroke-dashoffset"],
+    small: "Same. The fill reads down to 20 px.", rm: "Identical. It only changes when the value changes.", value: "auto ramp 10 s" },
+  "relay-connecting": { name: "Relay · connecting", where: "Home status LCD, desktop rail and phone header while the node dials the iroh relay.",
+    motion: "Scanner. One lit cell ping-pongs along the lining with a one-frame tail. The dot stays dark until the relay answers.",
+    timing: N => [`${2 * (N - 1) * 110} ms loop`, "none · held frames", `${2 * (N - 1)} × 110 ms (${N} positions, ping-pong)`],
+    small: "Same score. This is the rail-logo state.", rm: "Alternate cells lit, dot dark." },
+  "relay-online": { name: "Relay · online", where: "Home status LCD at handshake. After that, the mark rests as the static logo.",
+    motion: "Settle. The lining latches left to right and the dot stamps in (scale 1.5, then 1.25, then 1). No further motion.",
+    timing: N => [`${(N + 5) * 60} ms · once, then static`, "none · held frames", `${N + 5} × 60 ms (2 off · ${N} latch · 3 stamp)`],
+    small: "Same score.", rm: "Static mark." },
+  "relay-degraded": { name: "Relay · degraded", where: "High relay RTT or packet loss. Home status LCD and the desktop title bar.",
+    motion: "The crown cell (the relay) drops out on an irregular 20-frame pattern. The dot holds amber.",
+    timing: () => ["1800 ms loop", "none · held frames", "20 × 90 ms · fixed flicker pattern"],
+    small: "Same score.", rm: "Crown cell dark, amber dot." },
+  "relay-offline": { name: "Relay · offline", where: "No network, or relay unreachable. Home, rail and title bar.",
+    motion: "Everything at ghost. Every 3 s the dot fires one 120 ms probe frame, and nothing answers.",
+    timing: () => ["3000 ms loop", "none", "25 × 120 ms · 1 probe frame"],
+    small: "Same score.", rm: "All ghost." },
+  "call-outgoing": { name: "Outgoing · calling…", where: "Lobby (\"Calling Omar…\") and the outgoing-call toast.",
+    motion: "Ring-back cadence (on 0.4, off 0.2, on 0.4, off 2.0 s). The dot lights for each ring while a copy of the lining steps away down the tunnel.",
+    timing: () => ["3000 ms loop", "none · held frames", "30 × 100 ms · rib 5 frames, scale .86 → .36"],
+    small: "Simplified: no ribs. The dot blinks the ring-back cadence.", rm: "Dot lit, one rib frozen at mid-depth." },
+  "call-incoming": { name: "Incoming call", where: "Incoming-call banner, OS notification icon, rail logo.",
+    motion: "Two copies of the lining step out of the tunnel toward you, and each arrival kicks the dot. Faster and denser than outgoing.",
+    timing: () => ["1200 ms loop", "none · held frames", "16 × 75 ms · ribs scale .32 → .88 · kick 1.3"],
+    small: "Simplified: the whole lining double-flashes (150 on, 150 off, 150 on) at 1.7 Hz.", rm: "Two ribs frozen in the bore." },
+  "call-connecting": { name: "Connecting · joining", where: "After the call is accepted: hole-punch, key exchange, \"Connecting…\" in the lobby and call header.",
+    motion: "Handshake. The lining fills from both horns toward the crown. When the two sides meet, the dot stamps in. Then it clears and repeats.",
+    timing: N => [`${(m_(N) + 7) * 100} ms loop`, "none · held frames", `${m_(N) + 7} × 100 ms (${m_(N) + 1} fill · 2 stamp · 2 hold · 2 clear)`],
+    small: "Same score.", rm: "Horn cells lit, dot dark." },
+  "call-active": { name: "In call · idle", where: "Call header next to the timer, the rail's call pill, the minimised call bar.",
+    motion: "The mark is static. Once every 4 s the dot dips for 100 ms, a heartbeat that says the line is live, like a recording LED.",
+    timing: () => ["4000 ms loop", "none", "40 × 100 ms · 1 dip frame"],
+    small: "Same score.", rm: "Static mark." },
+  "call-speaking": { name: "In call · speaking", where: "Active-speaker indicator: call header, group tiles, call pill. Value is the smoothed RMS level, 0–1.",
+    motion: "Level meter. Cells light in pairs from both horns up toward the crown, and the dot steps up in scale with the level.",
+    timing: N => ["value-driven · sample ≤ 15 Hz", "none · quantised", `${m_(N) + 2} levels (0–${m_(N) + 1}) · dot 1 / 1.12 / 1.24 / 1.36`],
+    small: "Simplified: no dot scale. Only the cells meter.", rm: "Static mark. The level is ignored.", value: "auto: synthetic speech" },
+  "call-muted": { name: "In call · muted", added: true, where: "Your own mark in the call header and rail while your mic is muted.",
+    motion: "Static. The dot, your light, is dark. The ring stays lit because the line is still up.",
+    timing: () => ["static", "—", "—"], small: "Same.", rm: "Same." },
+  "call-reconnecting": { name: "Reconnecting", where: "Mid-call dropout or path migration: call header (\"Reconnecting…\"), rail logo.",
+    motion: "The lining rebuilds outward from the crown in pairs while the dot blinks amber at 2 Hz.",
+    timing: () => ["1000 ms loop", "none · held frames", "8 × 125 ms · dot 250 on / 250 off"],
+    small: "Same score.", rm: "Crown lit, amber dot steady." },
+  "call-ended": { name: "Call ended", where: "The end-of-call screen and the \"Call ended\" toast. Afterwards the mark returns to idle.",
+    motion: "Power-down. The lining switches off right to left, the dot shrinks to 0.6 then 0.3 and goes dark, and the bowl drops last.",
+    timing: N => [`${(N + 7) * 70} ms · once, holds dark`, "none · held frames", `${N + 7} × 70 ms (3 hold · ${N} off · 3 dot · 1 bowl)`],
+    small: "Same score.", rm: "All ghost." },
+  "path-direct": { name: "Path · DIRECT", where: "The PATH badge in the call header and peer inspector, and the DM path strip.",
+    motion: "A packet crosses from horn to horn in a straight line through the bore. The dot kicks as it passes.",
+    timing: () => ["980 ms loop", "none · held frames", "14 × 70 ms (7 positions, 7 rest)"],
+    small: "Simplified: static mark. Direct is the healthy default.", rm: "Static mark." },
+  "path-relayed": { name: "Path · RELAYED", where: "The same badge spots as DIRECT. Relayed is information, not an error.",
+    motion: "The packet climbs to the crown cell, which blinks as it relays, then drops to the far horn. The frames are slower than DIRECT on purpose.",
+    timing: () => ["1260 ms loop", "none · held frames", "14 × 90 ms (4 up · 2 relay · 3 down · 5 rest)"],
+    small: "Simplified: the crown double-blinks every 1.26 s.", rm: "Crown cell half-lit." },
+  "verifying": { name: "Verifying key", added: true, where: "Adding a contact by QR or ticket, the safety-number check, the first E2EE handshake with a new peer.",
+    motion: "Scramble. The lining shows pseudo-random bit patterns, then locks cell by cell from left to right, and the dot stamps in.",
+    timing: N => [`${(N + 13) * 80} ms · once, holds`, "none · held frames", `${N + 25} × 80 ms (10 scramble · ${N} lock · 3 stamp · hold)`],
+    small: "Same score.", rm: "A fixed code pattern, dot dark." },
+  "transfer": { name: "File transfer", where: "File-transfer card (send and receive), the DM header chip, the notification. Value is bytes sent divided by total.",
+    motion: "The lining is the progress bar: the done cells are lit and the next cell blinks as a cursor. The dot lights when the transfer completes.",
+    timing: N => ["value-driven · cursor 800 ms loop", "none · quantised", `${N} cells (${(100 / N).toFixed(1)} % each) · cursor 2 × 400 ms`],
+    small: "Same score.", rm: "The cursor cell is half-lit, not blinking.", value: "auto ramp 8 s" },
+  "success": { name: "Success · sent", where: "Message sent, file delivered, contact added, update installed.",
+    motion: "Confirm. The ring lights and double-blinks, the dot stamps from 1.6 to 1.3 to 1, then it holds.",
+    timing: () => ["280 ms · once, holds (loop here 1820 ms)", "none · held frames", "4 × 70 ms (off · on+1.6 · off+1.3 · on)"],
+    small: "Same score.", rm: "Static mark." },
+  "error": { name: "Failure · error", where: "Call failed or declined, transfer failed, relay auth error.",
+    motion: "Fault code. Odd and even cells alternate three times, then the lining goes dark around a red dot.",
+    timing: () => ["770 ms · once, holds (loop here 2200 ms)", "none · held frames", "6 × 110 ms alternation + hold"],
+    small: "Same score.", rm: "Dark lining, red dot." }
+};
+
+/* ── value sources (shared by every mark of a state) ───────────────────── */
+const VAL = { "update": { v: .45, auto: true }, "call-speaking": { v: .5, auto: true }, "transfer": { v: .62, auto: true } };
+function autoValue(id) {
+  const s = T / 1000;
+  if (id === "transfer") return Math.min(1, (s % 9) / 8);
+  if (id === "update") return Math.min(1, (s % 12) / 10);
+  if (id === "call-speaking") {
+    const k = Math.floor(T / 66), h = x => (hash(x) % 1000) / 1000;
+    const word = Math.floor(k / 9), gap = h(word * 3 + 1) < .22;          // ~22 % pauses between words
+    if (gap) return 0;
+    const env = .45 + .35 * Math.sin(k * .55) + .25 * (h(k) - .5);
+    return clamp01(env * (.6 + .5 * h(word)));
+  }
+  return 0;
+}
+
+/* ── marks ─────────────────────────────────────────────────────────────── */
+const marks = [];
+const io = new IntersectionObserver(es => es.forEach(e => { const m = e.target.__m; if (m) m.vis = e.isIntersecting; }), { rootMargin: "120px" });
+function svgInner(N) {
+  const segs = SEGS[N].map((d, i) => `<path class="nm-seg nm-s${i + 1}" d="${d}"/>`).join("");
+  const rib = SEGS[N].map(d => `<path d="${d}"/>`).join("");
+  return `<g class="nm-rib nm-r1">${rib}</g><g class="nm-rib nm-r2">${rib}</g><path class="nm-bowl" d="${BOWL}"/>` +
+    `<path class="nm-fill" d="${BOWL_MID}" pathLength="100"/>${segs}<path class="nm-packet" d="${PKT}"/><path class="nm-dot" d="${DOT}"/>`;
+}
+function refs(m) {
+  const q = s => m.svg.querySelector(s);
+  m.bowl = q(".nm-bowl"); m.fill = q(".nm-fill"); m.dot = q(".nm-dot"); m.pkt = q(".nm-packet");
+  m.segs = [...m.svg.querySelectorAll(".nm-seg")]; m.ribs = [...m.svg.querySelectorAll(".nm-rib")];
+  m.key = null;
+}
+function makeMark(host, o) {
+  const N = o.fixedN || CUR_N, svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("width", o.size); svg.setAttribute("height", o.size);
+  svg.setAttribute("class", "nm");
+  if (o.decorative) svg.setAttribute("aria-hidden", "true"); else svg.setAttribute("role", "img");
+  svg.innerHTML = svgInner(N);
+  host.appendChild(svg);
+  const m = { svg, state: o.state, size: o.size, compact: o.size < 40, rm: !!o.rm, fixedN: o.fixedN || 0, val: o.val || null,
+    t0: 0, once: false, vis: true, decorative: !!o.decorative };
+  svg.__m = m; refs(m); setLabel(m); marks.push(m); io.observe(svg); render(m);
+  return m;
+}
+function setLabel(m) {
+  if (m.decorative) return;
+  let l = LABELS[m.state];
+  if (STATES[m.state].value && m.state !== "call-speaking") l += `, ${Math.round(curVal(m) * 100)}%`;
+  if (m.svg.getAttribute("aria-label") !== l) m.svg.setAttribute("aria-label", l);
+}
+function setState(m, s, t0) { m.state = s; m.t0 = t0; m.once = !!STATES[s].once; m.key = null; setLabel(m); }
+function curVal(m) { return m.val ? m.val() : (VAL[m.state] ? VAL[m.state].v : 0); }
+function render(m) {
+  const st = STATES[m.state], N = m.fixedN || CUR_N, v = curVal(m);
+  let f;
+  if (m.rm || RM()) f = st.rm(N, v);
+  else {
+    const len = st.len(N); let k = Math.floor((T - m.t0) / st.step);
+    k = m.once ? Math.max(0, Math.min(k, len - 1)) : ((k % len) + len) % len;
+    f = st.fr(k, N, v, m.compact);
+  }
+  apply(m, f);
+}
+function apply(m, f) {
+  const key = JSON.stringify(f);
+  if (key === m.key) return;
+  m.key = key;
+  m.bowl.style.opacity = f.b;
+  for (let i = 0; i < m.segs.length; i++) m.segs[i].style.opacity = f.s[i];
+  m.dot.style.opacity = f.d;
+  m.dot.style.transform = f.ds === 1 ? "" : `scale(${f.ds})`;
+  if (m.svg.dataset.dc !== f.dc) m.svg.dataset.dc = f.dc;
+  if (f.f) { m.fill.style.opacity = 1; m.fill.style.strokeDasharray = f.f[0]; m.fill.style.strokeDashoffset = f.f[1]; }
+  else m.fill.style.opacity = 0;
+  if (f.p && !m.compact) { m.pkt.style.opacity = 1; m.pkt.style.transform = `translate(${f.p[0] - 12}px,${f.p[1] - 12}px)`; }
+  else m.pkt.style.opacity = 0;
+  for (let j = 0; j < 2; j++) {
+    const r = !m.compact && f.r && f.r[j];
+    if (r && r[1] > 0) { m.ribs[j].style.opacity = r[1]; m.ribs[j].style.transform = `scale(${r[0]})`; }
+    else m.ribs[j].style.opacity = 0;
+  }
+}
+
+/* ── build: state tiles ────────────────────────────────────────────────── */
+const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+const timingEls = [];
+const sliders = {};
+function buildTiles() {
+  const root = document.getElementById("state-sections");
+  let count = 0;
+  GROUPS.forEach(([L, title, meta, ids]) => {
+    const sec = el("section", "dsec"); sec.id = L;
+    sec.appendChild(el("div", "dsh", `<span class="letter">${L}</span><h2>${title}</h2><i class="rule"></i><span class="meta">${meta}</span>`));
+    const grid = el("div", "tiles"); sec.appendChild(grid);
+    ids.forEach((id, n) => {
+      const c = COPY[id], st = STATES[id]; count++;
+      const t = el("article", "tile");
+      t.appendChild(el("div", "t-head", `<span class="num v">${L}${n + 1}</span><b>${c.name}</b><code>${id}</code>`));
+      const body = el("div", "t-body");
+      const stage = el("div", "stage lcd flat"); body.appendChild(stage);
+      const sizes = el("div", "sizes");
+      const mk = (size, lab, sub, rm) => { const s = el("div", "sz"); const w = el("div", "nmw"); s.appendChild(w); s.appendChild(el("span", "legend", `${lab}<em>${sub}</em>`)); sizes.appendChild(s); makeMark(w, { state: id, size, rm }); };
+      mk(32, "32 px", st.compact ? "simplified" : "same score");
+      mk(20, "20 px", st.compact ? "simplified" : "same score");
+      mk(40, "Reduced", "static fallback", true);
+      body.appendChild(sizes); t.appendChild(body);
+      makeMark(stage, { state: id, size: 160 });
+      const b = el("div", "badges");
+      b.innerHTML = (st.compact ? `<span class="bdg v">Small · simplified</span>` : `<span class="bdg">Small · same</span>`) +
+        (st.value ? `<span class="bdg v">Value-driven</span>` : "") + (st.once ? `<span class="bdg">Once in app</span>` : "") + (c.added ? `<span class="bdg a">Added</span>` : "");
+      t.appendChild(b);
+      if (st.value) {
+        const ctl = el("div", "ctl");
+        ctl.innerHTML = `<span class="legend">${id === "call-speaking" ? "Level" : "Progress"}</span><input type="range" min="0" max="1000" aria-label="${c.name} value"><output class="cnt">0%</output><label><input type="checkbox" checked>AUTO</label>`;
+        const r = ctl.querySelector("input[type=range]"), o = ctl.querySelector("output"), cb = ctl.querySelector("input[type=checkbox]");
+        r.value = VAL[id].v * 1000; o.textContent = Math.round(VAL[id].v * 100) + "%";
+        r.addEventListener("input", () => { VAL[id].auto = false; cb.checked = false; VAL[id].v = r.value / 1000; o.textContent = Math.round(VAL[id].v * 100) + "%"; });
+        cb.addEventListener("change", () => { VAL[id].auto = cb.checked; });
+        sliders[id] = { r, o, last: -1 };
+        t.appendChild(ctl);
+      }
+      const txt = el("div", "t-text");
+      txt.appendChild(el("div", "row", `<span>Used</span><span>${c.where}</span>`));
+      txt.appendChild(el("div", "row", `<span>Motion</span><span><b>${c.motion}</b></span>`));
+      txt.appendChild(el("div", "row", `<span>Small</span><span>${c.small}</span>`));
+      txt.appendChild(el("div", "row", `<span>Reduced</span><span>${c.rm}</span>`));
+      t.appendChild(txt);
+      const dl = el("dl", "timing"); t.appendChild(dl);
+      timingEls.push([dl, c]);
+      grid.appendChild(t);
+    });
+    root.appendChild(sec);
+  });
+  document.getElementById("spec-count").textContent = `${count} + idle`;
+}
+function renderTimings() {
+  timingEls.forEach(([dl, c]) => { const [d, e, s] = c.timing(CUR_N); dl.innerHTML = `<dt>Duration</dt><dd>${d}</dd><dt>Easing</dt><dd>${e}</dd><dt>Steps</dt><dd>${s}</dd>`; });
+}
+
+/* ── build: segment count, strip, header ───────────────────────────────── */
+function rawSvg(size, d) { return `<svg class="nm" width="${size}" height="${size}" viewBox="0 0 24 24" role="img" aria-label="Nafaq mark, 3 segments"><path fill="var(--nm-ring)" d="${d}"/><path fill="#fff" d="${DOT}"/></svg>`; }
+function buildSegCount() {
+  [3, 5, 7].forEach(N => {
+    const card = document.getElementById("sc-" + N), big = card.querySelector('[data-slot="big"]'), small = card.querySelector('[data-slot="small"]');
+    const bigSize = N === 3 ? 112 : 160;
+    if (N === 3) big.innerHTML = rawSvg(bigSize, ORIGINAL_RING); else makeMark(big, { state: "idle", size: bigSize, fixedN: N });
+    [["lcdbg", "LCD"], ["barbg", "Panel"]].forEach(([bg, lab]) => {
+      const pair = el("div", "sc-pair");
+      [32, 20, 16].forEach(sz => {
+        const cell = el("div", "sc-cell " + bg); const w = el("div"); cell.appendChild(w);
+        if (N === 3) w.innerHTML = rawSvg(sz, ORIGINAL_RING); else makeMark(w, { state: "idle", size: sz, fixedN: N });
+        cell.appendChild(el("span", "legend", `${sz}`)); pair.appendChild(cell);
+      });
+      const l = el("span", "legend", lab); l.style.cssText = "writing-mode:vertical-rl;transform:rotate(180deg);align-self:center;margin-left:4px";
+      pair.appendChild(l); small.appendChild(pair);
+    });
+  });
+}
+function buildStrip() {
+  const ids = ["idle"].concat(...GROUPS.map(g => g[3]));
+  const a = document.getElementById("strip-a"), b = document.getElementById("strip-b");
+  ids.forEach((id, i) => {
+    const st = STATES[id], cell = el("div", "sc" + (st.compact ? " simp" : "")), pair = el("div", "pair");
+    cell.appendChild(pair);
+    const w1 = el("span"), w2 = el("span"); pair.appendChild(w1); pair.appendChild(w2);
+    makeMark(w1, { state: id, size: 32 }); makeMark(w2, { state: id, size: 20 });
+    cell.appendChild(el("span", "legend", id === "idle" ? "idle · static" : id.replace("-", " ")));
+    (i < 12 ? a : b).appendChild(cell);
+  });
+}
+
+/* ── scenarios (in context) ────────────────────────────────────────────── */
+const scenarios = [];
+const setText = (id, s) => { const e = typeof id === "string" ? document.getElementById(id) : id; if (e && e.textContent !== s) e.textContent = s; };
+function scenario(rootSel, markList, steps) {
+  const total = steps.reduce((a, s) => a + s.ms, 0);
+  const sc = { markList, steps, total, idx: -1, vis: true, root: document.querySelector(rootSel), val: 0 };
+  const obs = new IntersectionObserver(es => es.forEach(e => sc.vis = e.isIntersecting), { rootMargin: "120px" });
+  obs.observe(sc.root);
+  scenarios.push(sc);
+  return sc;
+}
+function tickScenario(sc) {
+  const lt = ((T % sc.total) + sc.total) % sc.total;
+  let acc = 0, i = 0;
+  while (i < sc.steps.length - 1 && lt >= acc + sc.steps[i].ms) { acc += sc.steps[i].ms; i++; }
+  const step = sc.steps[i], u = (lt - acc) / step.ms;
+  if (i !== sc.idx) { sc.idx = i; sc.markList.forEach(m => setState(m, step.states ? step.states[sc.markList.indexOf(m)] : step.state, T - (lt - acc))); step.enter && step.enter(); }
+  sc.val = step.value ? step.value(u) : 0;
+  step.update && step.update(u, lt - acc);
+}
+function ctxMark(key, size) { return makeMark(document.querySelector(`[data-ctx="${key}"]`), { state: "idle", size, decorative: true }); }
+function pips(n) { document.querySelectorAll("#c1-pips i").forEach((p, i) => p.classList.toggle("on", i < n)); }
+function buildScenarios() {
+  // G1 · Home relay LCD
+  const m1 = ctxMark("c1", 28), m1h = ctxMark("c1h", 20);
+  scenario("#g1", [m1, m1h], [
+    { state: "boot", ms: 2600, enter() { setText("c1-title", "NODE STARTING"); setText("c1-meta", "IDENTITY…"); setText("c1-foot", "NODE · RELAY · READY"); pips(1); } },
+    { state: "relay-connecting", ms: 3520, enter() { setText("c1-title", "RELAY CONNECTING"); setText("c1-meta", "EU-1 · — MS"); pips(2); } },
+    { state: "relay-online", ms: 3200, enter() { setText("c1-title", "RELAY ONLINE"); setText("c1-meta", "EU-1 · 38 MS"); pips(3); } },
+    { state: "relay-degraded", ms: 3600, enter() { setText("c1-title", "RELAY DEGRADED"); setText("c1-meta", "EU-1 · 412 MS"); pips(3); } },
+    { state: "relay-offline", ms: 3000, enter() { setText("c1-title", "OFFLINE"); setText("c1-meta", "NO NETWORK"); pips(1); } }
+  ]);
+  // G2 · lobby
+  const m2 = makeMark(document.querySelector('[data-ctx="c2"]'), { state: "idle", size: 76, decorative: true });
+  const tmr = ms => { const s = Math.floor(ms / 1000); return `00:${String(s).padStart(2, "0")}`; };
+  scenario("#g2", [m2], [
+    { state: "call-outgoing", ms: 6000, enter() { setText("c2-title", "CALLING…"); setText("c2-sub", "3753…EBC4 · CONTACT"); setText(document.getElementById("c2-end").lastChild, "Cancel"); }, update(u, ms) { setText("c2-timer", tmr(ms)); } },
+    { state: "call-connecting", ms: 2000, enter() { setText("c2-title", "CONNECTING"); setText("c2-sub", "HOLE PUNCH · KEY EXCHANGE"); setText("c2-timer", "00:06"); } },
+    { state: "path-direct", ms: 2940, enter() { setText("c2-title", "CONNECTED"); setText("c2-sub", "PATH · DIRECT · 38 MS"); setText(document.getElementById("c2-end").lastChild, "End"); }, update(u, ms) { setText("c2-timer", tmr(ms)); } },
+    { state: "call-active", ms: 4000, enter() { setText("c2-title", "IN CALL"); setText("c2-sub", "3753…EBC4 · 1:1"); }, update(u, ms) { setText("c2-timer", tmr(ms + 2940)); } },
+    { state: "call-ended", ms: 2400, enter() { setText("c2-title", "CALL ENDED"); setText("c2-sub", "DURATION 00:06"); } }
+  ]);
+  // G3 · file card
+  const bar = document.getElementById("c3-bar"); bar.innerHTML = "<i></i>".repeat(24); const cellsEl = [...bar.children];
+  const setBar = v => { const n = Math.floor(v * 24); cellsEl.forEach((c, i) => c.classList.toggle("on", i < n)); setText("c3-pct", Math.floor(v * 100) + "%"); setText("c3-mb", `${(v * 18.6).toFixed(1)} / 18.6 MB`); };
+  const sc3 = scenario("#g3", [], []);
+  const m3 = makeMark(document.querySelector('[data-ctx="c3"]'), { state: "idle", size: 20, decorative: true, val: () => sc3.val });
+  sc3.markList.push(m3);
+  sc3.steps.push(
+    { state: "transfer", ms: 7000, value: u => u, enter() { setText("c3-title", "Sending"); setText("c3-stat", "SENDING…"); setText("c3-rate", "2.1 MB/S"); }, update() { setBar(sc3.val); } },
+    { state: "success", ms: 2000, value: () => 1, enter() { setBar(1); setText("c3-title", "Sent"); setText("c3-stat", "✓✓ DELIVERED"); setText("c3-rate", "DONE"); } },
+    { state: "transfer", ms: 3200, value: u => u * .45, enter() { setText("c3-title", "Sending"); setText("c3-stat", "SENDING…"); setText("c3-rate", "1.4 MB/S"); }, update() { setBar(sc3.val); } },
+    { state: "error", ms: 2400, value: () => .45, enter() { setText("c3-title", "Failed"); setText("c3-stat", "FAILED · PEER LEFT"); setText("c3-rate", "—"); } }
+  );
+  sc3.total = sc3.steps.reduce((a, s) => a + s.ms, 0);
+  // G4 · desktop rail
+  const m4 = makeMark(document.querySelector('[data-ctx="c4"]'), { state: "idle", size: 28, decorative: true });
+  const m4p = makeMark(document.querySelector('[data-ctx="c4p"]'), { state: "idle", size: 20, decorative: true });
+  scenario("#g4", [m4, m4p], [
+    { states: ["relay-connecting", "relay-offline"], ms: 3520, enter() { setText("c4-title", "RELAY CONNECTING"); setText("c4-pill", "NO ACTIVE CALL"); setText("c4-pill2", "—"); } },
+    { states: ["relay-online", "idle"], ms: 2400, enter() { setText("c4-title", "RELAY EU-1 · 38 MS"); } },
+    { states: ["call-incoming", "call-incoming"], ms: 3600, enter() { setText("c4-title", "INCOMING · OMAR"); setText("c4-pill", "OMAR IS CALLING"); setText("c4-pill2", "ANSWER ⏎"); } },
+    { states: ["call-active", "call-active"], ms: 2800, enter() { setText("c4-title", "IN CALL · OMAR"); setText("c4-pill", "IN CALL · OMAR"); setText("c4-pill2", "DIRECT"); } },
+    { states: ["call-reconnecting", "call-reconnecting"], ms: 3000, enter() { setText("c4-title", "RECONNECTING…"); setText("c4-pill", "RECONNECTING"); setText("c4-pill2", "RELAY"); } },
+    { states: ["call-active", "path-relayed"], ms: 2520, enter() { setText("c4-title", "IN CALL · RELAYED"); setText("c4-pill", "IN CALL · OMAR"); setText("c4-pill2", "RELAYED"); } }
+  ]);
+}
+
+/* ── spec blocks ───────────────────────────────────────────────────────── */
+function buildSpec() {
+  const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  [5, 7].forEach(N => {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <!-- Nafaq "Tube", lining N=${N}: ring r 10 / 8.5, parallel 1.2 u slots.
+       Bowl, ${N} lining cells, dot; kept as separate paths for animation. -->
+  <path fill="#a684ff" d="${BOWL}"/>
+${SEGS[N].map(d => `  <path fill="#a684ff" d="${d}"/>`).join("\n")}
+  <path fill="#ffffff" d="${DOT}"/>
+</svg>`;
+    document.getElementById("svg" + N).innerHTML = esc(svg);
+  });
+  document.getElementById("genfn").innerHTML = esc(`// lining(N, W): parallel-sided gaps of width W; gap to the bowl's flat top is also W.
+const f = n => (Math.round(n * 1000) / 1000).toFixed(3).replace(/\\.?0+$/, '');
+function lining(N, W = 1.2, cx = 12, cy = 12, R = 10, r = 8.5) {
+  const rm = (R + r) / 2, aEnd = Math.asin(W / rm), aIn = Math.asin(W / 2 / rm);
+  const sig = (Math.PI - 2 * aEnd - (N - 1) * 2 * aIn) / N;          // cell angle at mid radius
+  const phi = j => Math.PI - aEnd - j * sig - (2 * j - 1) * aIn;      // centre of gap j (1..N-1)
+  const pt = (th, rad) => [cx + rad * Math.cos(th), cy - rad * Math.sin(th)];
+  return Array.from({ length: N }, (_, k) => {
+    const L = rad => k === 0 ? Math.PI - Math.asin(W / rad) : phi(k) - Math.asin(W / 2 / rad);
+    const Rt = rad => k === N - 1 ? Math.asin(W / rad) : phi(k + 1) + Math.asin(W / 2 / rad);
+    const [a, b] = pt(L(R), R), [c, d] = pt(Rt(R), R), [e, g] = pt(Rt(r), r), [h, i] = pt(L(r), r);
+    return \`M\${f(a)} \${f(b)}A\${R} \${R} 0 0 1 \${f(c)} \${f(d)}L\${f(e)} \${f(g)}A\${r} \${r} 0 0 0 \${f(h)} \${f(i)}Z\`;
+  });
+}`);
+  const tb = document.querySelector("#state-table tbody");
+  Object.keys(STATES).forEach(id => {
+    const st = STATES[id], c = COPY[id];
+    const driver = id === "idle" ? "none" : st.value ? (id === "transfer" ? "JS value + CSS cursor" : "JS value") : st.len(7) === 1 ? "static CSS" : "CSS keyframes";
+    const app = id === "idle" ? "static" : st.once ? "once → holds, emits settled" : st.value ? "follows value" : st.len(7) === 1 ? "static" : "loops while in state";
+    const lab = LABELS[id] + (st.value && id !== "call-speaking" ? ", {n}%" : "");
+    tb.insertAdjacentHTML("beforeend", `<tr><td>${id}</td><td class="k">${driver}</td><td>${app}</td><td>${c ? c.small : "Same."}</td><td>${c ? c.rm : "Static mark."}</td><td>"${lab}"</td></tr>`);
+  });
+}
+
+/* ── console ───────────────────────────────────────────────────────────── */
+function rebuildN(N) {
+  CUR_N = N;
+  marks.forEach(m => { if (!m.fixedN) { m.svg.innerHTML = svgInner(N); refs(m); render(m); } });
+  renderTimings();
+  setText("spec-n", `${N} segments`);
+  setText("gen-btn", `Generate for N = ${N}`);
+}
+function wireConsole() {
+  const group = (id, fn) => document.getElementById(id).addEventListener("click", e => {
+    const b = e.target.closest("button"); if (!b) return;
+    document.querySelectorAll(`#${id} .key`).forEach(k => k.classList.toggle("on", k === b)); fn(b);
+  });
+  group("ctl-n", b => rebuildN(+b.dataset.n));
+  group("ctl-speed", b => { SPEED = +b.dataset.s; status(); });
+  group("ctl-rm", b => { FORCE_RM = b.dataset.rm === "1"; marks.forEach(m => m.key = null); status(); });
+  const p = document.getElementById("ctl-pause");
+  p.addEventListener("click", () => { PAUSED = !PAUSED; p.classList.toggle("on", PAUSED); p.textContent = PAUSED ? "Paused" : "Pause"; status(); });
+  mqRM.addEventListener("change", () => { marks.forEach(m => m.key = null); status(); });
+  document.getElementById("gen-btn").addEventListener("click", () => { document.getElementById("gen-out").textContent = genCSS(CUR_N); });
+  document.getElementById("gen-sel").addEventListener("click", () => { const r = document.createRange(); r.selectNodeContents(document.getElementById("gen-out")); const s = getSelection(); s.removeAllRanges(); s.addRange(r); });
+}
+function status() {
+  setText("ctl-stat", `${RM() ? (FORCE_RM ? "reduced motion · forced" : "reduced motion · system") : "full motion"} · ${SPEED === 1 ? "1×" : "¼×"}${PAUSED ? " · paused" : ""} · off-screen marks skipped`);
+}
+
+/* ── the one clock ─────────────────────────────────────────────────────── */
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(100, now - last); last = now;
+  if (!PAUSED) T += dt * SPEED;
+  for (const id in VAL) {
+    const V = VAL[id];
+    if (V.auto) V.v = autoValue(id);
+    const s = sliders[id];
+    if (s) { const pc = Math.round(V.v * 100); if (pc !== s.last) { s.last = pc; s.o.textContent = pc + "%"; if (V.auto) s.r.value = V.v * 1000; } }
+  }
+  for (const sc of scenarios) if (sc.vis && sc.steps.length) tickScenario(sc);
+  for (const m of marks) if (m.vis) { render(m); if (STATES[m.state].value) setLabel(m); }
+  requestAnimationFrame(loop);
+}
+
+buildTiles(); renderTimings(); buildSegCount(); buildStrip(); buildScenarios(); buildSpec(); wireConsole(); status();
+makeMark(document.getElementById("brand-mark"), { state: "idle", size: 28 });
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
