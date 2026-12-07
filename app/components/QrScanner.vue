@@ -114,7 +114,7 @@ onBeforeUnmount(stopScanner);
         icon="i-heroicons-exclamation-triangle"
         :description="error"
       />
-      <div v-else class="relative aspect-square w-full overflow-hidden border-2 border-default bg-black">
+      <div v-else class="relative aspect-square w-full overflow-hidden rounded-[5px] border border-seam bg-black">
         <div v-if="!streaming" class="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-black">
           <UIcon name="i-heroicons-camera" class="text-2xl text-dimmed" />
           <p class="text-xs text-muted">Opening camera...</p>
@@ -124,7 +124,7 @@ onBeforeUnmount(stopScanner);
     </template>
 
     <template #footer>
-      <UButton label="Cancel" variant="outline" class="w-full" @click="closeScanner" />
+      <UButton label="Cancel" color="neutral" block @click="closeScanner" />
     </template>
   </UModal>
 </template>

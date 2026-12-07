@@ -11,5 +11,8 @@ const text = computed(() => (value > max ? `${max}+` : String(Math.max(0, value)
 </script>
 
 <template>
-  <span class="nf-count" :aria-label="label ?? String(value)">{{ text }}</span>
+  <span class="nf-count">
+    <span aria-hidden="true">{{ text }}</span>
+    <span class="sr-only">{{ label ?? value }}</span>
+  </span>
 </template>
