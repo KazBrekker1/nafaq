@@ -30,9 +30,6 @@ android {
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
-        ndk {
-            abiFilters += listOf("arm64-v8a")
-        }
         base.archivesName.set("nafaq-v${versionName}")
     }
 
@@ -62,6 +59,11 @@ android {
             }
         }
         getByName("release") {
+            // Release APKs stay lean (arm64 only); debug builds keep whatever ABI the
+            // Tauri CLI built (e.g. x86_64 for emulators).
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
             isMinifyEnabled = true
             val keystoreFile = keystoreProperties.getProperty("storeFile")
             if (keystoreFile != null) {
@@ -88,6 +90,7 @@ rust {
 
 dependencies {
     implementation("androidx.webkit:webkit:1.14.0")
+    implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("com.google.android.material:material:1.12.0")

@@ -16,6 +16,9 @@ if [[ ! -f "$KEYSTORE_PATH" ]]; then
   exit 1
 fi
 
+: "${ANDROID_HOME:=$HOME/Library/Android/sdk}"
+export ANDROID_HOME
+
 resolve_build_tool() {
   local tool_name="$1"
   local latest=""
@@ -114,9 +117,16 @@ fi
 echo ":: Installing APK..."
 echo "   apk: $INSTALL_APK_PATH"
 if ! adb install -r "$INSTALL_APK_PATH" 2>&1; then
-  echo ":: Signature mismatch — uninstalling old app and retrying..."
-  adb uninstall "$PACKAGE_NAME"
-  adb install "$INSTALL_APK_PATH"
+  echo "error: APK install failed (likely signing key mismatch)." >&2
+  echo "       Refusing to automatically uninstall because that wipes the persisted node identity & DMs." >&2
+  echo "       Export your identity backup first, then run with ALLOW_WIPE_REINSTALL=1 to force reinstall." >&2
+  if [[ "${ALLOW_WIPE_REINSTALL:-0}" == "1" ]]; then
+    echo ":: ALLOW_WIPE_REINSTALL=1 set — uninstalling and reinstalling..."
+    adb uninstall "$PACKAGE_NAME"
+    adb install "$INSTALL_APK_PATH"
+  else
+    exit 1
+  fi
 fi
 
 echo ":: Launching..."
