@@ -18,7 +18,13 @@
         { "path": "$TEMP/**" }
       ]
     },
-    "opener:allow-reveal-item-in-dir",
+    {
+      "identifier": "opener:allow-reveal-item-in-dir",
+      "allow": [
+        { "path": "$HOME/Downloads/**" },
+        { "path": "$TEMP/**" }
+      ]
+    },
     "dialog:allow-open",
     "os:default",
     "updater:default",

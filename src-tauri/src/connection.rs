@@ -1,30 +1,32 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use bytes::Bytes;
 use iroh::endpoint::{Connection, ConnectionError, PathId, RecvStream, SendStream};
-use tokio::sync::{broadcast, Mutex, Notify};
+use tokio::sync::{broadcast, Mutex, Notify, Semaphore};
 
+use crate::call_auth;
 use crate::codec::is_keyframe;
+use crate::events::EventBus;
 use crate::messages::{
     AudioDatagram, AudioPacket, ControlAction, DmMessage, Event, PeerConnectionKind,
     VideoLayerRequest, VideoPacket, MAX_CHAT_FRAME_BYTES, MAX_CONTROL_FRAME_BYTES,
     MAX_DM_FRAME_BYTES, STREAM_CHAT, STREAM_CONTROL, STREAM_DM, STREAM_VIDEO,
 };
+use crate::storage::Storage;
 use crate::video_transport::{
     decode_video_frame, PeerVideoWriter, PendingVideoFrame, ReceivedVideoFrame, VideoReorderBuffer,
     MAX_VIDEO_FRAME_BYTES, VIDEO_FRAME_HEADER_LEN, VIDEO_FRAME_READ_TIMEOUT,
 };
 
 mod dm;
-mod dm_files;
 
 use dm::*;
-use dm_files::*;
+pub use dm::PeerTrust;
 
 const CALL_DIAL_TIMEOUT: Duration = Duration::from_secs(20);
 const MESH_DIAL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -35,6 +37,18 @@ const SUSPECT_AFTER_MS: u64 = 10_000;
 const RECONNECT_AFTER_MS: u64 = 35_000;
 const DISCONNECT_AFTER_MS: u64 = 120_000;
 const RECONNECT_RETRY_AFTER_MS: u64 = 15_000;
+/// A `Reconnecting` peer whose connection is already closed is retried after
+/// this short backoff instead of waiting out `RECONNECT_AFTER_MS` of silence.
+const CLOSED_RECONNECT_RETRY_AFTER_MS: u64 = 5_000;
+/// How long a new call connection may take to present a valid `CallAuth`.
+const CALL_AUTH_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bound on reading the 1-byte stream type of a freshly accepted stream, so a
+/// peer opening streams and never writing can't park a task forever.
+const STREAM_TYPE_READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// Concurrent mesh auto-dials triggered by `PeerAnnounce`.
+const MAX_CONCURRENT_MESH_DIALS: usize = 4;
+/// Inbound `KeyframeRequest`s honored per peer at most this often.
+const KEYFRAME_REQUEST_MIN_INTERVAL_MS: u64 = 500;
 /// One extra attempt for the initial call/DM dial, after a short pause. Covers
 /// a peer whose relay path is still settling without turning a genuine
 /// failure into a long retry loop. Mesh auto-connect and the liveness-driven
@@ -66,6 +80,8 @@ const CLOSE_SUPERSEDED_BY_REDIAL: &[u8] = b"superseded_by_redial";
 const CLOSE_CONTROL_STREAM_STALLED: &[u8] = b"control_stream_stalled";
 /// Same as `CLOSE_CONTROL_STREAM_STALLED`, for the chat stream.
 const CLOSE_CHAT_STREAM_STALLED: &[u8] = b"chat_stream_stalled";
+/// The peer didn't prove possession of the call's room secret in time.
+pub(crate) const CLOSE_CALL_AUTH_REJECTED: &[u8] = b"call_auth_rejected";
 
 /// What a call connection's close means for the peer entry and its ticket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +121,7 @@ fn classify_call_close_reason(reason: &[u8]) -> CallCloseDisposition {
         CLOSE_CALL_ENDED
         | CLOSE_PEER_TIMEOUT
         | CLOSE_CALL_NOT_ACTIVE
+        | CLOSE_CALL_AUTH_REJECTED
         | CLOSE_RECONNECT_NO_LONGER_WANTED
         | b"" => CallCloseDisposition::ForgetTicket,
         CLOSE_DUPLICATE_CALL_CONNECTION
@@ -190,6 +207,19 @@ async fn write_frame_or_reset(
     timeout: Duration,
     stream_name: &str,
 ) -> std::result::Result<(), FrameWriteError> {
+    write_frame_or_reset_tracked(slot, None, data, timeout, stream_name).await
+}
+
+/// `write_frame_or_reset` that also clears `attached` when it takes the
+/// stream out of its slot, so probes can read the flag without locking the
+/// slot (which a writer may hold for the whole write timeout).
+async fn write_frame_or_reset_tracked(
+    slot: &Mutex<Option<SendStream>>,
+    attached: Option<&AtomicBool>,
+    data: &[u8],
+    timeout: Duration,
+    stream_name: &str,
+) -> std::result::Result<(), FrameWriteError> {
     let mut guard = tokio::time::timeout(timeout, slot.lock())
         .await
         .map_err(|_| FrameWriteError::LockTimeout(stream_name.to_string()))?;
@@ -201,6 +231,9 @@ async fn write_frame_or_reset(
         Err(_) => {
             if let Some(mut send) = guard.take() {
                 let _ = send.reset(0u32.into());
+            }
+            if let Some(attached) = attached {
+                attached.store(false, Ordering::Release);
             }
             Err(FrameWriteError::Stalled(stream_name.to_string()))
         }
@@ -393,8 +426,10 @@ struct PeerConnection {
     /// When this call entry was established. Used to detect entries that
     /// pre-date a remote restart (gossip NeighborUp newer than this).
     established_at: std::time::Instant,
-    /// Per-peer outbound bitrate override (0 = use global profile)
-    outbound_bitrate_bps: Arc<AtomicU32>,
+    /// When we last honored a `KeyframeRequest` from this peer (rate limit).
+    last_keyframe_request_ms: Arc<AtomicU64>,
+    /// When the liveness ladder last started a redial for this entry.
+    reconnect_attempted_ms: Arc<AtomicU64>,
     /// Outbound audio datagram sequence counter. Lives on the peer entry so
     /// the audio hot path never needs a separate map lock.
     audio_sequence: Arc<AtomicU16>,
@@ -456,6 +491,16 @@ struct VideoReceiveState {
     last_keyframe_request: Option<std::time::Instant>,
 }
 
+/// Peer-opened bidi streams collected while waiting for its `CallAuth`; they
+/// are handed to the stream receivers once the peer is admitted.
+#[derive(Default)]
+struct PreAuthStreams {
+    chat: Option<RecvStream>,
+    control: Option<RecvStream>,
+    dm: Option<(SendStream, RecvStream)>,
+    seen: HashSet<u8>,
+}
+
 /// Result of the ghost-call gate rejecting a call connection. An outbound
 /// dial is our own attempt (`join_call`, mesh auto-dial, reconnect), so it
 /// fails visibly instead of looking like a successful join; an inbound one
@@ -476,6 +521,9 @@ pub struct NetworkPeerStats {
     pub lost_packets: u64,
     pub lost_bytes: u64,
     pub datagram_send_buffer_space: usize,
+    /// Identity of the selected path (id + remote address); changes on a
+    /// direct ↔ relay switch.
+    pub path_key: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -499,6 +547,122 @@ struct PeerCleanup {
     silent: bool,
 }
 
+/// Accepts the peer's bidi streams of a new call connection until its
+/// control stream presents a valid `CallAuth` (first frame), bounded by
+/// `CALL_AUTH_TIMEOUT` overall. Chat/DM streams that arrive first are kept
+/// for the receivers. Errors describe why the peer was rejected.
+async fn await_peer_call_auth(
+    connection: &Connection,
+    peer_id: &str,
+    local_id: &str,
+    room_secret: &[u8; 32],
+) -> std::result::Result<PreAuthStreams, String> {
+    let deadline = tokio::time::Instant::now() + CALL_AUTH_TIMEOUT;
+    let timed_out = || "timed out waiting for CallAuth".to_string();
+    let mut streams = PreAuthStreams::default();
+    loop {
+        let (send, mut recv) = tokio::time::timeout_at(deadline, connection.accept_bi())
+            .await
+            .map_err(|_| timed_out())?
+            .map_err(|e| format!("connection lost before CallAuth: {e}"))?;
+        let mut type_buf = [0u8; 1];
+        match tokio::time::timeout_at(deadline, recv.read_exact(&mut type_buf)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => continue,
+            Err(_) => return Err(timed_out()),
+        }
+        let stream_type = type_buf[0];
+        if !accept_call_bi_stream_type(&mut streams.seen, stream_type) {
+            let _ = recv.stop(0u32.into());
+            continue;
+        }
+        match stream_type {
+            STREAM_CHAT => streams.chat = Some(recv),
+            STREAM_DM => streams.dm = Some((send, recv)),
+            _ => {
+                let frame = tokio::time::timeout_at(
+                    deadline,
+                    crate::messages::read_framed(&mut recv, MAX_CONTROL_FRAME_BYTES),
+                )
+                .await
+                .map_err(|_| timed_out())?
+                .map_err(|e| format!("control stream failed before CallAuth: {e}"))?
+                .ok_or_else(|| "control stream closed before CallAuth".to_string())?;
+                return match serde_json::from_slice::<ControlAction>(&frame) {
+                    Ok(ControlAction::CallAuth { mac })
+                        if call_auth::verify_auth_mac(room_secret, peer_id, local_id, &mac) =>
+                    {
+                        streams.control = Some(recv);
+                        Ok(streams)
+                    }
+                    Ok(ControlAction::CallAuth { .. }) => Err("invalid CallAuth MAC".to_string()),
+                    _ => Err("first control frame was not CallAuth".to_string()),
+                };
+            }
+        }
+    }
+}
+
+/// Everything a peer-opened bidi stream of a call connection needs.
+#[derive(Clone)]
+struct CallStreamContext {
+    manager: ConnectionManager,
+    peer_id: String,
+    connection: Connection,
+    direction: ConnectionDirection,
+    last_activity_ms: Arc<AtomicU64>,
+}
+
+impl CallStreamContext {
+    async fn serve(self, stream_type: u8, send: Option<SendStream>, mut recv: RecvStream) {
+        let connection_id = self.connection.stable_id();
+        // For incoming DM streams, store the send side so we can reply, and
+        // emit DmConnected if this is a new DM peer.
+        if stream_type == STREAM_DM {
+            let Some(send) = send else {
+                return;
+            };
+            let registration = self
+                .manager
+                .register_dm_stream_on_call_connection(
+                    &self.peer_id,
+                    self.connection.clone(),
+                    self.direction,
+                    send,
+                )
+                .await;
+            match registration {
+                DmDecision::Store => {}
+                DmDecision::DrainDuplicate | DmDecision::StopDuplicateStream => {
+                    drain_duplicate_dm_frame_once(&mut recv, &self.peer_id, &self.manager).await;
+                    let _ = recv.stop(0u32.into());
+                    return;
+                }
+                DmDecision::CloseDuplicate => {
+                    let _ = recv.stop(0u32.into());
+                    return;
+                }
+            }
+        }
+        let failed = self
+            .manager
+            .handle_bi_stream(stream_type, &self.peer_id, recv, &self.last_activity_ms)
+            .await;
+        // The peer reset its DM stream on this call connection (its write
+        // stalled) and has dropped the DM path; it can't reopen one here (one
+        // stream per type), so drop ours too or a redial would lose
+        // arbitration to it.
+        if failed && stream_type == STREAM_DM {
+            self.manager
+                .cleanup_dm(&self.peer_id, None, Some(connection_id))
+                .await;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) const TEST_ROOM_SECRET: [u8; 32] = [0x5a; 32];
+
 #[derive(Clone)]
 pub struct ConnectionManager {
     peers: Arc<Mutex<HashMap<String, PeerConnection>>>,
@@ -512,21 +676,22 @@ pub struct ConnectionManager {
     endpoint: Arc<OnceLock<iroh::Endpoint>>,
     latest_ticket: Arc<Mutex<Option<String>>>,
     peer_tickets: Arc<Mutex<HashMap<String, PeerTicketRecord>>>,
-    event_tx: broadcast::Sender<Event>,
+    event_tx: EventBus,
     audio_media_tx: broadcast::Sender<AudioPacket>,
     video_media_tx: broadcast::Sender<VideoPacket>,
     /// Set once at startup (`set_presence`).
     presence: Arc<OnceLock<Arc<crate::presence::PresenceManager>>>,
-    /// True while we've deliberately created or joined a call (create_call /
-    /// join_call) and haven't cancelled or fully left it yet. Gates inbound
-    /// call-media connection acceptance in `setup_connection` — see the
-    /// wave-2 ghost-call fix. DM/presence/file streams are unaffected.
-    call_session_active: Arc<AtomicBool>,
-    /// Peer we most recently sent a CallInvite to and are still waiting on.
-    /// A CallDecline only closes our call session when it comes from this
-    /// peer while nobody has joined yet — a stray decline (or one for a
-    /// third-party invite sent mid-call) must not shut the gate on a live call.
-    pending_invitee: Arc<StdMutex<Option<String>>>,
+    /// Room secret of the call we deliberately created or joined
+    /// (create_call / join_call) and haven't cancelled or fully left yet.
+    /// `None` = no call: every call connection is rejected. Otherwise a peer
+    /// is only admitted after proving it holds this secret (`CallAuth`).
+    /// DM/presence/file streams are unaffected.
+    active_call: Arc<StdMutex<Option<[u8; 32]>>>,
+    /// Peers we sent a CallInvite to and are still waiting on. A CallDecline
+    /// only closes our call session when it comes from one of them while
+    /// nobody has joined yet — a stray decline (or one for a third-party
+    /// invite sent mid-call) must not shut the gate on a live call.
+    pending_invitee: Arc<StdMutex<HashSet<String>>>,
     /// Peers whose stale call connection was evicted to make room for a
     /// replacement that is still being set up, mapped to the `stable_id` of
     /// that replacement. Their `PeerDisconnected` is withheld so a reconnect
@@ -537,12 +702,14 @@ pub struct ConnectionManager {
     /// Recently-seen DM `Text` message ids per peer, for ack + dedup. Bounded
     /// per peer so a chatty (or malicious) peer can't grow this unbounded.
     recent_dm_ids: Arc<Mutex<RecentDmIds>>,
-    /// Node ids of saved contacts (mirrors the contacts store). Only contacts
-    /// may send us files. Kept in sync by startup load and add/remove_contact.
-    contacts: Arc<StdMutex<HashSet<String>>>,
-    /// Outgoing file transfers, so a receiver's `FileReject` can stop the
-    /// sender's chunk loop (`send_file`) and mark the transfer failed.
-    file_sends: Arc<StdMutex<OutgoingFileSends>>,
+    /// SQLite store: contacts/trust states, DM history and the outbox.
+    storage: Storage,
+    /// Bounds concurrent mesh auto-dials from `PeerAnnounce`.
+    mesh_dial_permits: Arc<Semaphore>,
+    /// Keep loopback/private addresses in announced tickets (local tests).
+    allow_private_announce_ips: bool,
+    /// Peers whose outbox is being flushed right now.
+    outbox_flushing: Arc<StdMutex<HashSet<String>>>,
 }
 
 impl std::fmt::Debug for ConnectionManager {
@@ -560,10 +727,11 @@ impl ConnectionManager {
     }
 
     pub fn new(
-        event_tx: broadcast::Sender<Event>,
+        event_tx: EventBus,
         audio_media_tx: broadcast::Sender<AudioPacket>,
         video_media_tx: broadcast::Sender<VideoPacket>,
         latest_ticket: Arc<Mutex<Option<String>>>,
+        storage: Storage,
     ) -> Self {
         Self {
             peers: Arc::new(Mutex::new(HashMap::new())),
@@ -578,37 +746,107 @@ impl ConnectionManager {
             audio_media_tx,
             video_media_tx,
             presence: Arc::new(OnceLock::new()),
-            call_session_active: Arc::new(AtomicBool::new(false)),
-            pending_invitee: Arc::new(StdMutex::new(None)),
+            active_call: Arc::new(StdMutex::new(None)),
+            pending_invitee: Arc::new(StdMutex::new(HashSet::new())),
             replacing_peers: Arc::new(StdMutex::new(HashMap::new())),
             recent_dm_ids: Arc::new(Mutex::new(RecentDmIds::default())),
-            contacts: Arc::new(StdMutex::new(HashSet::new())),
-            file_sends: Arc::new(StdMutex::new(OutgoingFileSends::default())),
+            storage,
+            mesh_dial_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_MESH_DIALS)),
+            allow_private_announce_ips: cfg!(test),
+            outbox_flushing: Arc::new(StdMutex::new(HashSet::new())),
         }
     }
 
-    /// Mark whether we currently intend to accept inbound call-media dials —
-    /// set on create_call/join_call, cleared when the call is cancelled
-    /// before anyone joined or once the last peer leaves. See
-    /// `setup_connection`'s inbound gate.
-    pub fn set_call_session_active(&self, active: bool) {
-        self.call_session_active.store(active, Ordering::SeqCst);
-        if !active {
-            self.pending_invitee.lock().unwrap().take();
+    pub fn storage(&self) -> &Storage {
+        &self.storage
+    }
+
+    pub fn event_bus(&self) -> &EventBus {
+        &self.event_tx
+    }
+
+    fn lock_active_call(&self) -> std::sync::MutexGuard<'_, Option<[u8; 32]>> {
+        self.active_call
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn lock_pending_invitees(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.pending_invitee
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Sets (or clears) the active call's room secret. Clearing also forgets
+    /// outstanding invites.
+    pub fn set_active_call(&self, room_secret: Option<[u8; 32]>) {
+        let clearing = room_secret.is_none();
+        *self.lock_active_call() = room_secret;
+        if clearing {
+            self.lock_pending_invitees().clear();
         }
+    }
+
+    /// The active call's room secret, if a call session is open.
+    pub fn active_call_secret(&self) -> Option<[u8; 32]> {
+        *self.lock_active_call()
+    }
+
+    /// Opens a call session (or keeps the current one): returns its room
+    /// secret and whether it was newly created, so a caller can roll back
+    /// only what it opened.
+    pub fn begin_call_session(&self) -> ([u8; 32], bool) {
+        let mut guard = self.lock_active_call();
+        match *guard {
+            Some(secret) => (secret, false),
+            None => {
+                let secret = call_auth::generate_room_secret();
+                *guard = Some(secret);
+                (secret, true)
+            }
+        }
+    }
+
+    /// Closes the call session after a failed create/join, unless a call
+    /// peer is (still) connected — the gate must never stay open on error,
+    /// but a working call must not be torn down by a failed extra dial.
+    pub async fn rollback_call_session(&self, room_secret: [u8; 32]) {
+        if self.peer_count().await == 0 {
+            let mut guard = self.lock_active_call();
+            if *guard == Some(room_secret) {
+                *guard = None;
+                drop(guard);
+                self.lock_pending_invitees().clear();
+            }
+        }
+    }
+
+    /// Test shim for the pre-auth API: `true` opens a session with a fixed
+    /// room secret shared by every test manager, `false` closes it.
+    #[cfg(test)]
+    pub fn set_call_session_active(&self, active: bool) {
+        self.set_active_call(active.then_some(TEST_ROOM_SECRET));
     }
 
     /// Handles a CallDecline from `peer_id`: closes the call session only if
-    /// it answers our outstanding invite and no call peer is connected.
+    /// it answers our last outstanding invite and no call peer is connected.
     async fn handle_call_decline(&self, peer_id: &str) {
-        let answers_invite = self.pending_invitee.lock().unwrap().as_deref() == Some(peer_id);
-        if answers_invite && self.peer_count().await == 0 {
-            self.set_call_session_active(false);
+        let close = {
+            let mut invitees = self.lock_pending_invitees();
+            invitees.remove(peer_id) && invitees.is_empty()
+        };
+        if close && self.peer_count().await == 0 {
+            self.set_active_call(None);
         }
     }
 
+    pub(crate) fn record_pending_invitee(&self, peer_id: &str) {
+        self.lock_pending_invitees().insert(peer_id.to_string());
+    }
+
+    #[cfg(test)]
     fn is_call_session_active(&self) -> bool {
-        self.call_session_active.load(Ordering::SeqCst)
+        self.lock_active_call().is_some()
     }
 
     /// Installs the endpoint. Called once at startup; later calls are ignored.
@@ -669,24 +907,14 @@ impl ConnectionManager {
         self.peers.lock().await.contains_key(peer_id)
     }
 
+    /// Whether a usable DM path to `peer_id` exists. Never waits on the send
+    /// slot's lock (a writer may hold it for up to `DM_WRITE_TIMEOUT`): the
+    /// attached flag mirrors whether the slot holds a stream.
     pub async fn dm_peer_connected(&self, peer_id: &str) -> bool {
-        let probe = {
-            let dm_peers = self.dm_peers.lock().await;
-            dm_peers.get(peer_id).map(|peer| {
-                (
-                    peer.connection.close_reason().is_some(),
-                    peer.dm_send.clone(),
-                )
-            })
-        };
-        let Some((conn_closed, dm_send)) = probe else {
-            return false;
-        };
-        if conn_closed {
-            return false;
-        }
-        let guard = dm_send.lock().await;
-        guard.is_some()
+        let dm_peers = self.dm_peers.lock().await;
+        dm_peers.get(peer_id).is_some_and(|peer| {
+            peer.connection.close_reason().is_none() && peer.dm_send_attached.load(Ordering::Acquire)
+        })
     }
 
     /// True if the existing call entry for `peer_id` was established before the
@@ -899,10 +1127,18 @@ impl ConnectionManager {
             let peers = self.peers.lock().await;
             peers.keys().cloned().collect()
         };
+        self.send_control_to_many(&peer_ids, &announce_self).await;
+    }
 
-        for peer_id in peer_ids {
-            let _ = self.send_control(&peer_id, &announce_self).await;
-        }
+    /// Sends one control action to several peers concurrently, so a peer with
+    /// a stalled control stream can't hold up the healthy ones.
+    async fn send_control_to_many(&self, peer_ids: &[String], action: &ControlAction) {
+        futures_util::future::join_all(
+            peer_ids
+                .iter()
+                .map(|peer_id| self.send_control(peer_id, action)),
+        )
+        .await;
     }
 
     pub async fn peer_count(&self) -> usize {
@@ -918,11 +1154,7 @@ impl ConnectionManager {
         }
     }
 
-    fn emit_quality_profile_if_changed(
-        old_count: usize,
-        new_count: usize,
-        event_tx: &broadcast::Sender<Event>,
-    ) {
+    fn emit_quality_profile_if_changed(old_count: usize, new_count: usize, event_tx: &EventBus) {
         let old_profile = Self::quality_profile_for_peers(old_count);
         let new_profile = Self::quality_profile_for_peers(new_count);
         if old_profile == new_profile {
@@ -1060,7 +1292,7 @@ impl ConnectionManager {
         if was_replacing && !self.call_peer_connected(&peer_id).await {
             // The old connection was evicted but the replacement never made
             // it in: now the peer really is gone.
-            let _ = self.event_tx.send(Event::PeerDisconnected {
+            self.event_tx.send(Event::PeerDisconnected {
                 peer_id: peer_id.clone(),
             });
             self.emit_peer_connection_status(
@@ -1078,21 +1310,25 @@ impl ConnectionManager {
         connection: Connection,
         direction: ConnectionDirection,
     ) -> Result<()> {
-        // Ghost-call protocol fix: a call connection with no locally active
-        // call session (never created/joined one, or it was cancelled/ended)
-        // is rejected outright — regardless of any per-peer duplicate/replace
+        // Ghost-call gate: a call connection with no locally active call
+        // session (never created/joined one, or it was cancelled/ended) is
+        // rejected outright — regardless of any per-peer duplicate/replace
         // logic below. This applies to outbound connections too: a mesh
         // auto-dial or reconnect that was in flight when the call ended must
         // not resurrect it. Re-checked under the peers lock right before
         // insertion (below), since stream setup awaits in between.
         // DM/presence/file streams don't go through this path at all.
-        if !self.is_call_session_active() {
+        let Some(room_secret) = self.active_call_secret() else {
             tracing::info!(
                 "Rejecting {direction:?} call connection with {peer_id}: no active call session"
             );
             connection.close(0u32.into(), CLOSE_CALL_NOT_ACTIVE);
             return call_gate_rejection(direction);
-        }
+        };
+        let Some(local_id) = self.local_node_id().await else {
+            connection.close(0u32.into(), CLOSE_CALL_NOT_ACTIVE);
+            anyhow::bail!("endpoint not initialized");
+        };
 
         if !self
             .should_accept_call_connection(&peer_id, direction, connection.stable_id())
@@ -1112,9 +1348,43 @@ impl ConnectionManager {
         let (chat_send, _) = open_typed_bi_stream(&connection, STREAM_CHAT, "chat").await?;
         chat_send.set_priority(10)?;
 
-        let (control_send, _) =
+        let (mut control_send, _) =
             open_typed_bi_stream(&connection, STREAM_CONTROL, "control").await?;
         control_send.set_priority(100)?;
+
+        // Prove we hold the room secret, then demand the same from the peer
+        // before it gets anywhere near the peer map, media or chat.
+        let auth = ControlAction::CallAuth {
+            mac: call_auth::compute_auth_mac(&room_secret, &local_id, &peer_id),
+        };
+        let auth_frame = serde_json::to_vec(&auth)?;
+        match tokio::time::timeout(
+            CONTROL_WRITE_TIMEOUT,
+            crate::messages::write_framed(&mut control_send, &auth_frame),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => anyhow::bail!("failed to send call auth to {peer_id}: {e}"),
+            Err(_) => {
+                connection.close(0u32.into(), CLOSE_CONTROL_STREAM_STALLED);
+                anyhow::bail!("timed out sending call auth to {peer_id}");
+            }
+        }
+
+        let pre_auth = match await_peer_call_auth(&connection, &peer_id, &local_id, &room_secret).await {
+            Ok(streams) => streams,
+            Err(reason) => {
+                tracing::warn!("Rejecting {direction:?} call connection with {peer_id}: {reason}");
+                connection.close(0u32.into(), CLOSE_CALL_AUTH_REJECTED);
+                return match direction {
+                    ConnectionDirection::Outbound => {
+                        Err(anyhow::anyhow!("call authentication with {peer_id} failed: {reason}"))
+                    }
+                    ConnectionDirection::Inbound => Ok(()),
+                };
+            }
+        };
 
         let pending_keyframe = Arc::new(AtomicBool::new(false));
         let peer_conn = PeerConnection {
@@ -1128,7 +1398,8 @@ impl ConnectionManager {
             last_activity_ms: Arc::new(AtomicU64::new(Self::current_timestamp_ms())),
             connection_status: PeerConnectionKind::Connected,
             established_at: std::time::Instant::now(),
-            outbound_bitrate_bps: Arc::new(AtomicU32::new(0)),
+            last_keyframe_request_ms: Arc::new(AtomicU64::new(0)),
+            reconnect_attempted_ms: Arc::new(AtomicU64::new(0)),
             audio_sequence: Arc::new(AtomicU16::new(0)),
         };
 
@@ -1136,11 +1407,11 @@ impl ConnectionManager {
         let last_activity_ms = peer_conn.last_activity_ms.clone();
 
         let (old_connection, old_count, new_count) = {
-            let local_node_id = self.local_node_id().await;
             let mut peers = self.peers.lock().await;
             // Last-moment gate, under the lock that end_call's teardown also
-            // takes: the call may have ended while streams were being opened.
-            if !self.is_call_session_active() {
+            // takes: the call may have ended (or a new one with a different
+            // room started) while streams were being opened.
+            if self.active_call_secret() != Some(room_secret) {
                 drop(peers);
                 tracing::info!(
                     "Rejecting {direction:?} call connection with {peer_id}: call ended during setup"
@@ -1154,7 +1425,7 @@ impl ConnectionManager {
             let should_insert = match peers.get(&peer_id) {
                 None => true,
                 Some(existing) => should_accept_call_connection_candidate(
-                    local_node_id.as_deref(),
+                    Some(local_id.as_str()),
                     &peer_id,
                     existing.direction,
                     &existing.connection_status,
@@ -1185,14 +1456,14 @@ impl ConnectionManager {
 
         video_writer.spawn(peer_id.clone(), connection.clone());
 
-        let _ = self.event_tx.send(Event::PeerConnected {
+        self.event_tx.send(Event::PeerConnected {
             peer_id: peer_id.clone(),
         });
         self.emit_peer_connection_status(&peer_id, PeerConnectionKind::Connected, None);
 
         Self::emit_quality_profile_if_changed(old_count, new_count, &self.event_tx);
 
-        self.spawn_stream_receivers(peer_id.clone(), connection, direction, last_activity_ms);
+        self.spawn_stream_receivers(peer_id.clone(), connection, direction, last_activity_ms, pre_auth);
 
         if let Some(announce_self) = self.latest_self_announce_action().await {
             let _ = self.send_control(&peer_id, &announce_self).await;
@@ -1273,7 +1544,7 @@ impl ConnectionManager {
         }
 
         if !opts.silent {
-            let _ = self.event_tx.send(Event::PeerDisconnected {
+            self.event_tx.send(Event::PeerDisconnected {
                 peer_id: peer_id.to_string(),
             });
             self.emit_peer_connection_status(
@@ -1294,13 +1565,16 @@ impl ConnectionManager {
         announced_peer_id: String,
         ticket: String,
     ) {
-        let endpoint_ticket = match crate::node::parse_external_ticket(&ticket) {
-            Ok(endpoint_ticket) => endpoint_ticket,
-            Err(e) => {
-                tracing::warn!("Mesh: rejected ticket for {announced_peer_id}: {e}");
-                return;
-            }
-        };
+        // Strips loopback/private addresses: a call peer must not be able to
+        // make us dial into our own LAN.
+        let (endpoint_ticket, ticket) =
+            match call_auth::sanitized_announced_ticket(&ticket, self.allow_private_announce_ips) {
+                Ok(validated) => validated,
+                Err(e) => {
+                    tracing::warn!("Mesh: rejected ticket for {announced_peer_id}: {e}");
+                    return;
+                }
+            };
         let addr = endpoint_ticket.endpoint_addr().clone();
 
         // The ticket is what gets cached, relayed and dialed, so it — not the
@@ -1327,13 +1601,11 @@ impl ConnectionManager {
             let peers = self.peers.lock().await;
             relay_targets_for_announce(peers.keys(), sender_id, &announced_peer_id)
         };
-        for target_id in relay_targets {
-            let announce = ControlAction::PeerAnnounce {
-                peer_id: announced_peer_id.clone(),
-                ticket: ticket.clone(),
-            };
-            let _ = self.send_control(&target_id, &announce).await;
-        }
+        let announce = ControlAction::PeerAnnounce {
+            peer_id: announced_peer_id.clone(),
+            ticket: ticket.clone(),
+        };
+        self.send_control_to_many(&relay_targets, &announce).await;
 
         let already_connected = self.peers.lock().await.contains_key(&announced_peer_id);
         if already_connected {
@@ -1345,7 +1617,16 @@ impl ConnectionManager {
         };
 
         let manager = self.clone();
+        let permits = self.mesh_dial_permits.clone();
         tokio::spawn(async move {
+            // At most MAX_CONCURRENT_MESH_DIALS auto-dials at once: a burst
+            // of announces can't fan out into unbounded parallel dials.
+            let Ok(_permit) = permits.acquire_owned().await else {
+                return;
+            };
+            if manager.peers.lock().await.contains_key(&announced_peer_id) {
+                return;
+            }
             match manager
                 .connect_to_peer_with_timeout(&ep, addr, MESH_DIAL_TIMEOUT)
                 .await
@@ -1363,14 +1644,21 @@ impl ConnectionManager {
         });
     }
 
+    #[cfg(test)]
+    pub(crate) fn available_mesh_dial_permits(&self) -> usize {
+        self.mesh_dial_permits.available_permits()
+    }
+
     /// `last_activity_ms` is this connection's entry's liveness counter; the
     /// receivers bump it directly instead of looking the peer up per packet.
+    /// `pre_auth` holds the bidi streams accepted during the auth handshake.
     fn spawn_stream_receivers(
         &self,
         peer_id: String,
         connection: Connection,
         direction: ConnectionDirection,
         last_activity_ms: Arc<AtomicU64>,
+        pre_auth: PreAuthStreams,
     ) {
         let connection_id = connection.stable_id();
 
@@ -1476,70 +1764,77 @@ impl ConnectionManager {
             });
         }
 
-        // Bidi streams: chat, control and (rarely) DM.
-        let manager = self.clone();
+        let ctx = CallStreamContext {
+            manager: self.clone(),
+            peer_id,
+            connection: connection.clone(),
+            direction,
+            last_activity_ms,
+        };
+
+        // Streams that arrived during the auth handshake.
+        let PreAuthStreams {
+            chat,
+            control,
+            dm,
+            seen,
+        } = pre_auth;
+        if let Some(recv) = chat {
+            tokio::spawn(ctx.clone().serve(STREAM_CHAT, None, recv));
+        }
+        if let Some(recv) = control {
+            tokio::spawn(ctx.clone().serve(STREAM_CONTROL, None, recv));
+        }
+        if let Some((send, recv)) = dm {
+            tokio::spawn(ctx.clone().serve(STREAM_DM, Some(send), recv));
+        }
+
+        // Bidi streams: chat, control and (rarely) DM. Each accepted stream is
+        // handled in its own task with a bounded type read, so one peer
+        // stream that never sends its type byte can't block the accept loop.
+        let seen = Arc::new(StdMutex::new(seen));
         tokio::spawn(async move {
-            // A call connection carries exactly one chat, control and DM
-            // stream from the peer; anything beyond that (or an unknown type)
-            // would only buy the peer another reader task.
-            let mut seen_stream_types: HashSet<u8> = HashSet::new();
             loop {
-                match connection.accept_bi().await {
+                match ctx.connection.accept_bi().await {
                     Ok((send, mut recv)) => {
-                        let mut type_buf = [0u8; 1];
-                        if recv.read_exact(&mut type_buf).await.is_err() {
-                            continue;
-                        }
-                        let stream_type = type_buf[0];
-                        if !accept_call_bi_stream_type(&mut seen_stream_types, stream_type) {
-                            tracing::warn!(
-                                "Rejecting duplicate or unknown bi stream type {stream_type} from {peer_id}"
-                            );
-                            let _ = recv.stop(0u32.into());
-                            continue;
-                        }
-                        // For incoming DM streams, store the send side so we
-                        // can reply, and emit DmConnected if this is a new
-                        // DM peer.
-                        if stream_type == STREAM_DM {
-                            let registration = manager
-                                .register_dm_stream_on_call_connection(
-                                    &peer_id,
-                                    connection.clone(),
-                                    direction,
-                                    send,
-                                )
-                                .await;
-                            match registration {
-                                DmDecision::Store => {}
-                                DmDecision::DrainDuplicate => {
-                                    drain_duplicate_dm_frame_once(&mut recv, &peer_id, &manager)
-                                        .await;
-                                    continue;
-                                }
-                                DmDecision::CloseDuplicate => continue,
-                            }
-                        }
-                        let manager = manager.clone();
-                        let peer_id = peer_id.clone();
-                        let last_activity_ms = last_activity_ms.clone();
+                        let ctx = ctx.clone();
+                        let seen = seen.clone();
                         tokio::spawn(async move {
-                            let failed = manager
-                                .handle_bi_stream(stream_type, &peer_id, recv, &last_activity_ms)
-                                .await;
-                            // The peer reset its DM stream on this call connection
-                            // (its write stalled) and has dropped the DM path; it
-                            // can't reopen one here (one stream per type), so drop
-                            // ours too or a redial would lose arbitration to it.
-                            if failed && stream_type == STREAM_DM {
-                                manager
-                                    .cleanup_dm(&peer_id, None, Some(connection_id))
-                                    .await;
+                            let mut type_buf = [0u8; 1];
+                            match tokio::time::timeout(
+                                STREAM_TYPE_READ_TIMEOUT,
+                                recv.read_exact(&mut type_buf),
+                            )
+                            .await
+                            {
+                                Ok(Ok(())) => {}
+                                _ => {
+                                    let _ = recv.stop(0u32.into());
+                                    return;
+                                }
                             }
+                            let stream_type = type_buf[0];
+                            // A call connection carries exactly one chat,
+                            // control and DM stream from the peer; anything
+                            // beyond that (or an unknown type) would only buy
+                            // the peer another reader task.
+                            let accepted = accept_call_bi_stream_type(
+                                &mut seen.lock().unwrap_or_else(|poison| poison.into_inner()),
+                                stream_type,
+                            );
+                            if !accepted {
+                                tracing::warn!(
+                                    "Rejecting duplicate or unknown bi stream type {stream_type} from {}",
+                                    ctx.peer_id
+                                );
+                                let _ = recv.stop(0u32.into());
+                                return;
+                            }
+                            ctx.serve(stream_type, Some(send), recv).await;
                         });
                     }
                     Err(_) => {
-                        tracing::info!("Bi stream accept ended for peer {peer_id}");
+                        tracing::info!("Bi stream accept ended for peer {}", ctx.peer_id);
                         break;
                     }
                 }
@@ -1557,8 +1852,14 @@ impl ConnectionManager {
         last_activity_ms: &AtomicU64,
     ) {
         let mut type_buf = [0u8; 1];
-        if recv.read_exact(&mut type_buf).await.is_err() {
-            return;
+        // Bounded like the frame body below: a stream that never sends its
+        // type byte must not pin this task.
+        match tokio::time::timeout(VIDEO_FRAME_READ_TIMEOUT, recv.read_exact(&mut type_buf)).await {
+            Ok(Ok(())) => {}
+            _ => {
+                let _ = recv.stop(0u32.into());
+                return;
+            }
         }
         if type_buf[0] != STREAM_VIDEO {
             let _ = recv.stop(0u32.into());
@@ -1630,7 +1931,6 @@ impl ConnectionManager {
         mut recv: RecvStream,
         last_activity_ms: &AtomicU64,
     ) -> bool {
-        let mut active_files: HashMap<String, ActiveFileReceive> = HashMap::new();
         let mut failed = false;
         let max_frame_len = match stream_type {
             STREAM_CHAT => MAX_CHAT_FRAME_BYTES,
@@ -1644,7 +1944,7 @@ impl ConnectionManager {
                     STREAM_CHAT => {
                         mark_active(last_activity_ms);
                         if let Ok(message) = String::from_utf8(data) {
-                            let _ = self.event_tx.send(Event::ChatReceived {
+                            self.event_tx.send(Event::ChatReceived {
                                 peer_id: peer_id.to_string(),
                                 message,
                             });
@@ -1653,10 +1953,13 @@ impl ConnectionManager {
                     STREAM_CONTROL => {
                         mark_active(last_activity_ms);
                         if let Ok(action) = serde_json::from_slice::<ControlAction>(&data) {
-                            if matches!(action, ControlAction::Heartbeat) {
+                            if matches!(
+                                action,
+                                ControlAction::Heartbeat | ControlAction::CallAuth { .. }
+                            ) {
                                 continue;
                             }
-                            let _ = self.event_tx.send(Event::ControlReceived {
+                            self.event_tx.send(Event::ControlReceived {
                                 peer_id: peer_id.to_string(),
                                 action,
                             });
@@ -1666,7 +1969,7 @@ impl ConnectionManager {
                     // dispatch (call-signal/ack/dedup handling) as the
                     // dedicated DM connection reader.
                     STREAM_DM => {
-                        handle_dm_frame_payload(self, &data, peer_id, &mut active_files).await;
+                        handle_dm_frame_payload(self, &data, peer_id).await;
                     }
                     _ => tracing::warn!("Unknown bi stream type: {stream_type}"),
                 },
@@ -1679,7 +1982,6 @@ impl ConnectionManager {
             }
         }
 
-        cleanup_active_dm_files(active_files, peer_id, &self.event_tx).await;
         failed
     }
 
@@ -1835,26 +2137,35 @@ impl ConnectionManager {
             let peers = self.peers.lock().await;
             peers.keys().cloned().collect()
         };
-        for peer_id in peer_ids {
-            let _ = self
-                .send_control(
-                    &peer_id,
-                    &ControlAction::KeyframeRequest {
-                        layer: VideoLayerRequest::High,
-                    },
-                )
-                .await;
-        }
+        self.send_control_to_many(
+            &peer_ids,
+            &ControlAction::KeyframeRequest {
+                layer: VideoLayerRequest::High,
+            },
+        )
+        .await;
     }
 
-    pub async fn request_peer_keyframe(&self, peer_id: &str, layer: VideoLayerRequest) {
-        let peers = self.peers.lock().await;
-        if let Some(peer) = peers.get(peer_id) {
-            let requested = layer.to_u8();
-            if requested < 2 {
-                peer.pending_keyframe.store(true, Ordering::Relaxed);
-            }
+    /// Handles a peer's `KeyframeRequest`. Honored at most once per
+    /// `KEYFRAME_REQUEST_MIN_INTERVAL_MS` per peer — keyframes are several
+    /// times the size of a delta, so an unthrottled peer could inflate our
+    /// upload at will. Returns whether a keyframe was scheduled.
+    pub async fn request_peer_keyframe(&self, peer_id: &str, layer: VideoLayerRequest) -> bool {
+        if layer.to_u8() >= 2 {
+            return false;
         }
+        let now = Self::current_timestamp_ms();
+        let peers = self.peers.lock().await;
+        let Some(peer) = peers.get(peer_id) else {
+            return false;
+        };
+        let last = peer.last_keyframe_request_ms.load(Ordering::Relaxed);
+        if last != 0 && now.saturating_sub(last) < KEYFRAME_REQUEST_MIN_INTERVAL_MS {
+            return false;
+        }
+        peer.last_keyframe_request_ms.store(now, Ordering::Relaxed);
+        peer.pending_keyframe.store(true, Ordering::Relaxed);
+        true
     }
 
     pub async fn send_chat(&self, peer_id: &str, message: &str) -> Result<()> {
@@ -1895,23 +2206,19 @@ impl ConnectionManager {
                 .collect()
         };
 
-        let mut failed = Vec::new();
-        for (peer_id, stream, connection) in streams {
-            if let Err(e) = write_call_frame(
-                &peer_id,
-                &stream,
-                &connection,
-                message.as_bytes(),
-                CallStream::Chat,
-            )
-            .await
-            {
-                tracing::debug!("Chat to {peer_id} failed: {e}");
-                failed.push(peer_id);
-            }
-        }
-
-        failed
+        // Concurrently: a stalled peer must not delay everyone else's chat.
+        let results = futures_util::future::join_all(streams.iter().map(
+            |(peer_id, stream, connection)| async move {
+                write_call_frame(peer_id, stream, connection, message.as_bytes(), CallStream::Chat)
+                    .await
+                    .map_err(|e| {
+                        tracing::debug!("Chat to {peer_id} failed: {e}");
+                        peer_id.clone()
+                    })
+            },
+        ))
+        .await;
+        results.into_iter().filter_map(|r| r.err()).collect()
     }
 
     pub async fn send_heartbeat_to_all(&self) {
@@ -1931,11 +2238,21 @@ impl ConnectionManager {
     }
 
     async fn latest_reconnect_ticket(&self, peer_id: &str, now: u64) -> Option<String> {
+        self.latest_reconnect_ticket_within(peer_id, now, RECONNECT_RETRY_AFTER_MS)
+            .await
+    }
+
+    async fn latest_reconnect_ticket_within(
+        &self,
+        peer_id: &str,
+        now: u64,
+        retry_after_ms: u64,
+    ) -> Option<String> {
         let tickets = self.peer_tickets.lock().await;
         let record = tickets.get(peer_id)?;
         if record
             .last_dial_failed_ms
-            .is_some_and(|failed_at| now.saturating_sub(failed_at) < RECONNECT_RETRY_AFTER_MS)
+            .is_some_and(|failed_at| now.saturating_sub(failed_at) < retry_after_ms)
         {
             return None;
         }
@@ -1949,6 +2266,10 @@ impl ConnectionManager {
         let Some(reservation) = self.reserve_call_connecting_guard(&peer_id) else {
             return;
         };
+        if let Some(peer) = self.peers.lock().await.get(&peer_id) {
+            peer.reconnect_attempted_ms
+                .store(Self::current_timestamp_ms(), Ordering::Relaxed);
+        }
 
         let manager = self.clone();
         tokio::spawn(async move {
@@ -2047,6 +2368,7 @@ impl ConnectionManager {
         let mut suspect_peer_ids = Vec::new();
         let mut suspect_reconnect_peer_ids = Vec::new();
         let mut reconnect_peer_ids = Vec::new();
+        let mut closed_reconnect_peer_ids = Vec::new();
         let mut connected_peer_ids = Vec::new();
         let mut disconnected_peer_ids = Vec::new();
 
@@ -2054,6 +2376,9 @@ impl ConnectionManager {
             let mut peers = self.peers.lock().await;
             for (peer_id, peer) in peers.iter_mut() {
                 let idle_ms = now.saturating_sub(peer.last_activity_ms.load(Ordering::Relaxed));
+                // Recent activity on a connection that has since closed says
+                // nothing about the peer being reachable now.
+                let closed = peer.connection.close_reason().is_some();
                 if idle_ms > DISCONNECT_AFTER_MS {
                     disconnected_peer_ids.push(peer_id.clone());
                 } else {
@@ -2068,7 +2393,19 @@ impl ConnectionManager {
                         PeerConnectionKind::Reconnecting if idle_ms > RECONNECT_AFTER_MS => {
                             reconnect_peer_ids.push(peer_id.clone());
                         }
+                        // The connection is already gone: don't sit out the
+                        // full RECONNECT_AFTER_MS silence, retry after a short
+                        // backoff since the last attempt.
+                        PeerConnectionKind::Reconnecting
+                            if closed
+                                && now.saturating_sub(
+                                    peer.reconnect_attempted_ms.load(Ordering::Relaxed),
+                                ) >= CLOSED_RECONNECT_RETRY_AFTER_MS =>
+                        {
+                            closed_reconnect_peer_ids.push(peer_id.clone());
+                        }
                         _ if idle_ms <= SUSPECT_AFTER_MS
+                            && !closed
                             && peer.connection_status != PeerConnectionKind::Connected =>
                         {
                             peer.connection_status = PeerConnectionKind::Connected;
@@ -2137,6 +2474,15 @@ impl ConnectionManager {
             }
         }
 
+        for peer_id in closed_reconnect_peer_ids {
+            if let Some(ticket) = self
+                .latest_reconnect_ticket_within(&peer_id, now, CLOSED_RECONNECT_RETRY_AFTER_MS)
+                .await
+            {
+                self.spawn_peer_reconnect(peer_id, ticket).await;
+            }
+        }
+
         for peer_id in disconnected_peer_ids {
             tracing::info!("Disconnecting stale peer {peer_id} after liveness timeout");
             // Reconnect attempts exhausted: forget the ticket.
@@ -2177,11 +2523,14 @@ impl ConnectionManager {
             .iter()
             .map(|(peer_id, peer)| {
                 let paths = peer.connection.paths();
-                let path_stats = paths
+                let selected = paths
                     .iter()
                     .find(|path| path.is_selected())
-                    .or_else(|| paths.iter().next())
-                    .map(|path| path.stats());
+                    .or_else(|| paths.iter().next());
+                let path_key = selected
+                    .as_ref()
+                    .map(|path| format!("{:?}|{:?}", path.id(), path.remote_addr()));
+                let path_stats = selected.map(|path| path.stats());
 
                 let rtt_ms = path_stats
                     .map(|path| path.rtt.as_millis() as u64)
@@ -2200,33 +2549,19 @@ impl ConnectionManager {
                     lost_packets,
                     lost_bytes,
                     datagram_send_buffer_space: peer.connection.datagram_send_buffer_space(),
+                    path_key,
                 }
             })
             .collect()
     }
 
-    pub async fn set_peer_outbound_bitrate(&self, peer_id: &str, bitrate_bps: u32) {
-        let peers = self.peers.lock().await;
-        if let Some(peer) = peers.get(peer_id) {
-            peer.outbound_bitrate_bps
-                .store(bitrate_bps, Ordering::Relaxed);
-        }
-    }
-
-    /// Strictest (lowest) non-zero per-peer outbound bitrate override, or 0
-    /// when no peer has one. The video encoder is shared across peers, so the
-    /// most constrained peer dictates the encoding bitrate.
-    pub async fn min_peer_outbound_bitrate(&self) -> u32 {
-        let peers = self.peers.lock().await;
-        peers
-            .values()
-            .map(|p| p.outbound_bitrate_bps.load(Ordering::Relaxed))
-            .filter(|&bps| bps > 0)
-            .min()
-            .unwrap_or(0)
-    }
-
     // ── DM connection management ────────────────────────────────────────
+
+    /// Drops `peer_id`'s DM path (closing a dedicated connection), e.g. when
+    /// the contact is blocked.
+    pub async fn drop_dm_peer(&self, peer_id: &str, reason: &'static [u8]) {
+        self.cleanup_dm(peer_id, Some(reason), None).await;
+    }
 
     pub async fn disconnect_peer(&self, peer_id: &str) -> Result<()> {
         // User ended the call: forget the ticket.
@@ -2249,7 +2584,7 @@ impl ConnectionManager {
         // with its own inbound reconnect), and clearing the flag there could
         // reject a legitimate in-flight reconnect.
         if self.peer_count().await == 0 {
-            self.set_call_session_active(false);
+            self.set_active_call(None);
         }
         Ok(())
     }
@@ -2274,7 +2609,45 @@ mod tests {
         audio_tx: broadcast::Sender<AudioPacket>,
         video_tx: broadcast::Sender<VideoPacket>,
     ) -> ConnectionManager {
-        ConnectionManager::new(event_tx, audio_tx, video_tx, Arc::new(Mutex::new(None)))
+        // Tests observe the UI broadcast; the internal side is unused here.
+        let (bus, _internal) = EventBus::with_ui(event_tx);
+        ConnectionManager::new(
+            bus,
+            audio_tx,
+            video_tx,
+            Arc::new(Mutex::new(None)),
+            Storage::open_in_memory().unwrap(),
+        )
+    }
+
+    fn trust(mgr: &ConnectionManager, peer_id: &str) {
+        mgr.storage()
+            .upsert_contact(&crate::messages::Contact {
+                node_id: peer_id.to_string(),
+                display_name: "peer".into(),
+                added_at: 0,
+                last_seen: 0,
+                source: crate::messages::ContactSource::Manual,
+                blocked: false,
+            })
+            .unwrap();
+    }
+
+    /// Simulates a DM write timeout: the send stream is taken out of its
+    /// slot (and the attached flag cleared, as the real reset path does).
+    async fn take_dm_send_stream(mgr: &ConnectionManager, peer_id: &str) -> usize {
+        let (slot, attached, id) = {
+            let dm_peers = mgr.dm_peers.lock().await;
+            let entry = dm_peers.get(peer_id).expect("DM peer should be connected");
+            (
+                entry.dm_send.clone(),
+                entry.dm_send_attached.clone(),
+                entry.connection.stable_id(),
+            )
+        };
+        attached.store(false, Ordering::Release);
+        *slot.lock().await = None;
+        id
     }
 
     fn test_public_key() -> iroh::PublicKey {
@@ -2390,18 +2763,15 @@ mod tests {
     }
 
     #[test]
-    fn dm_frame_cap_fits_a_full_file_chunk() {
-        let chunk = DmMessage::FileChunk {
-            id: "x".repeat(64),
-            offset: u64::MAX,
-            data: vec![255u8; 64 * 1024],
+    fn dm_frame_cap_fits_a_maximal_escaped_text() {
+        // Worst case: 64 KiB of control chars, each JSON-escaped to \u00XX.
+        let text = DmMessage::Text {
+            content: "\u{1}".repeat(64 * 1024),
+            timestamp: u64::MAX,
+            id: Some("x".repeat(64)),
         };
-        let encoded = serde_json::to_vec(&chunk).unwrap();
-        assert!(
-            encoded.len() <= MAX_DM_FRAME_BYTES,
-            "{} bytes",
-            encoded.len()
-        );
+        let encoded = serde_json::to_vec(&text).unwrap();
+        assert!(encoded.len() <= MAX_DM_FRAME_BYTES, "{} bytes", encoded.len());
     }
 
     #[test]
@@ -2467,6 +2837,7 @@ mod tests {
 
     #[tokio::test]
     async fn duplicate_call_reservation_allows_only_one_in_flight_connect() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx, _) = broadcast::channel::<Event>(8);
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
@@ -2482,6 +2853,7 @@ mod tests {
 
     #[tokio::test]
     async fn duplicate_dm_reservation_allows_only_one_in_flight_connect() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx, _) = broadcast::channel::<Event>(8);
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
@@ -2497,6 +2869,7 @@ mod tests {
 
     #[tokio::test]
     async fn call_connection_reservation_guard_cleans_up_on_drop() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx, _) = broadcast::channel::<Event>(8);
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
@@ -2514,6 +2887,7 @@ mod tests {
 
     #[tokio::test]
     async fn dm_connection_reservation_guard_cleans_up_on_drop() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx, _) = broadcast::channel::<Event>(8);
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
@@ -2531,6 +2905,7 @@ mod tests {
 
     #[tokio::test]
     async fn duplicate_call_connection_attempt_returns_in_progress_error() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx, _) = broadcast::channel::<Event>(8);
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
@@ -2555,6 +2930,7 @@ mod tests {
 
     #[tokio::test]
     async fn duplicate_dm_connection_attempt_returns_in_progress_error() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx, _) = broadcast::channel::<Event>(8);
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
@@ -2574,6 +2950,7 @@ mod tests {
 
     #[tokio::test]
     async fn resilience_timeout_helper_returns_clear_error() {
+        let _net = crate::test_support::network_permit().await;
         let err = with_timeout(
             Duration::from_millis(5),
             "timed out test helper",
@@ -2587,6 +2964,7 @@ mod tests {
 
     #[tokio::test]
     async fn timeout_helper_returns_successful_result() {
+        let _net = crate::test_support::network_permit().await;
         let value = with_timeout(Duration::from_secs(1), "timed out test helper", async {
             Ok(7usize)
         })
@@ -2598,6 +2976,7 @@ mod tests {
 
     #[tokio::test]
     async fn resilience_ticket_upsert_changed_ticket_updates_record() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx, _) = broadcast::channel::<Event>(8);
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
@@ -2630,6 +3009,7 @@ mod tests {
 
     #[tokio::test]
     async fn ticket_upsert_identical_ticket_preserves_failure_counters() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx, _) = broadcast::channel::<Event>(8);
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
@@ -2662,6 +3042,7 @@ mod tests {
 
     #[tokio::test]
     async fn foreign_relay_ticket_is_rejected_before_cache_or_dial() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx, _) = broadcast::channel::<Event>(8);
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
@@ -2698,6 +3079,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_or_foreign_ticket_replay_does_not_replace_trusted_cache() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx, _) = broadcast::channel::<Event>(8);
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
@@ -2755,6 +3137,7 @@ mod tests {
 
     #[tokio::test]
     async fn announce_whose_ticket_is_for_another_peer_is_rejected() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx, _) = broadcast::channel::<Event>(8);
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
@@ -2779,6 +3162,7 @@ mod tests {
 
     #[tokio::test]
     async fn own_relay_and_direct_only_tickets_are_accepted_for_cache() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx, _) = broadcast::channel::<Event>(8);
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
@@ -2848,6 +3232,7 @@ mod tests {
 
     #[tokio::test]
     async fn deliberate_disconnect_forgets_ticket_even_without_peer_entry() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx, _) = broadcast::channel::<Event>(8);
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
@@ -2862,6 +3247,7 @@ mod tests {
 
     #[tokio::test]
     async fn connection_scoped_cleanup_without_entry_keeps_ticket() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx, _) = broadcast::channel::<Event>(8);
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
@@ -2898,6 +3284,7 @@ mod tests {
 
     #[tokio::test]
     async fn resilience_missing_ticket_or_endpoint_is_not_announced() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx, _) = broadcast::channel::<Event>(8);
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
@@ -2911,6 +3298,7 @@ mod tests {
 
     #[tokio::test]
     async fn resilience_ticket_latest_self_announce_uses_latest_ticket_only() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx, _) = broadcast::channel::<Event>(8);
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
@@ -2937,6 +3325,7 @@ mod tests {
 
     #[tokio::test]
     async fn liveness_does_not_disconnect_after_legacy_fifteen_second_idle() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (event_tx_b, _) = broadcast::channel::<Event>(64);
         let (_mgr_a, mgr_b, endpoint_a, endpoint_b, router_a, peer_id) =
@@ -2969,6 +3358,7 @@ mod tests {
 
     #[tokio::test]
     async fn liveness_marks_connected_peer_suspect_without_removing_it() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (event_tx_b, _) = broadcast::channel::<Event>(64);
         let (_mgr_a, mgr_b, endpoint_a, endpoint_b, router_a, peer_id) =
@@ -3010,6 +3400,7 @@ mod tests {
 
     #[tokio::test]
     async fn liveness_reconnecting_without_ticket_keeps_peer_until_final_timeout() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (event_tx_b, _) = broadcast::channel::<Event>(64);
         let (_mgr_a, mgr_b, endpoint_a, endpoint_b, router_a, peer_id) =
@@ -3090,6 +3481,7 @@ mod tests {
 
     #[tokio::test]
     async fn liveness_reconnect_attempt_uses_latest_cached_ticket_record() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (event_tx_b, _) = broadcast::channel::<Event>(64);
         let (_mgr_a, mgr_b, endpoint_a, endpoint_b, router_a, peer_id) =
@@ -3141,6 +3533,7 @@ mod tests {
 
     #[tokio::test]
     async fn liveness_final_timeout_disconnects_and_removes_peer_with_reason() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (event_tx_b, _) = broadcast::channel::<Event>(64);
         let (_mgr_a, mgr_b, endpoint_a, endpoint_b, router_a, peer_id) =
@@ -3224,19 +3617,16 @@ mod tests {
         );
         assert_eq!(canonical_node_id("not-a-node-id"), None);
 
+        // Trust lookups use the canonical id.
         let (event_tx, _) = broadcast::channel::<Event>(4);
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(1);
         let (video_tx, _) = broadcast::channel::<VideoPacket>(1);
         let mgr = test_manager(event_tx, audio_tx, video_tx);
-        assert!(mgr.add_contact("not-a-node-id").is_err());
-        mgr.add_contact(&base32).unwrap();
-        assert!(mgr.is_contact(&hex), "a base32-entered contact must match");
-        mgr.remove_contact(&hex.to_uppercase());
-        assert!(!mgr.is_contact(&hex));
-
-        mgr.set_contacts([base32, "garbage".to_string()]);
-        assert!(mgr.is_contact(&hex));
-        assert_eq!(mgr.lock_contacts().len(), 1);
+        assert_eq!(mgr.peer_trust(&hex), PeerTrust::Unknown);
+        trust(&mgr, &canonical_node_id(&base32).unwrap());
+        assert_eq!(mgr.peer_trust(&hex), PeerTrust::Trusted);
+        mgr.storage().set_contact_blocked(&hex, true).unwrap();
+        assert_eq!(mgr.peer_trust(&hex), PeerTrust::Blocked);
     }
 
     #[test]
@@ -3295,6 +3685,7 @@ mod tests {
 
     #[tokio::test]
     async fn ungraceful_close_marks_peer_reconnecting_and_redials_successfully() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (event_tx_b, _) = broadcast::channel::<Event>(64);
         let (_mgr_a, mgr_b, endpoint_a, endpoint_b, router_a, peer_id) =
@@ -3367,6 +3758,7 @@ mod tests {
 
     #[tokio::test]
     async fn stalled_control_stream_closes_connection_and_redials() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (event_tx_b, _) = broadcast::channel::<Event>(256);
         let (mgr_a, mgr_b, endpoint_a, endpoint_b, router_a, peer_id) =
@@ -3419,6 +3811,7 @@ mod tests {
 
     #[tokio::test]
     async fn ungraceful_close_without_cached_ticket_declines_reconnect() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (event_tx_b, _) = broadcast::channel::<Event>(64);
         let (_mgr_a, mgr_b, endpoint_a, endpoint_b, router_a, peer_id) =
@@ -3450,6 +3843,7 @@ mod tests {
 
     #[tokio::test]
     async fn peer_hangup_reason_evicts_remote_side_immediately_without_reconnect_attempt() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (event_tx_b, _) = broadcast::channel::<Event>(64);
         let (mgr_a, mgr_b, endpoint_a, endpoint_b, router_a, peer_id) =
@@ -3489,6 +3883,7 @@ mod tests {
 
     #[tokio::test]
     async fn dm_connection_status_uses_dm_events_without_peer_status_events() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (audio_tx_a, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx_a, _) = broadcast::channel::<VideoPacket>(8);
@@ -3555,6 +3950,7 @@ mod tests {
 
     #[tokio::test]
     async fn send_dm_connects_before_writing() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (audio_tx_a, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx_a, _) = broadcast::channel::<VideoPacket>(8);
@@ -3598,6 +3994,7 @@ mod tests {
                             DmMessage::Text {
                                 content, timestamp, ..
                             },
+                        ..
                     }) if peer_id == endpoint_b.id().to_string()
                         && content == "hello without explicit connect"
                         && timestamp == 1 =>
@@ -3620,6 +4017,7 @@ mod tests {
 
     #[tokio::test]
     async fn send_dm_reconnects_once_after_unavailable_stream() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (audio_tx_a, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx_a, _) = broadcast::channel::<VideoPacket>(8);
@@ -3645,15 +4043,7 @@ mod tests {
             .connect_dm(&endpoint_a.id().to_string())
             .await
             .unwrap();
-        let stale_send = {
-            let dm_peers = mgr_b.dm_peers.lock().await;
-            dm_peers
-                .get(&endpoint_a.id().to_string())
-                .expect("DM peer should be connected")
-                .dm_send
-                .clone()
-        };
-        *stale_send.lock().await = None;
+        take_dm_send_stream(&mgr_b, &endpoint_a.id().to_string()).await;
 
         let mut rx_a = event_tx_a.subscribe();
         mgr_b
@@ -3677,6 +4067,7 @@ mod tests {
                             DmMessage::Text {
                                 content, timestamp, ..
                             },
+                        ..
                     }) if peer_id == endpoint_b.id().to_string()
                         && content == "retry after stale stream"
                         && timestamp == 2 =>
@@ -3699,6 +4090,7 @@ mod tests {
 
     #[tokio::test]
     async fn send_dm_frame_strict_surfaces_unavailable_stream_without_reconnect() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (audio_tx_a, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx_a, _) = broadcast::channel::<VideoPacket>(8);
@@ -3724,15 +4116,7 @@ mod tests {
             .connect_dm(&endpoint_a.id().to_string())
             .await
             .unwrap();
-        let stale_send = {
-            let dm_peers = mgr_b.dm_peers.lock().await;
-            dm_peers
-                .get(&endpoint_a.id().to_string())
-                .expect("DM peer should be connected")
-                .dm_send
-                .clone()
-        };
-        *stale_send.lock().await = None;
+        take_dm_send_stream(&mgr_b, &endpoint_a.id().to_string()).await;
 
         let mut rx_a = event_tx_a.subscribe();
         // Mid-transfer frame sends must NOT transparently reconnect: file
@@ -3742,10 +4126,10 @@ mod tests {
         let err = mgr_b
             .send_dm_frame_strict(
                 &endpoint_a.id().to_string(),
-                &DmMessage::FileChunk {
-                    id: "strict-transfer".to_string(),
-                    offset: 0,
-                    data: b"chunk".to_vec(),
+                &DmMessage::Text {
+                    content: "strict-transfer".to_string(),
+                    timestamp: 0,
+                    id: None,
                 },
             )
             .await
@@ -3759,9 +4143,9 @@ mod tests {
             loop {
                 match rx_a.recv().await {
                     Ok(Event::DmReceived {
-                        message: DmMessage::FileChunk { id, .. },
+                        message: DmMessage::Text { content, .. },
                         ..
-                    }) if id == "strict-transfer" => break true,
+                    }) if content == "strict-transfer" => break true,
                     Ok(_) => {}
                     Err(_) => break false,
                 }
@@ -3780,6 +4164,7 @@ mod tests {
 
     #[tokio::test]
     async fn dm_entry_with_empty_send_slot_is_evicted_and_redial_recovers() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (audio_tx_a, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx_a, _) = broadcast::channel::<VideoPacket>(8);
@@ -3816,12 +4201,7 @@ mod tests {
         .expect("A should register B's inbound DM stream");
 
         // Simulate a write timeout on A: the stream was taken out of its slot.
-        let (stale_send, stale_id) = {
-            let dm_peers = mgr_a.dm_peers.lock().await;
-            let entry = dm_peers.get(&b_id).expect("A has a DM entry for B");
-            (entry.dm_send.clone(), entry.connection.stable_id())
-        };
-        *stale_send.lock().await = None;
+        let stale_id = take_dm_send_stream(&mgr_a, &b_id).await;
 
         // The same connection re-presenting its stream keeps the entry...
         assert!(!mgr_a.evict_stale_dm_entry(&b_id, Some(stale_id)).await);
@@ -3842,16 +4222,9 @@ mod tests {
 
         mgr_a.ensure_dm_connected(&b_id).await.unwrap();
         mgr_a
-            .send_dm_frame_strict(
-                &b_id,
-                &DmMessage::FileStart {
-                    name: "x.bin".into(),
-                    size: 1,
-                    id: "after-evict".into(),
-                },
-            )
+            .send_dm_frame_strict(&b_id, &DmMessage::Heartbeat)
             .await
-            .expect("FileStart must go out on the redialed stream");
+            .expect("a frame must go out on the redialed stream");
 
         router_a.shutdown().await.ok();
         router_b.shutdown().await.ok();
@@ -3860,7 +4233,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejected_file_start_reaches_the_sender_as_a_failure() {
+    async fn file_reject_marks_the_senders_offer_rejected_with_the_real_id() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (audio_tx_a, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx_a, _) = broadcast::channel::<VideoPacket>(8);
@@ -3880,32 +4254,60 @@ mod tests {
             .spawn();
         wait_for_relay_addr(&endpoint_a).await;
 
-        // B is not one of A's contacts, so A rejects the transfer.
         let a_id = endpoint_a.id().to_string();
+        let b_id = endpoint_b.id().to_string();
+        trust(&mgr_a, &b_id);
+        trust(&mgr_b, &a_id);
+        let file_id = uuid::Uuid::new_v4().to_string();
+        mgr_b
+            .storage()
+            .insert_dm_message(&crate::storage::StoredDmMessage {
+                id: file_id.clone(),
+                peer_id: a_id.clone(),
+                direction: "out".into(),
+                kind: "file".into(),
+                content: String::new(),
+                file_name: Some("x.bin".into()),
+                file_size: Some(4),
+                file_hash: Some(iroh_blobs::Hash::new(b"abcd").to_hex()),
+                local_path: None,
+                status: "offered".into(),
+                fail_reason: None,
+                timestamp: 1,
+                is_read: true,
+                is_request: false,
+            })
+            .unwrap();
+
+        // A declines: B's row becomes rejected and B's UI hears about it.
         let mut rx_b = event_tx_b.subscribe();
         mgr_b.ensure_dm_connected(&a_id).await.unwrap();
-        let _guard = mgr_b.begin_file_send(&a_id, "t-rejected");
-        mgr_b
-            .send_dm_frame_strict(
-                &a_id,
-                &DmMessage::FileStart {
-                    name: "x.bin".into(),
-                    size: 4,
-                    id: "t-rejected".into(),
+        timeout(Duration::from_secs(10), async {
+            while !mgr_a.dm_peer_connected(&b_id).await {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        mgr_a
+            .send_dm(
+                &b_id,
+                &DmMessage::FileReject {
+                    id: file_id.clone(),
+                    reason: "no thanks".into(),
                 },
             )
             .await
             .unwrap();
-
         let reason = timeout(Duration::from_secs(10), async {
             loop {
                 if let Ok(Event::DmFileTransferFailed {
                     peer_id,
-                    file_id,
+                    file_id: seen,
                     reason,
                 }) = rx_b.recv().await
                 {
-                    if peer_id == a_id && file_id == "t-rejected" {
+                    if peer_id == a_id && seen == file_id {
                         break reason;
                     }
                 }
@@ -3913,12 +4315,9 @@ mod tests {
         })
         .await
         .expect("the sender should learn the file was rejected");
-        assert_eq!(reason.as_deref(), Some("sender is not a contact"));
-        assert_eq!(
-            mgr_b.file_send_rejection("t-rejected").as_deref(),
-            Some("sender is not a contact"),
-            "send_file's chunk loop must see the cancellation"
-        );
+        assert_eq!(reason.as_deref(), Some("no thanks"));
+        let row = mgr_b.storage().get_dm_message(&file_id).unwrap().unwrap();
+        assert_eq!(row.status, "rejected");
 
         router_a.shutdown().await.ok();
         endpoint_b.close().await;
@@ -3927,6 +4326,7 @@ mod tests {
 
     #[tokio::test]
     async fn duplicate_dm_stream_on_call_connection_does_not_close_call_connection() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (audio_tx_a, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx_a, _) = broadcast::channel::<VideoPacket>(8);
@@ -4020,6 +4420,7 @@ mod tests {
 
     #[tokio::test]
     async fn duplicate_dedicated_dm_flood_drains_one_frame_per_duplicate() {
+        let _net = crate::test_support::network_permit().await;
         const DUPLICATE_COUNT: usize = 4;
 
         let (event_tx_a, _) = broadcast::channel::<Event>(128);
@@ -4066,6 +4467,8 @@ mod tests {
             )
         };
 
+        wait_for_relay_addr(&endpoint_a).await;
+        wait_for_relay_addr(&endpoint_b).await;
         let mut rx_high = high_events.subscribe();
         high_mgr.connect_dm(&low_id).await.unwrap();
         timeout(Duration::from_secs(10), async {
@@ -4185,6 +4588,7 @@ mod tests {
 
     #[tokio::test]
     async fn emits_single_disconnect_when_remote_endpoint_closes() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (audio_tx_a, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx_a, _) = broadcast::channel::<VideoPacket>(8);
@@ -4281,6 +4685,7 @@ mod tests {
 
     #[tokio::test]
     async fn two_nodes_connect_via_relay_only_addr() {
+        let _net = crate::test_support::network_permit().await;
         let endpoint_a = node::create_test_endpoint().await.unwrap();
         let endpoint_b = node::create_test_endpoint().await.unwrap();
 
@@ -4330,25 +4735,32 @@ mod tests {
 
     #[tokio::test]
     async fn call_decline_only_closes_the_session_for_our_pending_invite() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx, _) = broadcast::channel::<Event>(16);
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
         let mgr = test_manager(event_tx, audio_tx, video_tx);
 
         mgr.set_call_session_active(true);
-        *mgr.pending_invitee.lock().unwrap() = Some("callee".to_string());
+        mgr.record_pending_invitee("callee");
+        mgr.record_pending_invitee("callee-2");
 
         // A stray decline from someone we didn't invite leaves the gate open.
         mgr.handle_call_decline("someone-else").await;
         assert!(mgr.is_call_session_active());
 
+        // One of two invitees declining keeps it open for the other.
         mgr.handle_call_decline("callee").await;
+        assert!(mgr.is_call_session_active());
+
+        mgr.handle_call_decline("callee-2").await;
         assert!(!mgr.is_call_session_active());
-        assert!(mgr.pending_invitee.lock().unwrap().is_none());
+        assert!(mgr.lock_pending_invitees().is_empty());
     }
 
     #[tokio::test]
     async fn video_frames_arrive_in_order_starting_at_a_keyframe() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (event_tx_b, _) = broadcast::channel::<Event>(64);
         let (mgr_a, mgr_b, endpoint_a, endpoint_b, router_a, _peer_id) =
@@ -4389,18 +4801,26 @@ mod tests {
 
     #[tokio::test]
     async fn replacing_a_stale_connection_does_not_announce_a_disconnect() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (event_tx_b, _) = broadcast::channel::<Event>(64);
-        let (mgr_a, _mgr_b, endpoint_a, endpoint_b, router_a, _peer_id) =
+        let (mgr_a, mgr_b, endpoint_a, endpoint_b, router_a, a_id) =
             connected_call_pair(event_tx_a.clone(), event_tx_b).await;
         let b_id = endpoint_b.id().to_string();
         let mut rx_a = event_tx_a.subscribe();
 
         // B redials in the same direction (as it does once it believes the
-        // old path is dead): A replaces the entry.
+        // old path is dead) and authenticates: A replaces the entry.
         let addr_a =
             iroh::EndpointAddr::new(endpoint_a.id()).with_relay_url(node::RELAY_URL_PARSED.clone());
-        let _redial = endpoint_b.connect(addr_a, node::NAFAQ_ALPN).await.unwrap();
+        let redial = endpoint_b.connect(addr_a, node::NAFAQ_ALPN).await.unwrap();
+        let mgr_b = Arc::new(mgr_b);
+        let redial_mgr = mgr_b.clone();
+        tokio::spawn(async move {
+            let _ = redial_mgr
+                .setup_connection(a_id, redial, ConnectionDirection::Outbound)
+                .await;
+        });
 
         timeout(Duration::from_secs(10), async {
             loop {
@@ -4426,6 +4846,7 @@ mod tests {
 
     #[tokio::test]
     async fn outbound_call_connection_rejected_without_active_call_session() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(16);
         let (audio_tx_a, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx_a, _) = broadcast::channel::<VideoPacket>(8);
@@ -4473,6 +4894,7 @@ mod tests {
 
     #[tokio::test]
     async fn inbound_call_dial_rejected_without_active_call_session() {
+        let _net = crate::test_support::network_permit().await;
         use iroh::endpoint::ApplicationClose;
 
         let (event_tx_a, _) = broadcast::channel::<Event>(16);
@@ -4503,6 +4925,7 @@ mod tests {
         // rejection is observed, so asserting on the dialer-side
         // ConnectionManager's return value would be racy/wrong — the
         // authoritative signal is the close reason the acceptor sends back.
+        wait_for_relay_addr(&endpoint_a).await;
         let addr_a =
             iroh::EndpointAddr::new(endpoint_a.id()).with_relay_url(node::RELAY_URL_PARSED.clone());
         let connection = endpoint_b.connect(addr_a, node::NAFAQ_ALPN).await.unwrap();
@@ -4525,6 +4948,7 @@ mod tests {
 
     #[tokio::test]
     async fn call_session_deactivates_after_last_peer_disconnects() {
+        let _net = crate::test_support::network_permit().await;
         use iroh::endpoint::ApplicationClose;
 
         let (event_tx_a, _) = broadcast::channel::<Event>(16);
@@ -4564,6 +4988,7 @@ mod tests {
 
     #[tokio::test]
     async fn dm_ack_received_after_text_with_id() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (audio_tx_a, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx_a, _) = broadcast::channel::<VideoPacket>(8);
@@ -4622,6 +5047,7 @@ mod tests {
 
     #[tokio::test]
     async fn duplicate_text_id_is_deduped_but_still_emits_dm_received_once() {
+        let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (audio_tx_a, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx_a, _) = broadcast::channel::<VideoPacket>(8);
@@ -4676,6 +5102,386 @@ mod tests {
             received_count, 1,
             "duplicate text id must be deduped to a single DmReceived"
         );
+
+        router_a.shutdown().await.ok();
+        endpoint_b.close().await;
+        endpoint_a.close().await;
+    }
+
+    // ── Per-call capability auth (nafaq/call/3) ─────────────────────────
+
+    #[tokio::test]
+    async fn call_auth_rejects_a_peer_with_the_wrong_room_secret_and_accepts_the_right_one() {
+        let _net = crate::test_support::network_permit().await;
+        let (event_tx_a, _) = broadcast::channel::<Event>(64);
+        let (audio_tx_a, _) = broadcast::channel::<AudioPacket>(8);
+        let (video_tx_a, _) = broadcast::channel::<VideoPacket>(8);
+        let mgr_a = Arc::new(test_manager(event_tx_a.clone(), audio_tx_a, video_tx_a));
+        let (event_tx_b, _) = broadcast::channel::<Event>(64);
+        let (audio_tx_b, _) = broadcast::channel::<AudioPacket>(8);
+        let (video_tx_b, _) = broadcast::channel::<VideoPacket>(8);
+        let mgr_b = test_manager(event_tx_b, audio_tx_b, video_tx_b);
+
+        let endpoint_a = node::create_test_endpoint().await.unwrap();
+        let endpoint_b = node::create_test_endpoint().await.unwrap();
+        mgr_a.set_endpoint(endpoint_a.clone());
+        mgr_b.set_endpoint(endpoint_b.clone());
+        let router_a = Router::builder(endpoint_a.clone())
+            .accept(node::NAFAQ_ALPN, NafaqProtocol::new(mgr_a.clone()))
+            .spawn();
+        let mut rx_a = event_tx_a.subscribe();
+
+        mgr_a.set_active_call(Some([1u8; 32]));
+        // B knows A's address (e.g. a stale ticket) but not this call's secret.
+        mgr_b.set_active_call(Some([2u8; 32]));
+        let addr_a = iroh::EndpointAddr::new(endpoint_a.id())
+            .with_relay_url(node::RELAY_URL_PARSED.clone());
+        let err = mgr_b
+            .connect_to_peer(&endpoint_b, addr_a.clone())
+            .await
+            .expect_err("wrong room secret must be rejected");
+        assert!(err.to_string().contains("call authentication"), "{err}");
+        assert!(mgr_b.peers.lock().await.is_empty());
+        assert!(mgr_a.peers.lock().await.is_empty(), "A must not admit B");
+        let leaked = timeout(Duration::from_millis(300), async {
+            loop {
+                if let Ok(Event::PeerConnected { .. }) = rx_a.recv().await {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(leaked.is_err(), "no PeerConnected for an unauthenticated peer");
+
+        // With the right secret the same dial is admitted on both sides.
+        mgr_b.set_active_call(Some([1u8; 32]));
+        let peer = mgr_b.connect_to_peer(&endpoint_b, addr_a).await.unwrap();
+        assert_eq!(peer, endpoint_a.id().to_string());
+        let b_id = endpoint_b.id().to_string();
+        timeout(Duration::from_secs(10), async {
+            while !mgr_a.call_peer_connected(&b_id).await {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("A admits B once it proves the room secret");
+
+        router_a.shutdown().await.ok();
+        endpoint_b.close().await;
+        endpoint_a.close().await;
+    }
+
+    #[tokio::test]
+    async fn call_auth_closes_a_raw_dial_that_never_authenticates() {
+        let _net = crate::test_support::network_permit().await;
+        let (event_tx_a, _) = broadcast::channel::<Event>(64);
+        let (audio_tx_a, _) = broadcast::channel::<AudioPacket>(8);
+        let (video_tx_a, _) = broadcast::channel::<VideoPacket>(8);
+        let mgr_a = Arc::new(test_manager(event_tx_a, audio_tx_a, video_tx_a));
+        let endpoint_a = node::create_test_endpoint().await.unwrap();
+        let endpoint_b = node::create_test_endpoint().await.unwrap();
+        mgr_a.set_endpoint(endpoint_a.clone());
+        let router_a = Router::builder(endpoint_a.clone())
+            .accept(node::NAFAQ_ALPN, NafaqProtocol::new(mgr_a.clone()))
+            .spawn();
+        mgr_a.set_call_session_active(true);
+
+        let addr_a = iroh::EndpointAddr::new(endpoint_a.id())
+            .with_relay_url(node::RELAY_URL_PARSED.clone());
+        let raw = endpoint_b.connect(addr_a, node::NAFAQ_ALPN).await.unwrap();
+        // Speaks the old protocol: opens a control stream, sends a non-auth frame.
+        let (mut send, _recv) = open_typed_bi_stream(&raw, STREAM_CONTROL, "control").await.unwrap();
+        crate::messages::write_framed(&mut send, &serde_json::to_vec(&ControlAction::Heartbeat).unwrap())
+            .await
+            .unwrap();
+        let reason = timeout(CALL_AUTH_TIMEOUT + Duration::from_secs(5), raw.closed())
+            .await
+            .expect("A must close an unauthenticated connection");
+        match reason {
+            ConnectionError::ApplicationClosed(close) => {
+                assert_eq!(close.reason.as_ref(), CLOSE_CALL_AUTH_REJECTED)
+            }
+            other => panic!("unexpected close {other:?}"),
+        }
+        assert!(mgr_a.peers.lock().await.is_empty());
+
+        router_a.shutdown().await.ok();
+        endpoint_b.close().await;
+        endpoint_a.close().await;
+    }
+
+    #[test]
+    fn begin_call_session_reuses_the_room_and_rollback_only_closes_an_empty_session() {
+        let (event_tx, _) = broadcast::channel::<Event>(4);
+        let (audio_tx, _) = broadcast::channel::<AudioPacket>(1);
+        let (video_tx, _) = broadcast::channel::<VideoPacket>(1);
+        let mgr = test_manager(event_tx, audio_tx, video_tx);
+        let (secret, newly) = mgr.begin_call_session();
+        assert!(newly);
+        let (again, newly_again) = mgr.begin_call_session();
+        assert_eq!(secret, again, "refreshed invites keep the same room");
+        assert!(!newly_again);
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        // A rollback for a different room is a no-op.
+        rt.block_on(mgr.rollback_call_session([0u8; 32]));
+        assert_eq!(mgr.active_call_secret(), Some(secret));
+        rt.block_on(mgr.rollback_call_session(secret));
+        assert_eq!(mgr.active_call_secret(), None, "gate never stays open on error");
+        assert_eq!(mgr.available_mesh_dial_permits(), MAX_CONCURRENT_MESH_DIALS);
+    }
+
+    #[tokio::test]
+    async fn inbound_keyframe_requests_are_rate_limited_per_peer() {
+        let _net = crate::test_support::network_permit().await;
+        let (event_tx_a, _) = broadcast::channel::<Event>(64);
+        let (event_tx_b, _) = broadcast::channel::<Event>(64);
+        let (mgr_a, _mgr_b, endpoint_a, endpoint_b, router_a, _peer_id) =
+            connected_call_pair(event_tx_a, event_tx_b).await;
+        let b_id = endpoint_b.id().to_string();
+        assert!(mgr_a.request_peer_keyframe(&b_id, VideoLayerRequest::High).await);
+        assert!(!mgr_a.request_peer_keyframe(&b_id, VideoLayerRequest::High).await);
+        assert!(!mgr_a.request_peer_keyframe(&b_id, VideoLayerRequest::None).await);
+        tokio::time::sleep(Duration::from_millis(KEYFRAME_REQUEST_MIN_INTERVAL_MS + 50)).await;
+        assert!(mgr_a.request_peer_keyframe(&b_id, VideoLayerRequest::Low).await);
+        router_a.shutdown().await.ok();
+        endpoint_b.close().await;
+        endpoint_a.close().await;
+    }
+
+    #[tokio::test]
+    async fn liveness_keeps_a_closed_peer_reconnecting_and_retries_after_short_backoff() {
+        let _net = crate::test_support::network_permit().await;
+        let (event_tx_a, _) = broadcast::channel::<Event>(64);
+        let (event_tx_b, _) = broadcast::channel::<Event>(64);
+        let (_mgr_a, mgr_b, endpoint_a, endpoint_b, router_a, a_id) =
+            connected_call_pair(event_tx_a, event_tx_b).await;
+        // B's cached ticket for A can't be redialed (it names another node),
+        // so every redial fails before dialing and B's entry is left
+        // Reconnecting on a closed connection.
+        let unusable = serialize_endpoint_addr(
+            EndpointAddr::new(test_public_key()).with_relay_url(node::RELAY_URL_PARSED.clone()),
+        );
+        mgr_b.upsert_peer_ticket(&a_id, &unusable).await;
+        let connection = mgr_b.peers.lock().await.get(&a_id).unwrap().connection.clone();
+        connection.close(0u32.into(), b"test path drop");
+
+        timeout(Duration::from_secs(20), async {
+            loop {
+                let failed = mgr_b
+                    .peer_tickets
+                    .lock()
+                    .await
+                    .get(&a_id)
+                    .is_some_and(|t| t.dial_failures > 0);
+                if failed && !mgr_b.call_connecting.lock().unwrap().contains(&a_id) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("first redial should fail");
+        {
+            let peers = mgr_b.peers.lock().await;
+            let peer = peers.get(&a_id).expect("entry kept for the reconnect ladder");
+            assert_eq!(peer.connection_status, PeerConnectionKind::Reconnecting);
+            assert!(peer.connection.close_reason().is_some());
+        }
+
+        // Activity was recent, but the connection is closed: liveness must
+        // NOT flip it back to Connected.
+        mgr_b.maintain_peer_liveness().await;
+        let attempted_before = {
+            let peers = mgr_b.peers.lock().await;
+            let peer = peers.get(&a_id).unwrap();
+            assert_eq!(peer.connection_status, PeerConnectionKind::Reconnecting);
+            peer.reconnect_attempted_ms.load(Ordering::Relaxed)
+        };
+
+        // After the short backoff (not RECONNECT_AFTER_MS of silence) the
+        // ladder redials.
+        let past = ConnectionManager::current_timestamp_ms() - CLOSED_RECONNECT_RETRY_AFTER_MS - 1_000;
+        mgr_b
+            .peers
+            .lock()
+            .await
+            .get(&a_id)
+            .unwrap()
+            .reconnect_attempted_ms
+            .store(past, Ordering::Relaxed);
+        if let Some(record) = mgr_b.peer_tickets.lock().await.get_mut(&a_id) {
+            record.last_dial_failed_ms = Some(past);
+        }
+        mgr_b.maintain_peer_liveness().await;
+        let attempted_after = mgr_b
+            .peers
+            .lock()
+            .await
+            .get(&a_id)
+            .unwrap()
+            .reconnect_attempted_ms
+            .load(Ordering::Relaxed);
+        assert!(attempted_after > past && attempted_after >= attempted_before);
+        assert_eq!(
+            mgr_b.peers.lock().await.get(&a_id).unwrap().connection_status,
+            PeerConnectionKind::Reconnecting
+        );
+
+        router_a.shutdown().await.ok();
+        endpoint_b.close().await;
+        endpoint_a.close().await;
+    }
+
+    #[tokio::test]
+    async fn blocked_peer_dm_connection_is_refused_and_unknown_texts_are_requests() {
+        let _net = crate::test_support::network_permit().await;
+        let (event_tx_a, _) = broadcast::channel::<Event>(64);
+        let (audio_tx_a, _) = broadcast::channel::<AudioPacket>(8);
+        let (video_tx_a, _) = broadcast::channel::<VideoPacket>(8);
+        let mgr_a = Arc::new(test_manager(event_tx_a.clone(), audio_tx_a, video_tx_a));
+        let (event_tx_b, _) = broadcast::channel::<Event>(64);
+        let (audio_tx_b, _) = broadcast::channel::<AudioPacket>(8);
+        let (video_tx_b, _) = broadcast::channel::<VideoPacket>(8);
+        let mgr_b = test_manager(event_tx_b, audio_tx_b, video_tx_b);
+        let endpoint_a = node::create_test_endpoint().await.unwrap();
+        let endpoint_b = node::create_test_endpoint().await.unwrap();
+        mgr_a.set_endpoint(endpoint_a.clone());
+        mgr_b.set_endpoint(endpoint_b.clone());
+        let router_a = Router::builder(endpoint_a.clone())
+            .accept(node::NAFAQ_DM_ALPN, NafaqDmProtocol::new(mgr_a.clone()))
+            .spawn();
+        wait_for_relay_addr(&endpoint_a).await;
+        let a_id = endpoint_a.id().to_string();
+        let b_id = endpoint_b.id().to_string();
+        let mut rx_a = event_tx_a.subscribe();
+
+        // Unknown sender: text is persisted as a message request; a call
+        // invite is ignored.
+        mgr_b
+            .send_dm(&a_id, &DmMessage::CallInvite { ticket: "t".into() })
+            .await
+            .unwrap();
+        mgr_b
+            .send_dm(
+                &a_id,
+                &DmMessage::Text {
+                    content: "hello stranger".into(),
+                    timestamp: 1,
+                    id: Some("req-1".into()),
+                },
+            )
+            .await
+            .unwrap();
+        let received = timeout(Duration::from_secs(10), async {
+            loop {
+                match rx_a.recv().await {
+                    Ok(Event::CallInviteReceived { .. }) => panic!("non-contact invite must be ignored"),
+                    Ok(Event::DmReceived {
+                        is_request, stored, ..
+                    }) => break (is_request, stored),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("request delivered");
+        assert!(received.0, "isRequest");
+        assert_eq!(received.1.unwrap().id, "req-1");
+        let convs = mgr_a.storage().list_conversations().unwrap();
+        assert!(convs[0].is_request);
+
+        // Blocked: the DM connection is refused outright.
+        mgr_a.storage().set_contact_blocked(&b_id, true).unwrap();
+        mgr_b.disconnect_dm(&a_id).await;
+        let addr_a = iroh::EndpointAddr::new(endpoint_a.id())
+            .with_relay_url(node::RELAY_URL_PARSED.clone());
+        let conn = endpoint_b.connect(addr_a, node::NAFAQ_DM_ALPN).await.unwrap();
+        let reason = timeout(Duration::from_secs(10), conn.closed()).await.unwrap();
+        match reason {
+            ConnectionError::ApplicationClosed(close) => assert_eq!(close.reason.as_ref(), b"blocked"),
+            other => panic!("unexpected close {other:?}"),
+        }
+
+        router_a.shutdown().await.ok();
+        endpoint_b.close().await;
+        endpoint_a.close().await;
+    }
+
+    #[tokio::test]
+    async fn outbox_queues_offline_texts_and_flushes_when_the_peer_is_reachable() {
+        let _net = crate::test_support::network_permit().await;
+        let (event_tx_a, _) = broadcast::channel::<Event>(64);
+        let (audio_tx_a, _) = broadcast::channel::<AudioPacket>(8);
+        let (video_tx_a, _) = broadcast::channel::<VideoPacket>(8);
+        let mgr_a = Arc::new(test_manager(event_tx_a.clone(), audio_tx_a, video_tx_a));
+        let (event_tx_b, _) = broadcast::channel::<Event>(64);
+        let (audio_tx_b, _) = broadcast::channel::<AudioPacket>(8);
+        let (video_tx_b, _) = broadcast::channel::<VideoPacket>(8);
+        let mgr_b = test_manager(event_tx_b.clone(), audio_tx_b, video_tx_b);
+        let endpoint_a = node::create_test_endpoint().await.unwrap();
+        let endpoint_b = node::create_test_endpoint().await.unwrap();
+        mgr_a.set_endpoint(endpoint_a.clone());
+        mgr_b.set_endpoint(endpoint_b.clone());
+        let a_id = endpoint_a.id().to_string();
+        let b_id = endpoint_b.id().to_string();
+        trust(&mgr_a, &b_id);
+        trust(&mgr_b, &a_id);
+        let mut rx_b = event_tx_b.subscribe();
+
+        // A is not accepting DMs yet: B's text is persisted and queued.
+        let row = mgr_b.persist_outgoing_text(&a_id, "while you were away", None).unwrap();
+        assert_eq!(row.status, "sending");
+        assert!(mgr_b.deliver_stored_text(&row).await.is_err());
+        assert_eq!(mgr_b.storage().get_dm_message(&row.id).unwrap().unwrap().status, "queued");
+        timeout(Duration::from_secs(1), async {
+            loop {
+                if let Ok(Event::DmStatusChanged { id, status, .. }) = rx_b.recv().await {
+                    if id == row.id && status == "queued" {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("queued status emitted");
+
+        // A comes online; the flush delivers it and A's ack marks it delivered.
+        let router_a = Router::builder(endpoint_a.clone())
+            .accept(node::NAFAQ_DM_ALPN, NafaqDmProtocol::new(mgr_a.clone()))
+            .spawn();
+        wait_for_relay_addr(&endpoint_a).await;
+        let mut rx_a = event_tx_a.subscribe();
+        mgr_b.flush_outbox(&a_id).await;
+        timeout(Duration::from_secs(10), async {
+            loop {
+                if let Ok(Event::DmReceived {
+                    message: DmMessage::Text { content, .. },
+                    is_request,
+                    ..
+                }) = rx_a.recv().await
+                {
+                    assert!(!is_request, "B is a contact");
+                    if content == "while you were away" {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("queued text delivered after flush");
+        timeout(Duration::from_secs(10), async {
+            loop {
+                let status = mgr_b.storage().get_dm_message(&row.id).unwrap().unwrap().status;
+                if status == "delivered" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("ack marks the message delivered");
+        assert!(mgr_b.storage().list_pending_outbox(Some(&a_id)).unwrap().is_empty());
+        assert_eq!(mgr_a.storage().list_dm_messages(&b_id, 10).unwrap().len(), 1);
 
         router_a.shutdown().await.ok();
         endpoint_b.close().await;

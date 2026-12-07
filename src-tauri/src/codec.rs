@@ -29,6 +29,13 @@ impl AudioEncoder {
         let mut encoder = OpusEncoder::new(SAMPLE_RATE, CHANNELS, Application::Voip)?;
         encoder.set_inband_fec(true)?;
         encoder.set_packet_loss_perc(5)?;
+        // DTX: during silence the encoder emits tiny "nothing to send" frames
+        // (see `is_dtx_frame`) that the sender skips, so a muted-in-practice
+        // participant costs almost no bandwidth or receiver CPU.
+        encoder.set_dtx(true)?;
+        // 6 of 10: near-max quality for voice at a fraction of the CPU of the
+        // default 10 — matters on phones encoding every 20 ms.
+        encoder.set_complexity(6)?;
         Ok(Self {
             encoder,
             scratch: vec![0u8; MAX_OPUS_PACKET],
@@ -51,6 +58,12 @@ impl AudioEncoder {
             }
         }
     }
+}
+
+/// Opus DTX "no transmission" frames are at most 2 bytes; there is nothing
+/// worth sending in them.
+pub fn is_dtx_frame(encoded: &[u8]) -> bool {
+    encoded.len() <= 2
 }
 
 // ── Audio Decoder ────────────────────────────────────────────────────
@@ -95,6 +108,10 @@ pub struct VideoEncoder {
     /// the send-quality controller / a peer-requested cap).
     active_bitrate_bps: u32,
     active_fps: f32,
+    /// Rate requested via `set_runtime_rate` that the inner encoder couldn't
+    /// take yet (OpenH264 initializes lazily on the first frame and rejects
+    /// options before that); applied right after the next encode.
+    pending_rate: Option<(u32, f32)>,
 }
 
 impl VideoEncoder {
@@ -124,6 +141,7 @@ impl VideoEncoder {
             base_fps: fps,
             active_bitrate_bps: bitrate_bps,
             active_fps: fps,
+            pending_rate: None,
         })
     }
 
@@ -135,12 +153,56 @@ impl VideoEncoder {
         self.base_fps
     }
 
+    /// The rate in effect, or requested and applied on the next frame.
+    #[cfg(test)]
+    pub fn active_bitrate_bps(&self) -> u32 {
+        self.pending_rate.map_or(self.active_bitrate_bps, |(b, _)| b)
+    }
+
+    #[cfg(test)]
+    pub fn active_fps(&self) -> f32 {
+        self.pending_rate.map_or(self.active_fps, |(_, f)| f)
+    }
+
+    /// Builds a replacement encoder (new resolution and/or base profile) that
+    /// keeps running at the congestion-reduced rate `previous` was at, instead
+    /// of snapping back to the uncongested base until the next stats tick.
+    pub fn rebuilt_from(
+        previous: &VideoEncoder,
+        width: u32,
+        height: u32,
+        bitrate_bps: u32,
+        fps: f32,
+    ) -> anyhow::Result<Self> {
+        let mut encoder = Self::new_with_config(width, height, bitrate_bps, fps)?;
+        let (prev_bitrate, prev_fps) = previous
+            .pending_rate
+            .unwrap_or((previous.active_bitrate_bps, previous.active_fps));
+        let congested_bitrate = prev_bitrate < previous.base_bitrate_bps;
+        let congested_fps = prev_fps < previous.base_fps;
+        if congested_bitrate || congested_fps {
+            let bitrate = if congested_bitrate {
+                prev_bitrate.min(bitrate_bps)
+            } else {
+                bitrate_bps
+            };
+            let target_fps = if congested_fps {
+                prev_fps.min(fps)
+            } else {
+                fps
+            };
+            encoder.set_runtime_rate(bitrate, target_fps);
+        }
+        Ok(encoder)
+    }
+
     /// Retarget bitrate/frame rate in place. Unlike rebuilding the encoder
     /// this keeps the reference chain, so no forced keyframe is needed.
     /// Values are clamped to the base profile.
     pub fn set_runtime_rate(&mut self, bitrate_bps: u32, fps: f32) {
         let bitrate_bps = bitrate_bps.clamp(1, self.base_bitrate_bps);
         let fps = fps.clamp(1.0, self.base_fps);
+        self.pending_rate = None;
         if bitrate_bps != self.active_bitrate_bps {
             let mut info = openh264_sys2::SBitrateInfo {
                 iLayer: openh264_sys2::SPATIAL_LAYER_ALL,
@@ -161,7 +223,10 @@ impl VideoEncoder {
                 );
                 self.active_bitrate_bps = bitrate_bps;
             } else {
-                tracing::warn!("Failed to set encoder bitrate (rc={rc})");
+                // Not initialized yet (no frame encoded): retry after the
+                // next frame instead of silently running at the base rate.
+                tracing::debug!("Deferring encoder bitrate change (rc={rc})");
+                self.pending_rate = Some((bitrate_bps, fps));
             }
         }
         if (fps - self.active_fps).abs() > f32::EPSILON {
@@ -176,7 +241,8 @@ impl VideoEncoder {
             if rc == 0 {
                 self.active_fps = fps;
             } else {
-                tracing::warn!("Failed to set encoder frame rate (rc={rc})");
+                tracing::debug!("Deferring encoder frame rate change (rc={rc})");
+                self.pending_rate = Some((bitrate_bps, fps));
             }
         }
     }
@@ -218,20 +284,17 @@ impl VideoEncoder {
         let rgba_source = RgbaSliceU8::new(rgba, (width as usize, height as usize));
         let yuv = YUVBuffer::from_rgb_source(rgba_source);
 
-        match self.encoder.encode(&yuv) {
-            Ok(bitstream) => {
-                let data = bitstream.to_vec();
-                if data.is_empty() {
-                    None
-                } else {
-                    Some(data)
-                }
-            }
+        let encoded = match self.encoder.encode(&yuv) {
+            Ok(bitstream) => Some(bitstream.to_vec()).filter(|data| !data.is_empty()),
             Err(e) => {
                 tracing::warn!("H264 encode error: {e}");
                 None
             }
+        };
+        if let Some((bitrate, fps)) = self.pending_rate {
+            self.set_runtime_rate(bitrate, fps);
         }
+        encoded
     }
 }
 
@@ -301,7 +364,9 @@ pub fn encode_jpeg(rgba: &[u8], width: u32, height: u32, quality: u8) -> Option<
 
 pub fn is_keyframe(h264_data: &[u8]) -> bool {
     let mut i = 0;
-    while i + 4 < h264_data.len() {
+    // `i + 3 < len` so a 3-byte start code followed by the NAL header at the
+    // very end (`00 00 01 65`) is still seen.
+    while i + 3 < h264_data.len() {
         if h264_data[i] == 0 && h264_data[i + 1] == 0 {
             let header_idx = if h264_data[i + 2] == 1 {
                 i + 3
@@ -344,21 +409,17 @@ impl AudioCodecState {
 
 // ── VideoCodecState ─────────────────────────────────────────────────
 
+/// The shared outbound encoder. Inbound fallback decoders are owned by the
+/// per-peer workers in `media_pipeline`.
 pub struct VideoCodecState {
     pub encoder: tokio::sync::Mutex<Option<VideoEncoder>>,
-    pub decoders: tokio::sync::Mutex<HashMap<String, VideoDecoder>>,
 }
 
 impl VideoCodecState {
     pub fn new() -> Self {
         Self {
             encoder: tokio::sync::Mutex::new(None),
-            decoders: tokio::sync::Mutex::new(HashMap::new()),
         }
-    }
-
-    pub async fn remove_peer_decoders(&self, peer_id: &str) {
-        self.decoders.lock().await.remove(peer_id);
     }
 }
 
@@ -462,5 +523,49 @@ mod tests {
         // SPS NAL type 7 (not a keyframe itself)
         let sps = vec![0x00, 0x00, 0x00, 0x01, 0x67, 0x42];
         assert!(!is_keyframe(&sps));
+        // 3-byte start code with the IDR header as the very last byte.
+        assert!(is_keyframe(&[0x00, 0x00, 0x01, 0x65]));
+        assert!(is_keyframe(&[0x00, 0x00, 0x00, 0x01, 0x65]));
+        assert!(!is_keyframe(&[0x00, 0x00, 0x01]));
+    }
+
+    #[test]
+    fn rebuilt_encoder_keeps_congestion_reduced_rate() {
+        let mut enc = VideoEncoder::new_with_config(320, 240, 400_000, 12.0).unwrap();
+        enc.set_runtime_rate(120_000, 6.0);
+        // Resolution change, same base profile: stays congested.
+        let rebuilt = VideoEncoder::rebuilt_from(&enc, 640, 360, 400_000, 12.0).unwrap();
+        assert_eq!(rebuilt.active_bitrate_bps(), 120_000);
+        assert_eq!(rebuilt.active_fps(), 6.0);
+        assert_eq!(rebuilt.base_bitrate_bps(), 400_000);
+        // A lower new base caps the carried-over rate.
+        let lower = VideoEncoder::rebuilt_from(&enc, 320, 240, 100_000, 12.0).unwrap();
+        assert_eq!(lower.active_bitrate_bps(), 100_000);
+        // An uncongested encoder rebuilds at its new base.
+        let healthy = VideoEncoder::new_with_config(320, 240, 400_000, 12.0).unwrap();
+        let fresh = VideoEncoder::rebuilt_from(&healthy, 320, 240, 250_000, 10.0).unwrap();
+        assert_eq!(fresh.active_bitrate_bps(), 250_000);
+        assert_eq!(fresh.active_fps(), 10.0);
+        // The deferred rate lands on the real encoder once it has a frame.
+        let mut rebuilt = rebuilt;
+        let rgba = vec![128u8; 640 * 360 * 4];
+        assert!(rebuilt.encode(&rgba, 640, 360, true).is_some());
+        assert_eq!(rebuilt.pending_rate, None);
+        assert_eq!(rebuilt.active_bitrate_bps, 120_000);
+        assert_eq!(rebuilt.active_fps, 6.0);
+    }
+
+    #[test]
+    fn opus_encoder_has_dtx_and_detects_silence_frames() {
+        let mut enc = AudioEncoder::new().unwrap();
+        let silence = vec![0i16; OPUS_FRAME_SIZE];
+        // After a few frames of digital silence DTX kicks in.
+        let mut saw_dtx = false;
+        for _ in 0..30 {
+            if let Some(frame) = enc.encode(&silence) {
+                saw_dtx |= is_dtx_frame(&frame);
+            }
+        }
+        assert!(saw_dtx);
     }
 }

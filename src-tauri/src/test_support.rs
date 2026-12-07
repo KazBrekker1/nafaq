@@ -6,14 +6,18 @@ use std::time::Duration;
 use anyhow::Result;
 use iroh::protocol::Router;
 use iroh::{Endpoint, SecretKey};
-use iroh_gossip::net::Gossip;
+use iroh_gossip::Gossip;
 use tokio::sync::{broadcast, Mutex};
 
+use crate::blobs::BlobsService;
 use crate::connection::ConnectionManager;
-use crate::messages::{AudioPacket, ControlAction, Event, VideoPacket};
+use crate::events::EventBus;
+use crate::messages::{AudioPacket, Event, VideoPacket};
 use crate::node;
 use crate::presence::PresenceManager;
 use crate::protocol::{NafaqDmProtocol, NafaqProtocol};
+use crate::runtime::{spawn_internal_dispatcher, DispatcherDeps};
+use crate::storage::Storage;
 
 /// A self-contained nafaq node: endpoint, connection manager, presence manager,
 /// router with all three ALPNs (call, DM, gossip), and the event broadcast
@@ -31,6 +35,8 @@ pub struct TestNode {
     pub router: Router,
     pub event_tx: broadcast::Sender<Event>,
     pub secret_key: SecretKey,
+    pub storage: Storage,
+    pub blobs: BlobsService,
     /// Mirrors `AppState::latest_ticket` — the ticket this node hands out
     /// when it acts as a call host. Set it via [`TestNode::create_call_ticket`].
     pub latest_ticket: Arc<Mutex<Option<String>>>,
@@ -43,71 +49,59 @@ impl TestNode {
     }
 
     pub async fn with_key(secret_key: SecretKey) -> Result<Self> {
+        Self::with_key_and_storage(secret_key, Storage::open_in_memory()?).await
+    }
+
+    /// `storage` survives a simulated restart when the caller reuses it.
+    pub async fn with_key_and_storage(secret_key: SecretKey, storage: Storage) -> Result<Self> {
         let node::NafaqEndpoint {
             endpoint,
             address_lookup,
         } = node::create_endpoint_with_key(secret_key.clone()).await?;
+        node::wait_until_home_relay(&endpoint).await;
 
-        let (event_tx, _) = broadcast::channel::<Event>(256);
+        let (event_tx, _) = broadcast::channel::<Event>(crate::events::UI_EVENT_CAPACITY);
+        let (bus, internal_rx) = EventBus::with_ui(event_tx.clone());
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
 
         let latest_ticket = Arc::new(Mutex::new(None));
         let mgr = Arc::new(ConnectionManager::new(
-            event_tx.clone(),
+            bus.clone(),
             audio_tx,
             video_tx,
             latest_ticket.clone(),
+            storage.clone(),
         ));
         mgr.set_endpoint(endpoint.clone());
 
         let gossip = Gossip::builder().spawn(endpoint.clone());
         let presence = Arc::new(PresenceManager::new(
             gossip.clone(),
-            endpoint.id(),
-            event_tx.clone(),
+            secret_key.clone(),
+            bus.clone(),
             address_lookup,
         ));
         mgr.set_presence(presence.clone());
 
+        let blobs = BlobsService::open_mem();
         let router = Router::builder(endpoint.clone())
             .accept(node::NAFAQ_ALPN, NafaqProtocol::new(mgr.clone()))
             .accept(node::NAFAQ_DM_ALPN, NafaqDmProtocol::new(mgr.clone()))
             .accept(iroh_gossip::ALPN, gossip)
+            .accept(iroh_blobs::ALPN, blobs.protocol())
             .spawn();
 
-        // Mirrors the control dispatcher `lib.rs` spawns in `.setup()`: turns
-        // a received PeerAnnounce into the mesh auto-dial/relay in
-        // `ConnectionManager::handle_peer_announce`, and re-announces this
-        // node to already-connected peers whenever its own ticket refreshes.
-        // Inert for tests that never call `create_call_ticket` (no DM/presence
-        // scenario test does), so this is safe to run unconditionally.
-        let control_mgr = mgr.clone();
-        let mut control_rx = event_tx.subscribe();
-        tokio::spawn(async move {
-            loop {
-                match control_rx.recv().await {
-                    Ok(Event::ControlReceived {
-                        peer_id,
-                        action:
-                            ControlAction::PeerAnnounce {
-                                peer_id: announced_id,
-                                ticket,
-                            },
-                    }) => {
-                        control_mgr
-                            .handle_peer_announce(&peer_id, announced_id, ticket)
-                            .await;
-                    }
-                    Ok(Event::TicketRefreshed { ticket }) => {
-                        control_mgr.send_self_announce_to_all(ticket).await;
-                    }
-                    Ok(_) => {}
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        });
+        // The same internal dispatcher production runs (runtime.rs): mesh
+        // announces, ticket re-announce, outbox flush.
+        spawn_internal_dispatcher(
+            internal_rx,
+            DispatcherDeps {
+                conn_manager: mgr.clone(),
+                media_ws: None,
+                audio_codec: None,
+            },
+        );
 
         Ok(Self {
             endpoint,
@@ -116,12 +110,28 @@ impl TestNode {
             router,
             event_tx,
             secret_key,
+            storage,
+            blobs,
             latest_ticket,
         })
     }
 
     pub fn node_id_str(&self) -> String {
         self.endpoint.id().to_string()
+    }
+
+    /// Trusts `peer_id` (adds it as a contact in this node's storage).
+    pub fn add_contact(&self, peer_id: &str) {
+        self.storage
+            .upsert_contact(&crate::messages::Contact {
+                node_id: peer_id.to_string(),
+                display_name: peer_id[..8].to_string(),
+                added_at: 0,
+                last_seen: 0,
+                source: crate::messages::ContactSource::Manual,
+                blocked: false,
+            })
+            .expect("contact upsert");
     }
 
     /// Mirrors `commands::create_call`: declares this node ready to accept
@@ -147,7 +157,7 @@ impl TestNode {
         if latest_ticket.as_deref() != Some(ticket.as_str()) {
             *latest_ticket = Some(ticket.clone());
             drop(latest_ticket);
-            let _ = self.event_tx.send(Event::TicketRefreshed {
+            self.mgr.event_bus().send(Event::TicketRefreshed {
                 ticket: ticket.clone(),
             });
         }
@@ -161,6 +171,21 @@ impl TestNode {
         let _ = self.router.shutdown().await;
         self.endpoint.close().await;
     }
+}
+
+/// Tests that talk to the real project relay open several endpoints each;
+/// with libtest's default parallelism the relay sees dozens of fresh
+/// endpoints at once and tests time out waiting for relay addresses. Every
+/// relay-using test holds one of these permits for its duration.
+const MAX_CONCURRENT_NETWORK_TESTS: usize = 3;
+static NETWORK_TEST_PERMITS: std::sync::LazyLock<tokio::sync::Semaphore> =
+    std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_NETWORK_TESTS));
+
+pub async fn network_permit() -> tokio::sync::SemaphorePermit<'static> {
+    NETWORK_TEST_PERMITS
+        .acquire()
+        .await
+        .expect("network test semaphore is never closed")
 }
 
 /// Wait for an event matching `pred` on `rx`. Returns `Some(event)` if one

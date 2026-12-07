@@ -7,9 +7,12 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 /// Creates and configures an Iroh endpoint for the nafaq protocol.
-/// v2: one QUIC uni-stream per video frame (see video_transport.rs). Not
-/// wire-compatible with v1 video, hence the bump.
-pub const NAFAQ_ALPN: &[u8] = b"nafaq/call/2";
+/// v2: one QUIC uni-stream per video frame (see video_transport.rs).
+/// v3: every connection starts with a mandatory `CallAuth` frame proving
+/// possession of the call's room secret (see call_auth.rs).
+pub const NAFAQ_ALPN: &[u8] = b"nafaq/call/3";
+/// Iroh minor version this build links against (Cargo.toml `iroh`).
+pub const IROH_VERSION: &str = "1.6";
 pub const NAFAQ_DM_ALPN: &[u8] = b"nafaq/dm/1";
 pub const RELAY_URL: &str = "https://iroh-relay.sanad.ink";
 pub static RELAY_URL_PARSED: LazyLock<RelayUrl> =
@@ -84,9 +87,29 @@ pub async fn create_endpoint_with_key(secret_key: SecretKey) -> Result<NafaqEndp
 
 #[cfg(test)]
 pub async fn create_test_endpoint() -> Result<Endpoint> {
-    Ok(create_endpoint_with_key(SecretKey::generate())
+    let endpoint = create_endpoint_with_key(SecretKey::generate())
         .await?
-        .endpoint)
+        .endpoint;
+    wait_until_home_relay(&endpoint).await;
+    Ok(endpoint)
+}
+
+/// Tests dial peers by bare id + relay URL, which only works once the peer
+/// is registered at the relay; production tolerates a slow relay, tests
+/// shouldn't race it.
+#[cfg(test)]
+pub async fn wait_until_home_relay(endpoint: &Endpoint) {
+    let _ = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if endpoint.addr().addrs.iter().any(|a| a.is_relay()) {
+                if tokio::time::timeout(Duration::from_secs(5), endpoint.online()).await.is_ok() {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
 }
 
 /// Generate a shareable ticket string from the endpoint's current address.
@@ -106,7 +129,7 @@ pub async fn generate_ticket_when_online(endpoint: &Endpoint) -> Result<String> 
         })?;
 
     let addr = endpoint.addr();
-    if addr.addrs.is_empty() {
+    if !crate::relay::ticket_available(&addr) {
         anyhow::bail!(
             "Relay is not publishing a dialable address yet for {RELAY_URL}. Retry in a moment."
         );
@@ -160,6 +183,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_create_endpoint() {
+        let _net = crate::test_support::network_permit().await;
         let endpoint = create_test_endpoint().await.unwrap();
         let id = endpoint.id();
         assert!(!id.to_string().is_empty());
@@ -168,6 +192,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ticket_roundtrip() {
+        let _net = crate::test_support::network_permit().await;
         let endpoint = create_test_endpoint().await.unwrap();
         let ticket_str = generate_ticket(&endpoint);
         assert!(!ticket_str.is_empty());
@@ -178,6 +203,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_generate_ticket_when_online() {
+        let _net = crate::test_support::network_permit().await;
         let endpoint = create_test_endpoint().await.unwrap();
         let ticket_str = wait_for_online_ticket(&endpoint).await;
         let ticket = parse_ticket(&ticket_str).unwrap();

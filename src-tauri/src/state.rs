@@ -1,44 +1,117 @@
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
 
-use iroh::protocol::Router;
-use tauri::ipc::{Channel, InvokeResponseBody};
-use tokio::sync::broadcast;
-use tokio::sync::Mutex;
+use iroh::SecretKey;
+use tokio::sync::RwLock;
 
 use crate::codec::{AudioCodecState, VideoCodecState};
-use crate::connection::ConnectionManager;
 use crate::identity::IdentityStatus;
-use crate::messages::{AudioPacket, Event, MediaSessionProfile, RelayStatusKind, VideoPacket};
-use crate::presence::PresenceManager;
+use crate::media_ws::MediaWsServer;
+use crate::runtime::{NodeHandles, NodeRuntime, RuntimeDeps};
+use crate::storage::Storage;
 
+/// The running network node, if any. `None` while identity recovery is
+/// pending (or between a stop and a restart).
+pub type SharedRuntime = Arc<RwLock<Option<NodeRuntime>>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentityPhase {
+    Ready,
+    NeedsRecovery,
+}
+
+/// What the app currently knows about its node identity.
 #[derive(Clone)]
-pub struct MediaBridgeRegistration {
-    pub profile: MediaSessionProfile,
-    pub audio_channel: Option<Channel<InvokeResponseBody>>,
-    pub video_channel: Option<Channel<InvokeResponseBody>>,
-    pub webcodecs_active: bool,
+pub struct IdentityRuntimeState {
+    pub phase: IdentityPhase,
+    pub node_id: Option<String>,
+    pub expected_node_id: Option<String>,
+    pub storage_backend: Option<String>,
+    pub reason: Option<String>,
+    /// Kept for `export_identity_backup`. Never serialized.
+    pub secret_key: Option<SecretKey>,
+    /// Legacy status surfaced in `get_settings().identityStatus`.
+    pub legacy_status: IdentityStatus,
 }
 
-#[derive(Default)]
-pub struct MediaBridgeState {
-    pub current: Arc<Mutex<Option<MediaBridgeRegistration>>>,
+impl IdentityRuntimeState {
+    pub fn ready(secret_key: SecretKey, backend: &str, legacy_status: IdentityStatus) -> Self {
+        let node_id = secret_key.public().to_string();
+        Self {
+            phase: IdentityPhase::Ready,
+            node_id: Some(node_id.clone()),
+            expected_node_id: Some(node_id),
+            storage_backend: Some(backend.to_string()),
+            reason: None,
+            secret_key: Some(secret_key),
+            legacy_status,
+        }
+    }
+
+    pub fn needs_recovery(reason: String, expected_node_id: Option<String>) -> Self {
+        Self {
+            phase: IdentityPhase::NeedsRecovery,
+            node_id: None,
+            expected_node_id,
+            storage_backend: None,
+            reason: Some(reason),
+            secret_key: None,
+            legacy_status: IdentityStatus::ResetRequired,
+        }
+    }
 }
 
-#[allow(dead_code)]
 pub struct AppState {
-    pub endpoint: iroh::Endpoint,
-    pub router: Router,
-    pub conn_manager: Arc<ConnectionManager>,
-    pub event_tx: broadcast::Sender<Event>,
-    pub audio_media_tx: broadcast::Sender<AudioPacket>,
-    pub video_media_tx: broadcast::Sender<VideoPacket>,
+    pub storage: Storage,
     pub audio_codec: Arc<AudioCodecState>,
     pub video_codec: Arc<VideoCodecState>,
-    pub video_runtime: tokio::runtime::Handle,
-    pub identity_status: IdentityStatus,
-    pub latest_ticket: Arc<Mutex<Option<String>>>,
-    pub relay_status: Arc<Mutex<RelayStatusKind>>,
-    pub presence: Arc<PresenceManager>,
-    /// Serializes read-modify-write of the contacts store (add/remove_contact).
-    pub contacts_lock: Mutex<()>,
+    /// Dedicated runtime for CPU-heavy video work. Owned here (taken and shut
+    /// down on exit) instead of being leaked.
+    pub video_runtime: StdMutex<Option<tokio::runtime::Runtime>>,
+    pub media_ws: Arc<MediaWsServer>,
+    pub identity_state: Arc<RwLock<IdentityRuntimeState>>,
+    pub runtime: SharedRuntime,
+    /// What a (re)started node runtime plugs into.
+    pub runtime_deps: RuntimeDeps,
+    pub app_data_dir: PathBuf,
+    /// Serializes identity changes (import/reset) and node restarts.
+    pub identity_lock: tokio::sync::Mutex<()>,
+    /// True while a node runtime is being started (boot or restart).
+    pub node_starting: Arc<AtomicBool>,
+}
+
+/// How long an action command waits for a node that is still starting.
+const NODE_START_WAIT: Duration = Duration::from_secs(25);
+
+impl AppState {
+    /// Handles of the running node right now, without waiting.
+    pub async fn node_now(&self) -> Option<NodeHandles> {
+        self.runtime.read().await.as_ref().map(|rt| rt.handles.clone())
+    }
+
+    pub fn node_is_starting(&self) -> bool {
+        self.node_starting.load(Ordering::Acquire)
+    }
+
+    /// Handles of the running node, cloned out so no lock is held across the
+    /// caller's awaits. If the node is still starting (app just launched, or
+    /// restarting after an identity change) this waits for it, bounded.
+    pub async fn node(&self) -> Result<NodeHandles, String> {
+        let deadline = tokio::time::Instant::now() + NODE_START_WAIT;
+        loop {
+            if let Some(node) = self.node_now().await {
+                return Ok(node);
+            }
+            if !self.node_is_starting() || tokio::time::Instant::now() >= deadline {
+                return Err(
+                    "Networking is not running (identity recovery required or node failed to start)"
+                        .to_string(),
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
 }

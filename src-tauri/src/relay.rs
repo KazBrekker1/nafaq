@@ -1,11 +1,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use iroh::{Endpoint, EndpointAddr};
+use iroh::{Endpoint, EndpointAddr, TransportAddr};
 use iroh_tickets::endpoint::EndpointTicket;
 use iroh_tickets::Ticket;
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::{Mutex, Notify};
 
+use crate::events::EventBus;
 use crate::messages::{Event, RelayStatusKind};
 use crate::node;
 
@@ -14,15 +15,20 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(15);
 const INITIAL_RETRY_BACKOFF: Duration = Duration::from_secs(2);
 const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(60);
 
+/// A ticket is only worth handing out once it carries a relay address: local
+/// interface addresses alone are undialable for anyone outside our LAN.
 pub fn ticket_available(addr: &EndpointAddr) -> bool {
-    !addr.addrs.is_empty()
+    addr.addrs
+        .iter()
+        .any(|transport| matches!(transport, TransportAddr::Relay(_)))
 }
 
 pub async fn monitor_relay(
     endpoint: Endpoint,
     latest_ticket: Arc<Mutex<Option<String>>>,
     relay_status: Arc<Mutex<RelayStatusKind>>,
-    event_tx: broadcast::Sender<Event>,
+    event_tx: EventBus,
+    retry_notify: Arc<Notify>,
 ) {
     let node_id = endpoint.id().to_string();
     let mut consecutive_failures = 0_u32;
@@ -95,6 +101,10 @@ pub async fn monitor_relay(
 
         tokio::select! {
             _ = tokio::time::sleep(sleep_for) => {}
+            // `retry_relay`: the user asked to retry now, so skip the backoff.
+            _ = retry_notify.notified() => {
+                retry_backoff = INITIAL_RETRY_BACKOFF;
+            }
             _ = endpoint.closed() => {
                 clear_ticket(&latest_ticket).await;
                 publish_status(
@@ -130,7 +140,7 @@ async fn check_relay(endpoint: &Endpoint) -> Result<String, String> {
 
 async fn refresh_ticket(
     latest_ticket: &Arc<Mutex<Option<String>>>,
-    event_tx: &broadcast::Sender<Event>,
+    event_tx: &EventBus,
     ticket: String,
 ) {
     let mut current = latest_ticket.lock().await;
@@ -150,7 +160,7 @@ async fn clear_ticket(latest_ticket: &Arc<Mutex<Option<String>>>) {
 
 async fn publish_status(
     relay_status: &Arc<Mutex<RelayStatusKind>>,
-    event_tx: &broadcast::Sender<Event>,
+    event_tx: &EventBus,
     node_id: &str,
     status: RelayStatusKind,
     ticket_available: bool,
@@ -176,7 +186,7 @@ async fn publish_status(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iroh::{EndpointAddr, SecretKey, TransportAddr};
+    use iroh::{EndpointAddr, SecretKey};
 
     fn public_key() -> iroh::PublicKey {
         SecretKey::generate().public()
@@ -196,9 +206,37 @@ mod tests {
     }
 
     #[test]
-    fn ticket_available_with_ip_address() {
+    fn ticket_unavailable_with_only_local_ip_addresses() {
         let socket_addr = "127.0.0.1:12345".parse().unwrap();
-        let addr = EndpointAddr::from_parts(public_key(), [TransportAddr::Ip(socket_addr)]);
+        let lan_addr = "192.168.1.20:4433".parse().unwrap();
+        let addr = EndpointAddr::from_parts(
+            public_key(),
+            [TransportAddr::Ip(socket_addr), TransportAddr::Ip(lan_addr)],
+        );
+        assert!(!ticket_available(&addr));
+    }
+
+    #[test]
+    fn ticket_available_with_relay_and_ip_addresses() {
+        let relay_url = node::RELAY_URL.parse().unwrap();
+        let socket_addr = "127.0.0.1:12345".parse().unwrap();
+        let addr = EndpointAddr::from_parts(
+            public_key(),
+            [TransportAddr::Ip(socket_addr), TransportAddr::Relay(relay_url)],
+        );
         assert!(ticket_available(&addr));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retry_notify_wakes_a_backoff_sleep_immediately() {
+        // Mirrors the select! in monitor_relay: a pending notify_one permit
+        // must cut a long backoff short.
+        let notify = Arc::new(Notify::new());
+        notify.notify_one();
+        let woke_early = tokio::select! {
+            _ = tokio::time::sleep(MAX_RETRY_BACKOFF) => false,
+            _ = notify.notified() => true,
+        };
+        assert!(woke_early);
     }
 }

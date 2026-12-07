@@ -18,6 +18,7 @@ use crate::test_support::{wait_for_event, TestNode};
 /// both apps are open."
 #[tokio::test]
 async fn presence_neighbor_up_within_60s_after_tracking_contact() {
+    let _net = crate::test_support::network_permit().await;
     let a = TestNode::new().await.expect("create A");
     let b = TestNode::new().await.expect("create B");
 
@@ -66,6 +67,7 @@ async fn presence_neighbor_up_within_60s_after_tracking_contact() {
 /// The five phases mirror the user-visible flow exactly.
 #[tokio::test]
 async fn dm_survives_peer_restart_with_persistent_identity() {
+    let _net = crate::test_support::network_permit().await;
     // ── Phase 1: bring up both nodes ───────────────────────────────────
     let a = TestNode::new().await.expect("create A");
     let b = TestNode::new().await.expect("create B");
@@ -106,6 +108,7 @@ async fn dm_survives_peer_restart_with_persistent_identity() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &a_id && content == "before_restart"
         )
     })
@@ -172,6 +175,7 @@ async fn dm_survives_peer_restart_with_persistent_identity() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &a_id && content == "after_restart"
         )
     })
@@ -190,6 +194,7 @@ async fn dm_survives_peer_restart_with_persistent_identity() {
 /// `connect_dm` from both sides through the recovered presence path.
 #[tokio::test]
 async fn bidirectional_dms_survive_b_restart() {
+    let _net = crate::test_support::network_permit().await;
     let a = TestNode::new().await.expect("create A");
     let b = TestNode::new().await.expect("create B");
     let a_id = a.node_id_str();
@@ -228,6 +233,7 @@ async fn bidirectional_dms_survive_b_restart() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &a_id && content == "a_before"
         )
     })
@@ -249,6 +255,7 @@ async fn bidirectional_dms_survive_b_restart() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &b_id && content == "b_before"
         )
     })
@@ -286,6 +293,7 @@ async fn bidirectional_dms_survive_b_restart() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &a_id && content == "a_after"
         )
     })
@@ -308,6 +316,7 @@ async fn bidirectional_dms_survive_b_restart() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &b_id && content == "b_after"
         )
     })
@@ -322,6 +331,7 @@ async fn bidirectional_dms_survive_b_restart() {
 /// asymmetric bugs in the inbound/outbound DM accept logic.
 #[tokio::test]
 async fn dm_survives_local_restart() {
+    let _net = crate::test_support::network_permit().await;
     let a = TestNode::new().await.expect("create A");
     let b = TestNode::new().await.expect("create B");
     let a_id = a.node_id_str();
@@ -358,6 +368,7 @@ async fn dm_survives_local_restart() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &a_id && content == "before"
         )
     })
@@ -398,6 +409,7 @@ async fn dm_survives_local_restart() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &a_id && content == "after"
         )
     })
@@ -410,6 +422,7 @@ async fn dm_survives_local_restart() {
 
 #[tokio::test]
 async fn simultaneous_first_dms_are_delivered_from_blank_state() {
+    let _net = crate::test_support::network_permit().await;
     let a = TestNode::new().await.expect("create A");
     let b = TestNode::new().await.expect("create B");
     let a_id = a.node_id_str();
@@ -472,6 +485,7 @@ async fn simultaneous_first_dms_are_delivered_from_blank_state() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &a_id && content == "a_first"
         )
     })
@@ -483,6 +497,7 @@ async fn simultaneous_first_dms_are_delivered_from_blank_state() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &b_id && content == "b_first"
         )
     })
@@ -495,6 +510,7 @@ async fn simultaneous_first_dms_are_delivered_from_blank_state() {
 
 #[tokio::test]
 async fn multiple_sequential_dms_preserve_order_over_existing_dm_connection() {
+    let _net = crate::test_support::network_permit().await;
     let a = TestNode::new().await.expect("create A");
     let b = TestNode::new().await.expect("create B");
     let a_id = a.node_id_str();
@@ -530,6 +546,7 @@ async fn multiple_sequential_dms_preserve_order_over_existing_dm_connection() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &a_id && content == "warmup"
         )
     })
@@ -555,6 +572,7 @@ async fn multiple_sequential_dms_preserve_order_over_existing_dm_connection() {
                 Event::DmReceived {
                     peer_id,
                     message: DmMessage::Text { content: received, .. },
+                    ..
                 } if peer_id == &a_id && received == content
             )
         })
@@ -578,6 +596,7 @@ async fn multiple_sequential_dms_preserve_order_over_existing_dm_connection() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &b_id && content == "ack"
         )
     })
@@ -590,6 +609,7 @@ async fn multiple_sequential_dms_preserve_order_over_existing_dm_connection() {
 
 #[tokio::test]
 async fn simultaneous_first_dm_burst_continues_after_duplicate_resolution() {
+    let _net = crate::test_support::network_permit().await;
     let a = TestNode::new().await.expect("create A");
     let b = TestNode::new().await.expect("create B");
     let a_id = a.node_id_str();
@@ -650,6 +670,7 @@ async fn simultaneous_first_dm_burst_continues_after_duplicate_resolution() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &a_id && content == "a_first_burst"
         )
     })
@@ -660,6 +681,7 @@ async fn simultaneous_first_dm_burst_continues_after_duplicate_resolution() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &b_id && content == "b_first_burst"
         )
     })
@@ -700,6 +722,7 @@ async fn simultaneous_first_dm_burst_continues_after_duplicate_resolution() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &a_id && content == "a_follow_up"
         )
     })
@@ -710,6 +733,7 @@ async fn simultaneous_first_dm_burst_continues_after_duplicate_resolution() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &b_id && content == "b_follow_up"
         )
     })
@@ -724,6 +748,7 @@ async fn simultaneous_first_dm_burst_continues_after_duplicate_resolution() {
 
 #[tokio::test]
 async fn peer_restart_emits_presence_cycle_and_dms_resume() {
+    let _net = crate::test_support::network_permit().await;
     let a = TestNode::new().await.expect("create A");
     let b = TestNode::new().await.expect("create B");
     let a_id = a.node_id_str();
@@ -783,6 +808,7 @@ async fn peer_restart_emits_presence_cycle_and_dms_resume() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &a_id && content == "a_after_presence_cycle"
         )
     })
@@ -806,6 +832,7 @@ async fn peer_restart_emits_presence_cycle_and_dms_resume() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &b_id && content == "b_after_presence_cycle"
         )
     })
@@ -818,6 +845,7 @@ async fn peer_restart_emits_presence_cycle_and_dms_resume() {
 
 #[tokio::test]
 async fn failed_dm_while_peer_offline_recovers_after_rejoin() {
+    let _net = crate::test_support::network_permit().await;
     let a = TestNode::new().await.expect("create A");
     let b = TestNode::new().await.expect("create B");
     let a_id = a.node_id_str();
@@ -895,6 +923,7 @@ async fn failed_dm_while_peer_offline_recovers_after_rejoin() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &a_id && content == "sent_after_rejoin"
         )
     })
@@ -907,6 +936,7 @@ async fn failed_dm_while_peer_offline_recovers_after_rejoin() {
 
 #[tokio::test]
 async fn untracking_contact_during_active_dm_keeps_dm_usable() {
+    let _net = crate::test_support::network_permit().await;
     let a = TestNode::new().await.expect("create A");
     let b = TestNode::new().await.expect("create B");
     let a_id = a.node_id_str();
@@ -941,6 +971,7 @@ async fn untracking_contact_during_active_dm_keeps_dm_usable() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &a_id && content == "before_untrack"
         )
     })
@@ -978,6 +1009,7 @@ async fn untracking_contact_during_active_dm_keeps_dm_usable() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &a_id && content == "after_untrack"
         )
     })
@@ -1000,6 +1032,7 @@ async fn untracking_contact_during_active_dm_keeps_dm_usable() {
             Event::DmReceived {
                 peer_id,
                 message: DmMessage::Text { content, .. },
+                ..
             } if peer_id == &b_id && content == "reply_after_untrack"
         )
     })
@@ -1010,99 +1043,106 @@ async fn untracking_contact_during_active_dm_keeps_dm_usable() {
     b.shutdown_graceful().await;
 }
 
+/// End-to-end blob file transfer between two real nodes: A offers a file
+/// over DM, B accepts and fetches it over iroh-blobs, saves it without
+/// clobbering an existing file, and A learns it completed via `FileAck`.
+/// A second offer is declined and A sees it rejected under the real id.
 #[tokio::test]
-async fn interrupted_file_transfer_cleans_up_and_later_dms_work() {
+async fn blob_file_offer_accept_and_reject_between_contacts() {
+    let _net = crate::test_support::network_permit().await;
     let a = TestNode::new().await.expect("create A");
     let b = TestNode::new().await.expect("create B");
     let a_id = a.node_id_str();
     let b_id = b.node_id_str();
+    a.add_contact(&b_id);
+    b.add_contact(&a_id);
 
     let mut rx_a = a.event_tx.subscribe();
     let mut rx_b = b.event_tx.subscribe();
 
-    a.presence.track_contact(&b_id).await.unwrap();
-    b.presence.track_contact(&a_id).await.unwrap();
-    wait_for_event(&mut rx_a, Duration::from_secs(60), |e| {
-        matches!(e,
-            Event::PresenceChanged { peer_id, online: true } if peer_id == &b_id
-        )
+    let payload: Vec<u8> = (0..200_000u32).map(|n| (n % 241) as u8).collect();
+    let (hash, size) = a.blobs.import_bytes(payload.clone()).await.unwrap();
+    let offered = crate::commands::offer_file(&a.mgr, &b_id, "report.pdf".into(), hash, size, None)
+        .await
+        .expect("A offers the file");
+
+    let offer = wait_for_event(&mut rx_b, Duration::from_secs(30), |e| {
+        matches!(e, Event::DmFileOffered { peer_id, file_id, .. } if peer_id == &a_id && file_id == &offered.id)
     })
     .await
-    .expect("A never saw B online before interrupted transfer");
+    .expect("B never saw the offer");
+    let Event::DmFileOffered { message, .. } = offer else { unreachable!() };
+    assert_eq!(message.status, "offered");
+    assert_eq!(message.file_size, Some(size));
 
-    // Only saved contacts may send files (mirrors the contacts store).
-    b.mgr.add_contact(&a_id).unwrap();
+    let out_dir = std::env::temp_dir().join(format!("nafaq-scenario-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&out_dir).unwrap();
+    std::fs::write(out_dir.join("report.pdf"), b"existing").unwrap();
 
-    let file_id = "interrupted-large-transfer".to_string();
-    let chunk = vec![7u8; 128 * 1024];
-    a.mgr
-        .ensure_dm_connected(&b_id)
-        .await
-        .expect("A could not establish DM before interrupted transfer");
-    a.mgr
-        .send_dm_frame_strict(
-            &b_id,
-            &DmMessage::FileStart {
-                name: "interrupted.bin".into(),
-                size: (chunk.len() * 2) as u64,
-                id: file_id.clone(),
-            },
-        )
-        .await
-        .expect("FileStart send failed");
-    a.mgr
-        .send_dm_frame_strict(
-            &b_id,
-            &DmMessage::FileChunk {
-                id: file_id.clone(),
-                offset: 0,
-                data: chunk,
-            },
-        )
-        .await
-        .expect("FileChunk send failed");
+    let accepted = crate::commands::begin_file_accept(&b.storage, &a_id, &offered.id).unwrap();
+    let saved = crate::commands::download_offered_file(
+        &b.mgr,
+        &b.blobs,
+        &b.endpoint,
+        accepted,
+        std::slice::from_ref(&out_dir),
+    )
+    .await
+    .expect("B downloads the file");
+    assert_eq!(saved.file_name().unwrap(), "report (1).pdf");
+    assert_eq!(std::fs::read(&saved).unwrap(), payload);
+    assert_eq!(std::fs::read(out_dir.join("report.pdf")).unwrap(), b"existing");
+    let row = b.storage.get_dm_message(&offered.id).unwrap().unwrap();
+    assert_eq!(row.status, "completed");
+    assert_eq!(row.local_path.as_deref(), Some(saved.to_string_lossy().as_ref()));
+    wait_for_event(&mut rx_b, Duration::from_secs(5), |e| {
+        matches!(e, Event::DmFileProgress { file_id, received, total, .. }
+            if file_id == &offered.id && *received == size && *total == size)
+    })
+    .await
+    .expect("final progress event");
 
+    wait_for_event(&mut rx_a, Duration::from_secs(30), |e| {
+        matches!(e, Event::DmFileCompleted { peer_id, file_id } if peer_id == &b_id && file_id == &offered.id)
+    })
+    .await
+    .expect("A never learned the file completed");
+    assert_eq!(
+        a.storage.get_dm_message(&offered.id).unwrap().unwrap().status,
+        "completed"
+    );
+
+    // Second offer: declined.
+    let (hash2, size2) = a.blobs.import_bytes(b"tiny".to_vec()).await.unwrap();
+    let declined = crate::commands::offer_file(&a.mgr, &b_id, "tiny.txt".into(), hash2, size2, None)
+        .await
+        .unwrap();
     wait_for_event(&mut rx_b, Duration::from_secs(30), |e| {
-        matches!(e,
-            Event::DmFileProgress { peer_id, file_id: seen_id, received }
-                if peer_id == &a_id && seen_id == &file_id && *received == 128 * 1024
-        )
+        matches!(e, Event::DmFileOffered { file_id, .. } if file_id == &declined.id)
     })
     .await
-    .expect("B never observed partial file progress before interruption");
-
-    a.mgr.disconnect_dm(&b_id).await;
-    wait_for_event(&mut rx_b, Duration::from_secs(30), |e| {
-        matches!(e,
-            Event::DmFileTransferFailed { peer_id, file_id: seen_id, .. }
-                if peer_id == &a_id && seen_id == &file_id
-        )
-    })
-    .await
-    .expect("B never emitted file-transfer failure after interrupted DM stream");
-
-    a.mgr
+    .expect("B never saw the second offer");
+    b.mgr
         .send_dm(
-            &b_id,
-            &DmMessage::Text {
-                content: "after_interrupted_file".into(),
-                timestamp: 1,
-                id: None,
+            &a_id,
+            &DmMessage::FileReject {
+                id: declined.id.clone(),
+                reason: "declined".into(),
             },
         )
         .await
-        .expect("A text DM after interrupted file transfer failed");
-    wait_for_event(&mut rx_b, Duration::from_secs(30), |e| {
-        matches!(e,
-            Event::DmReceived {
-                peer_id,
-                message: DmMessage::Text { content, .. },
-            } if peer_id == &a_id && content == "after_interrupted_file"
-        )
+        .unwrap();
+    wait_for_event(&mut rx_a, Duration::from_secs(30), |e| {
+        matches!(e, Event::DmFileTransferFailed { peer_id, file_id, .. } if peer_id == &b_id && file_id == &declined.id)
     })
     .await
-    .expect("B never received text DM after interrupted file transfer");
+    .expect("A never learned the offer was rejected");
+    assert_eq!(
+        a.storage.get_dm_message(&declined.id).unwrap().unwrap().status,
+        "rejected"
+    );
 
+    let _ = std::fs::remove_dir_all(out_dir);
     a.shutdown_graceful().await;
     b.shutdown_graceful().await;
 }
@@ -1111,6 +1151,7 @@ async fn interrupted_file_transfer_cleans_up_and_later_dms_work() {
 /// flip it back. Exercises the `untrack_contact` path that test #1 doesn't.
 #[tokio::test]
 async fn untrack_and_re_track_flips_presence() {
+    let _net = crate::test_support::network_permit().await;
     let a = TestNode::new().await.expect("create A");
     let b = TestNode::new().await.expect("create B");
     let a_id = a.node_id_str();
@@ -1315,6 +1356,7 @@ async fn connected_peer_ids(node: &TestNode) -> HashSet<String> {
 /// auto-dial mesh relay, not just to A.
 #[tokio::test]
 async fn mesh_formation_connects_all_three_peers_via_peer_announce() {
+    let _net = crate::test_support::network_permit().await;
     let (a, b, c, a_id, b_id, c_id) = three_node_mesh().await;
 
     assert_eq!(
@@ -1343,6 +1385,7 @@ async fn mesh_formation_connects_all_three_peers_via_peer_announce() {
 /// remain healthy afterward.
 #[tokio::test]
 async fn leave_propagation_disconnects_cleanly_without_ghost_entries() {
+    let _net = crate::test_support::network_permit().await;
     let (a, b, c, a_id, b_id, c_id) = three_node_mesh().await;
 
     let mut rx_a = a.event_tx.subscribe();
@@ -1421,6 +1464,7 @@ async fn leave_propagation_disconnects_cleanly_without_ghost_entries() {
 /// existing A<->B pairing.
 #[tokio::test]
 async fn late_joiner_connects_to_both_without_disrupting_existing_pair() {
+    let _net = crate::test_support::network_permit().await;
     let (a, b, a_id, b_id, a_ticket) = two_node_call_ready_for_mesh().await;
 
     let mut rx_a = a.event_tx.subscribe();
@@ -1500,4 +1544,37 @@ async fn late_joiner_connects_to_both_without_disrupting_existing_pair() {
     a.shutdown_graceful().await;
     b.shutdown_graceful().await;
     c.shutdown_graceful().await;
+}
+
+/// Backgrounding the app leaves every presence topic (no gossip churn) but
+/// keeps the tracked set; foregrounding re-joins all of them.
+#[tokio::test]
+async fn presence_pauses_in_background_and_resumes_in_foreground() {
+    let _net = crate::test_support::network_permit().await;
+    let a = TestNode::new().await.expect("create A");
+    let b_id = iroh::SecretKey::generate().public().to_string();
+    let c_id = iroh::SecretKey::generate().public().to_string();
+
+    a.presence.track_contact(&b_id).await.unwrap();
+    // Concurrent duplicate tracking can't spawn a second supervisor.
+    let b_upper = b_id.to_uppercase();
+    let (r1, r2) = tokio::join!(a.presence.track_contact(&b_id), a.presence.track_contact(&b_upper));
+    r1.unwrap();
+    r2.unwrap();
+    assert_eq!(a.presence.active_subscription_count().await, 1);
+
+    a.presence.set_foreground(false).await;
+    assert!(a.presence.is_paused().await);
+    assert_eq!(a.presence.active_subscription_count().await, 0);
+    // Tracking while paused is remembered, not joined.
+    a.presence.track_contact(&c_id).await.unwrap();
+    assert_eq!(a.presence.active_subscription_count().await, 0);
+
+    a.presence.set_foreground(true).await;
+    assert!(!a.presence.is_paused().await);
+    assert_eq!(a.presence.active_subscription_count().await, 2);
+    a.presence.untrack_contact(&c_id).await;
+    assert_eq!(a.presence.active_subscription_count().await, 1);
+
+    a.shutdown_graceful().await;
 }

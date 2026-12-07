@@ -12,14 +12,28 @@ pub(super) const DM_CONNECT_WAIT_TIMEOUT: Duration = Duration::from_secs(21);
 /// indefinitely instead of surfacing a failure.
 pub(super) const DM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Longest DM text we persist; the sender enforces the same cap.
+pub(super) const MAX_DM_TEXT_BYTES: usize = 64 * 1024;
+/// Cap on a peer-supplied rejection reason echoed to the frontend.
+const MAX_FILE_REJECT_REASON_CHARS: usize = 200;
+
+/// Where a peer stands with us, from the SQLite contacts table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerTrust {
+    Trusted,
+    Blocked,
+    /// Not a contact: texts become message requests; call invites and file
+    /// offers are ignored.
+    Unknown,
+}
+
 /// Call-signaling variants (CallInvite/CallDecline/CallCancel) are handled
-/// before generic DmReceived/file processing and never reach it. Returns
-/// `true` if the message was fully handled here.
+/// before generic DM processing. Returns `true` if the message was handled.
 ///
-/// CallDecline additionally clears our own `call_session_active` flag when it
-/// answers our outstanding invite and nobody joined: our ticket must stop
-/// accepting inbound call dials (see `setup_connection`'s gate) even though
-/// no call peer was ever established to disconnect.
+/// CallDecline additionally closes our call session when it answers our
+/// outstanding invite and nobody joined: our ticket must stop accepting
+/// inbound call dials (see `setup_connection`'s gate) even though no call
+/// peer was ever established to disconnect.
 pub(super) async fn handle_call_signal(
     manager: &ConnectionManager,
     dm_msg: &DmMessage,
@@ -27,7 +41,7 @@ pub(super) async fn handle_call_signal(
 ) -> bool {
     match dm_msg {
         DmMessage::CallInvite { ticket } => {
-            let _ = manager.event_tx.send(Event::CallInviteReceived {
+            manager.event_tx.send(Event::CallInviteReceived {
                 peer_id: peer_id.to_string(),
                 ticket: ticket.clone(),
             });
@@ -35,13 +49,13 @@ pub(super) async fn handle_call_signal(
         }
         DmMessage::CallDecline => {
             manager.handle_call_decline(peer_id).await;
-            let _ = manager.event_tx.send(Event::CallDeclineReceived {
+            manager.event_tx.send(Event::CallDeclineReceived {
                 peer_id: peer_id.to_string(),
             });
             true
         }
         DmMessage::CallCancel => {
-            let _ = manager.event_tx.send(Event::CallCancelReceived {
+            manager.event_tx.send(Event::CallCancelReceived {
                 peer_id: peer_id.to_string(),
             });
             true
@@ -52,41 +66,70 @@ pub(super) async fn handle_call_signal(
 
 /// Shared DM frame dispatch — used by both the dedicated DM connection reader
 /// (`run_dm_reader`) and the DM stream multiplexed onto a call connection
-/// (`handle_bi_stream`), so call-signal/ack/dedup handling is identical on
-/// both paths.
-pub(super) async fn handle_dm_frame_payload(
-    manager: &ConnectionManager,
-    data: &[u8],
-    peer_id: &str,
-    active_files: &mut HashMap<String, ActiveFileReceive>,
-) {
+/// (`handle_bi_stream`), so trust, persistence, call-signal, ack and dedup
+/// handling are identical on both paths.
+pub(super) async fn handle_dm_frame_payload(manager: &ConnectionManager, data: &[u8], peer_id: &str) {
     let Ok(dm_msg) = serde_json::from_slice::<DmMessage>(data) else {
         // Malformed frame, or a variant this build doesn't know about (e.g.
-        // a newer peer's message) — drop just this frame, keep reading.
+        // a newer peer's message, or a legacy chunked file frame) — drop just
+        // this frame, keep reading.
         return;
     };
-    if matches!(dm_msg, DmMessage::Heartbeat) {
+    let trust = manager.peer_trust(peer_id);
+    if trust == PeerTrust::Blocked {
         return;
     }
-    if let DmMessage::Ack { id } = &dm_msg {
-        let _ = manager.event_tx.send(Event::DmAckReceived {
-            peer_id: peer_id.to_string(),
-            id: id.clone(),
-        });
-        return;
-    }
-    if let DmMessage::FileReject { id, reason } = &dm_msg {
-        manager.handle_file_reject(peer_id, id, reason);
-        return;
+    match &dm_msg {
+        DmMessage::Heartbeat => return,
+        DmMessage::Ack { id } => {
+            manager.mark_outgoing_delivered(peer_id, id);
+            manager.event_tx.send(Event::DmAckReceived {
+                peer_id: peer_id.to_string(),
+                id: id.clone(),
+            });
+            return;
+        }
+        DmMessage::FileAck { id } => {
+            manager.handle_file_ack(peer_id, id);
+            return;
+        }
+        DmMessage::FileReject { id, reason } => {
+            manager.handle_file_reject(peer_id, id, reason);
+            return;
+        }
+        DmMessage::CallInvite { .. } | DmMessage::FileOffer { .. } if trust != PeerTrust::Trusted => {
+            tracing::info!("Ignoring call invite / file offer from non-contact {peer_id}");
+            return;
+        }
+        DmMessage::FileOffer {
+            id,
+            name,
+            size,
+            hash,
+        } => {
+            manager.handle_file_offer(peer_id, id, name, *size, hash).await;
+            return;
+        }
+        _ => {}
     }
     if handle_call_signal(manager, &dm_msg, peer_id).await {
         return;
     }
+    let DmMessage::Text {
+        content,
+        timestamp: _,
+        id,
+    } = &dm_msg
+    else {
+        return;
+    };
+    if content.len() > MAX_DM_TEXT_BYTES {
+        tracing::warn!("Dropping oversized DM text from {peer_id}");
+        return;
+    }
 
-    // Text messages carry an optional client id used for dedup + ack. Files
-    // reuse the `id` field for transfer ids (a different namespace), so this
-    // only applies to Text.
-    if let DmMessage::Text { id: Some(id), .. } = &dm_msg {
+    // Texts carry an optional client id used for dedup + ack.
+    if let Some(id) = id {
         let is_duplicate = manager.record_and_check_duplicate_dm_id(peer_id, id).await;
         // Ack every receipt, including duplicates — the sender's earlier Ack
         // may have been lost, and re-acking is harmless (idempotent on the
@@ -100,33 +143,39 @@ pub(super) async fn handle_dm_frame_payload(
         }
     }
 
-    let sender_is_contact =
-        !matches!(dm_msg, DmMessage::FileStart { .. }) || manager.is_contact(peer_id);
-    let outcome = handle_dm_file_message(
-        &dm_msg,
-        peer_id,
-        sender_is_contact,
-        active_files,
-        &manager.event_tx,
-    )
-    .await;
-    if let Some((id, reason)) = outcome.reject {
-        // Tell the sender so it stops streaming (and doesn't report success).
-        // Best effort: an older peer just drops the unknown frame.
-        let reject = DmMessage::FileReject {
-            id: id.clone(),
-            reason: reason.to_string(),
-        };
-        if let Err(e) = manager.send_dm_frame_strict(peer_id, &reject).await {
-            tracing::debug!("Failed to send FileReject for {id} to {peer_id}: {e}");
-        }
+    let is_request = trust == PeerTrust::Unknown;
+    let row = crate::storage::StoredDmMessage {
+        id: id
+            .clone()
+            .filter(|id| crate::blobs::is_valid_transfer_id(id))
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+        peer_id: peer_id.to_string(),
+        direction: "in".into(),
+        kind: "text".into(),
+        content: content.clone(),
+        file_name: None,
+        file_size: None,
+        file_hash: None,
+        local_path: None,
+        status: "delivered".into(),
+        fail_reason: None,
+        timestamp: crate::storage::Storage::now_ms(),
+        is_read: false,
+        is_request,
+    };
+    match manager.storage.insert_dm_message(&row) {
+        // Already stored (redelivery after a restart wiped the in-memory
+        // dedup set): don't surface it twice.
+        Ok(false) => return,
+        Ok(true) => {}
+        Err(e) => tracing::warn!("Failed to persist DM from {peer_id}: {e}"),
     }
-    if !outcome.skip_dm_event {
-        let _ = manager.event_tx.send(Event::DmReceived {
-            peer_id: peer_id.to_string(),
-            message: dm_msg,
-        });
-    }
+    manager.event_tx.send(Event::DmReceived {
+        peer_id: peer_id.to_string(),
+        message: dm_msg,
+        is_request,
+        stored: Some(row),
+    });
 }
 
 pub(super) async fn drain_duplicate_dm_frame_once(
@@ -134,7 +183,6 @@ pub(super) async fn drain_duplicate_dm_frame_once(
     peer_id: &str,
     manager: &ConnectionManager,
 ) {
-    let mut active_files: HashMap<String, ActiveFileReceive> = HashMap::new();
     match tokio::time::timeout(
         DM_DUPLICATE_DRAIN_TIMEOUT,
         crate::messages::read_framed(recv, MAX_DM_FRAME_BYTES),
@@ -142,7 +190,7 @@ pub(super) async fn drain_duplicate_dm_frame_once(
     .await
     {
         Ok(Ok(Some(data))) => {
-            handle_dm_frame_payload(manager, &data, peer_id, &mut active_files).await;
+            handle_dm_frame_payload(manager, &data, peer_id).await;
         }
         Ok(Ok(None)) => {}
         Ok(Err(error)) => {
@@ -152,27 +200,18 @@ pub(super) async fn drain_duplicate_dm_frame_once(
             tracing::debug!("Duplicate DM drain timed out for {peer_id}");
         }
     }
-    cleanup_active_dm_files(active_files, peer_id, &manager.event_tx).await;
 }
 
-/// Shared DM stream reader loop — reads framed messages, handles files,
-/// emits events. Used by both connect_dm and setup_dm_connection.
+/// Shared DM stream reader loop. Used by both connect_dm and
+/// setup_dm_connection.
 pub(super) async fn run_dm_reader(
     recv: &mut iroh::endpoint::RecvStream,
     peer_id: &str,
     manager: &ConnectionManager,
 ) {
-    let mut active_files: HashMap<String, ActiveFileReceive> = HashMap::new();
-    loop {
-        match crate::messages::read_framed(recv, MAX_DM_FRAME_BYTES).await {
-            Ok(Some(data)) => {
-                handle_dm_frame_payload(manager, &data, peer_id, &mut active_files).await;
-            }
-            Ok(None) => break,
-            Err(_) => break,
-        }
+    while let Ok(Some(data)) = crate::messages::read_framed(recv, MAX_DM_FRAME_BYTES).await {
+        handle_dm_frame_payload(manager, &data, peer_id).await;
     }
-    cleanup_active_dm_files(active_files, peer_id, &manager.event_tx).await;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,6 +230,9 @@ pub(super) enum DmDecision {
     DrainDuplicate,
     /// An existing path wins; close the candidate without reading.
     CloseDuplicate,
+    /// The same, healthy connection presented an extra DM stream: drain one
+    /// frame and stop just that stream — the connection stays up.
+    StopDuplicateStream,
 }
 
 /// How a DM candidate on a new connection relates to a live existing entry.
@@ -240,6 +282,9 @@ pub(super) struct DmPeerConnection {
     pub(super) connection: Connection,
     pub(super) direction: ConnectionDirection,
     pub(super) dm_send: Arc<Mutex<Option<SendStream>>>,
+    /// Mirrors `dm_send.is_some()`, readable without the slot lock (which a
+    /// writer may hold for up to `DM_WRITE_TIMEOUT`).
+    pub(super) dm_send_attached: Arc<AtomicBool>,
     pub(super) ownership: DmConnectionOwnership,
     pub(super) established_at: std::time::Instant,
 }
@@ -252,6 +297,7 @@ impl DmPeerConnection {
     }
 
     pub(super) async fn finish_send_stream(&self) {
+        self.dm_send_attached.store(false, Ordering::Release);
         let mut guard = self.dm_send.lock().await;
         if let Some(mut send) = guard.take() {
             let _ = send.finish();
@@ -317,43 +363,17 @@ impl RecentIds {
 }
 
 impl ConnectionManager {
-    pub(super) fn lock_contacts(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
-        self.contacts
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-    }
-
-    /// Replace the saved-contact set (startup load from the contacts store).
-    /// Ids are stored canonically (`canonical_node_id`) so they match the
-    /// `remote_id().to_string()` a connection reports; invalid ids are
-    /// dropped.
-    pub fn set_contacts(&self, node_ids: impl IntoIterator<Item = String>) {
-        *self.lock_contacts() = node_ids
-            .into_iter()
-            .filter_map(|id| {
-                let canonical = canonical_node_id(&id);
-                if canonical.is_none() {
-                    tracing::warn!("Ignoring saved contact with invalid node id {id:?}");
-                }
-                canonical
-            })
-            .collect();
-    }
-
-    pub fn add_contact(&self, node_id: &str) -> Result<()> {
-        let id = canonical_node_id(node_id)
-            .ok_or_else(|| anyhow::anyhow!("invalid contact node id {node_id:?}"))?;
-        self.lock_contacts().insert(id);
-        Ok(())
-    }
-
-    pub fn remove_contact(&self, node_id: &str) {
-        let id = canonical_node_id(node_id).unwrap_or_else(|| node_id.to_string());
-        self.lock_contacts().remove(&id);
-    }
-
-    pub(super) fn is_contact(&self, node_id: &str) -> bool {
-        self.lock_contacts().contains(node_id)
+    /// Trust state of `peer_id` (canonical id) from the contacts table.
+    pub fn peer_trust(&self, peer_id: &str) -> PeerTrust {
+        match self.storage.get_contact_trust(peer_id) {
+            Ok(Some(crate::storage::ContactTrust::Trusted)) => PeerTrust::Trusted,
+            Ok(Some(crate::storage::ContactTrust::Blocked)) => PeerTrust::Blocked,
+            Ok(None) => PeerTrust::Unknown,
+            Err(e) => {
+                tracing::warn!("contact trust lookup failed for {peer_id}: {e}");
+                PeerTrust::Unknown
+            }
+        }
     }
 
     /// Records `id` as seen for `peer_id` and returns whether it was already
@@ -441,17 +461,17 @@ impl ConnectionManager {
                 (
                     existing.connection.stable_id(),
                     existing.connection.close_reason().is_some(),
-                    existing.dm_send.clone(),
+                    existing.dm_send_attached.load(Ordering::Acquire),
                 )
             })
         };
-        let Some((connection_id, conn_closed, dm_send)) = probe else {
+        let Some((connection_id, conn_closed, attached)) = probe else {
             return false;
         };
         if keep_connection_id == Some(connection_id) {
             return false;
         }
-        if !conn_closed && dm_send.lock().await.is_some() {
+        if !conn_closed && attached {
             return false;
         }
         self.cleanup_dm(peer_id, Some(b"stale_dm_connection"), Some(connection_id))
@@ -541,21 +561,24 @@ impl ConnectionManager {
     }
 
     /// Puts a re-presented DM stream's send half into the existing entry's
-    /// slot for the same connection. Returns `DrainDuplicate` if the slot is
-    /// still occupied, and `CloseDuplicate` if the entry was cleaned up while
+    /// slot for the same connection. Returns `StopDuplicateStream` if the
+    /// slot is still occupied (the connection is healthy; only the extra
+    /// stream goes), and `CloseDuplicate` if the entry was cleaned up while
     /// no map lock was held (the stream would otherwise be stranded on an
     /// orphaned slot, silently dropping DMs).
     pub(super) async fn reattach_dm_send_stream(
         &self,
         peer_id: &str,
         existing_send: Arc<Mutex<Option<SendStream>>>,
+        existing_attached: Arc<AtomicBool>,
         new_send: Option<SendStream>,
     ) -> DmDecision {
         {
             let mut slot = existing_send.lock().await;
             if slot.is_some() {
-                return DmDecision::DrainDuplicate;
+                return DmDecision::StopDuplicateStream;
             }
+            existing_attached.store(new_send.is_some(), Ordering::Release);
             *slot = new_send;
         }
         let still_registered = self
@@ -565,6 +588,7 @@ impl ConnectionManager {
             .get(peer_id)
             .is_some_and(|entry| Arc::ptr_eq(&entry.dm_send, &existing_send));
         if !still_registered {
+            existing_attached.store(false, Ordering::Release);
             if let Some(mut send) = existing_send.lock().await.take() {
                 let _ = send.finish();
             }
@@ -592,6 +616,7 @@ impl ConnectionManager {
             connection: connection.clone(),
             direction,
             dm_send: dm_send.clone(),
+            dm_send_attached: Arc::new(AtomicBool::new(true)),
             ownership,
             established_at: std::time::Instant::now(),
         };
@@ -614,10 +639,11 @@ impl ConnectionManager {
                 // may hold it for up to DM_WRITE_TIMEOUT, stalling every DM
                 // path): clone the slot, release the map, then lock it.
                 let existing_send = existing.dm_send.clone();
+                let existing_attached = existing.dm_send_attached.clone();
                 drop(dm_peers);
                 let new_send = dm_send.lock().await.take();
                 return self
-                    .reattach_dm_send_stream(peer_id, existing_send, new_send)
+                    .reattach_dm_send_stream(peer_id, existing_send, existing_attached, new_send)
                     .await;
             }
             let arbitration = dm_peers.get(peer_id).map(|existing| {
@@ -667,7 +693,7 @@ impl ConnectionManager {
             }
         }
 
-        let _ = self.event_tx.send(Event::DmConnected {
+        self.event_tx.send(Event::DmConnected {
             peer_id: peer_id.to_string(),
         });
         self.dm_connect_done.notify_waiters();
@@ -703,7 +729,7 @@ impl ConnectionManager {
             dm_peer.close_if_owned(reason);
         }
 
-        let _ = self.event_tx.send(Event::DmDisconnected {
+        self.event_tx.send(Event::DmDisconnected {
             peer_id: peer_id.to_string(),
         });
         true
@@ -711,6 +737,11 @@ impl ConnectionManager {
 
     pub async fn handle_incoming_dm(&self, connection: Connection) -> Result<()> {
         let peer_id = connection.remote_id().to_string();
+        if self.peer_trust(&peer_id) == PeerTrust::Blocked {
+            tracing::info!("Refusing DM connection from blocked peer {peer_id}");
+            connection.close(0u32.into(), b"blocked");
+            return Ok(());
+        }
         tracing::info!("Setting up incoming DM connection from {peer_id}");
         self.setup_dm_connection(peer_id, connection, ConnectionDirection::Inbound)
             .await
@@ -760,7 +791,7 @@ impl ConnectionManager {
                 });
                 return Ok(());
             }
-            DmDecision::CloseDuplicate => {
+            DmDecision::CloseDuplicate | DmDecision::StopDuplicateStream => {
                 tracing::info!(
                     "Closing duplicate {direction:?} DM connection for peer {peer_id}; existing connection wins"
                 );
@@ -801,36 +832,52 @@ impl ConnectionManager {
         let manager = self.clone();
         tokio::spawn(async move {
             let connection_id = connection.stable_id();
+            // Each accepted stream is served in its own task with a bounded
+            // type read: one stream that never sends its type byte must not
+            // block accepting the next.
             while let Ok((send, mut recv)) = connection.accept_bi().await {
-                let mut type_buf = [0u8; 1];
-                if recv.read_exact(&mut type_buf).await.is_err() || type_buf[0] != STREAM_DM {
-                    continue;
-                }
-                let decision = if accepts_peer_stream {
-                    manager
-                        .store_dm_peer_connection(&peer_id, connection.clone(), direction, send)
+                let manager = manager.clone();
+                let peer_id = peer_id.clone();
+                let connection = connection.clone();
+                tokio::spawn(async move {
+                    let mut type_buf = [0u8; 1];
+                    match tokio::time::timeout(STREAM_TYPE_READ_TIMEOUT, recv.read_exact(&mut type_buf))
                         .await
-                } else {
-                    DmDecision::DrainDuplicate
-                };
-                match decision {
-                    DmDecision::Store => {
-                        let manager = manager.clone();
-                        let peer_id = peer_id.clone();
-                        tokio::spawn(async move {
+                    {
+                        Ok(Ok(())) if type_buf[0] == STREAM_DM => {}
+                        _ => {
+                            let _ = recv.stop(0u32.into());
+                            return;
+                        }
+                    }
+                    let decision = if accepts_peer_stream {
+                        manager
+                            .store_dm_peer_connection(&peer_id, connection.clone(), direction, send)
+                            .await
+                    } else {
+                        // We registered our own stream on this outbound
+                        // connection; a peer-opened one is redundant.
+                        DmDecision::StopDuplicateStream
+                    };
+                    match decision {
+                        DmDecision::Store => {
                             run_dm_reader(&mut recv, &peer_id, &manager).await;
-                        });
+                        }
+                        DmDecision::StopDuplicateStream => {
+                            // Extra stream on our live connection: keep the
+                            // connection, just retire this stream.
+                            drain_duplicate_dm_frame_once(&mut recv, &peer_id, &manager).await;
+                            let _ = recv.stop(0u32.into());
+                        }
+                        DmDecision::DrainDuplicate => {
+                            drain_duplicate_dm_frame_once(&mut recv, &peer_id, &manager).await;
+                            connection.close(0u32.into(), b"duplicate_dm_drained");
+                        }
+                        DmDecision::CloseDuplicate => {
+                            connection.close(0u32.into(), b"duplicate_dm_connection");
+                        }
                     }
-                    DmDecision::DrainDuplicate => {
-                        drain_duplicate_dm_frame_once(&mut recv, &peer_id, &manager).await;
-                        connection.close(0u32.into(), b"duplicate_dm_drained");
-                        break;
-                    }
-                    DmDecision::CloseDuplicate => {
-                        connection.close(0u32.into(), b"duplicate_dm_connection");
-                        break;
-                    }
-                }
+                });
             }
 
             // Connection closed (or we just closed it) — the single cleanup
@@ -904,7 +951,7 @@ impl ConnectionManager {
                 .await;
             match registration {
                 DmDecision::Store => {}
-                DmDecision::DrainDuplicate => {
+                DmDecision::DrainDuplicate | DmDecision::StopDuplicateStream => {
                     drain_duplicate_dm_frame_once(&mut dm_recv, &peer_id, self).await;
                     connection.close(0u32.into(), b"duplicate_dm_drained");
                     return Ok(());
@@ -997,15 +1044,20 @@ impl ConnectionManager {
     pub(super) async fn write_dm_frame(&self, peer_id: &str, data: &[u8]) -> Result<()> {
         let stream = {
             let dm_peers = self.dm_peers.lock().await;
-            dm_peers
-                .get(peer_id)
-                .map(|p| (p.dm_send.clone(), p.connection.stable_id()))
+            dm_peers.get(peer_id).map(|p| {
+                (
+                    p.dm_send.clone(),
+                    p.dm_send_attached.clone(),
+                    p.connection.stable_id(),
+                )
+            })
         };
-        let Some((s, connection_id)) = stream else {
+        let Some((s, attached, connection_id)) = stream else {
             anyhow::bail!("DM peer {peer_id} is not connected");
         };
 
-        let result = write_frame_or_reset(&s, data, DM_WRITE_TIMEOUT, "DM").await;
+        let result =
+            write_frame_or_reset_tracked(&s, Some(&attached), data, DM_WRITE_TIMEOUT, "DM").await;
         if let Err(error) = &result {
             if error.is_stalled() {
                 // The reset stream can't be reopened on this path. Retire it
@@ -1032,6 +1084,20 @@ impl ConnectionManager {
     }
 
     pub async fn send_dm(&self, peer_id: &str, message: &DmMessage) -> Result<()> {
+        // Recorded before writing: the callee's decline may come back faster
+        // than our write returns. Every send path (incl. the retry) is covered.
+        let is_invite = matches!(message, DmMessage::CallInvite { .. });
+        if is_invite {
+            self.record_pending_invitee(peer_id);
+        }
+        let result = self.send_dm_with_retry(peer_id, message).await;
+        if result.is_err() && is_invite {
+            self.lock_pending_invitees().remove(peer_id);
+        }
+        result
+    }
+
+    async fn send_dm_with_retry(&self, peer_id: &str, message: &DmMessage) -> Result<()> {
         self.ensure_dm_connected(peer_id).await?;
 
         // Capture the connection id we're about to write on, so a write-failure
@@ -1043,12 +1109,7 @@ impl ConnectionManager {
 
         let data = serde_json::to_vec(message)?;
         match self.write_dm_frame(peer_id, &data).await {
-            Ok(()) => {
-                if matches!(message, DmMessage::CallInvite { .. }) {
-                    *self.pending_invitee.lock().unwrap() = Some(peer_id.to_string());
-                }
-                Ok(())
-            }
+            Ok(()) => Ok(()),
             Err(first_err) => {
                 tracing::warn!("DM write to peer {peer_id} failed; reconnecting once: {first_err}");
                 self.cleanup_dm(peer_id, Some(b"dm_write_failed"), active_connection_id)
@@ -1066,6 +1127,246 @@ impl ConnectionManager {
                     )
                 })
             }
+        }
+    }
+
+    // ── Durable outbox ──────────────────────────────────────────────────
+
+    fn emit_dm_status(&self, peer_id: &str, id: &str, status: &str, reason: Option<String>) {
+        self.event_tx.send(Event::DmStatusChanged {
+            peer_id: peer_id.to_string(),
+            id: id.to_string(),
+            status: status.to_string(),
+            reason,
+        });
+    }
+
+    /// Persists an outgoing text DM (status `sending`) before any network
+    /// work, so it survives the peer being offline or the app quitting.
+    pub fn persist_outgoing_text(
+        &self,
+        peer_id: &str,
+        content: &str,
+        id: Option<String>,
+    ) -> Result<crate::storage::StoredDmMessage> {
+        if content.len() > MAX_DM_TEXT_BYTES {
+            anyhow::bail!("DM text too long");
+        }
+        let id = id
+            .filter(|id| crate::blobs::is_valid_transfer_id(id))
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let row = crate::storage::StoredDmMessage {
+            id,
+            peer_id: peer_id.to_string(),
+            direction: "out".into(),
+            kind: "text".into(),
+            content: content.to_string(),
+            file_name: None,
+            file_size: None,
+            file_hash: None,
+            local_path: None,
+            status: "sending".into(),
+            fail_reason: None,
+            timestamp: crate::storage::Storage::now_ms(),
+            is_read: true,
+            is_request: false,
+        };
+        if !self.storage.insert_dm_message(&row)? {
+            // Same client id re-sent: hand back the stored row.
+            return self
+                .storage
+                .get_dm_message(&row.id)?
+                .ok_or_else(|| anyhow::anyhow!("message id collision"));
+        }
+        Ok(row)
+    }
+
+    /// Tries to deliver a persisted outgoing text. On success it becomes
+    /// `sent` (then `delivered` on the peer's Ack); if the peer is
+    /// unreachable it is marked `queued` — not lost — and retried by
+    /// `flush_outbox` when the peer comes back.
+    pub async fn deliver_stored_text(&self, row: &crate::storage::StoredDmMessage) -> Result<()> {
+        const RETRYABLE: &[&str] = &["sending", "queued", "failed"];
+        if self.peer_trust(&row.peer_id) == PeerTrust::Blocked {
+            let reason = "peer is blocked".to_string();
+            if self
+                .storage
+                .transition_dm_status(&row.id, RETRYABLE, "failed", Some(&reason))?
+            {
+                self.emit_dm_status(&row.peer_id, &row.id, "failed", Some(reason.clone()));
+            }
+            anyhow::bail!(reason);
+        }
+        let message = DmMessage::Text {
+            content: row.content.clone(),
+            timestamp: row.timestamp,
+            id: Some(row.id.clone()),
+        };
+        match self.send_dm(&row.peer_id, &message).await {
+            Ok(()) => {
+                // Conditional: a fast Ack may already have made it `delivered`.
+                if self.storage.transition_dm_status(&row.id, RETRYABLE, "sent", None)? {
+                    self.emit_dm_status(&row.peer_id, &row.id, "sent", None);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                let reason = e.to_string();
+                if self
+                    .storage
+                    .transition_dm_status(&row.id, RETRYABLE, "queued", Some(&reason))?
+                {
+                    self.emit_dm_status(&row.peer_id, &row.id, "queued", Some(reason));
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Re-sends `peer_id`'s queued/failed texts in order; stops at the first
+    /// failure (the peer went away again). At most one flush per peer runs.
+    pub async fn flush_outbox(&self, peer_id: &str) {
+        {
+            let mut flushing = self
+                .outbox_flushing
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if !flushing.insert(peer_id.to_string()) {
+                return;
+            }
+        }
+        let pending = self.storage.list_pending_outbox(Some(peer_id)).unwrap_or_default();
+        for row in pending {
+            if self.deliver_stored_text(&row).await.is_err() {
+                break;
+            }
+        }
+        self.outbox_flushing
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(peer_id);
+    }
+
+    pub fn spawn_outbox_flush(&self, peer_id: String) {
+        let has_pending = self
+            .storage
+            .list_pending_outbox(Some(&peer_id))
+            .map(|rows| !rows.is_empty())
+            .unwrap_or(false);
+        if !has_pending {
+            return;
+        }
+        let manager = self.clone();
+        tokio::spawn(async move { manager.flush_outbox(&peer_id).await });
+    }
+
+    /// A peer acked our text `id`: mark it delivered.
+    pub(super) fn mark_outgoing_delivered(&self, peer_id: &str, id: &str) {
+        let Ok(Some(row)) = self.storage.get_dm_message(id) else {
+            return;
+        };
+        if row.peer_id != peer_id || row.direction != "out" || row.kind != "text" {
+            return;
+        }
+        if self
+            .storage
+            .transition_dm_status(id, &["sending", "sent", "queued", "failed"], "delivered", None)
+            .unwrap_or(false)
+        {
+            self.emit_dm_status(peer_id, id, "delivered", None);
+        }
+    }
+
+    // ── File offers (iroh-blobs) ────────────────────────────────────────
+
+    /// A contact offered a file: validate and persist it as `offered`.
+    pub(super) async fn handle_file_offer(&self, peer_id: &str, id: &str, name: &str, size: u64, hash: &str) {
+        if !crate::blobs::is_valid_transfer_id(id) {
+            tracing::warn!("Ignoring file offer with invalid id from {peer_id}");
+            return;
+        }
+        let rejection = if size > crate::blobs::MAX_FILE_SIZE {
+            Some("file too large")
+        } else if crate::blobs::parse_hash(hash).is_err() {
+            Some("invalid file hash")
+        } else {
+            None
+        };
+        if let Some(reason) = rejection {
+            let reject = DmMessage::FileReject {
+                id: id.to_string(),
+                reason: reason.to_string(),
+            };
+            if let Err(e) = self.send_dm_frame_strict(peer_id, &reject).await {
+                tracing::debug!("Failed to send FileReject for {id} to {peer_id}: {e}");
+            }
+            return;
+        }
+        let row = crate::storage::StoredDmMessage {
+            id: id.to_string(),
+            peer_id: peer_id.to_string(),
+            direction: "in".into(),
+            kind: "file".into(),
+            content: String::new(),
+            file_name: Some(crate::blobs::sanitize_file_name(name)),
+            file_size: Some(size),
+            file_hash: Some(hash.to_string()),
+            local_path: None,
+            status: "offered".into(),
+            fail_reason: None,
+            timestamp: crate::storage::Storage::now_ms(),
+            is_read: false,
+            is_request: false,
+        };
+        match self.storage.insert_dm_message(&row) {
+            Ok(true) => self.event_tx.send(Event::DmFileOffered {
+                peer_id: peer_id.to_string(),
+                file_id: id.to_string(),
+                message: row,
+            }),
+            Ok(false) => tracing::debug!("Duplicate file offer {id} from {peer_id}"),
+            Err(e) => tracing::warn!("Failed to persist file offer from {peer_id}: {e}"),
+        }
+    }
+
+    fn outgoing_file(&self, peer_id: &str, id: &str) -> Option<crate::storage::StoredDmMessage> {
+        let row = self.storage.get_dm_message(id).ok().flatten()?;
+        (row.peer_id == peer_id && row.direction == "out" && row.kind == "file").then_some(row)
+    }
+
+    /// The receiver saved our file.
+    pub(super) fn handle_file_ack(&self, peer_id: &str, id: &str) {
+        if self.outgoing_file(peer_id, id).is_none() {
+            return;
+        }
+        if self
+            .storage
+            .transition_dm_status(id, &["offered", "sending", "receiving"], "completed", None)
+            .unwrap_or(false)
+        {
+            self.event_tx.send(Event::DmFileCompleted {
+                peer_id: peer_id.to_string(),
+                file_id: id.to_string(),
+            });
+        }
+    }
+
+    /// The receiver declined our file (or failed to fetch it).
+    pub(super) fn handle_file_reject(&self, peer_id: &str, id: &str, reason: &str) {
+        if self.outgoing_file(peer_id, id).is_none() {
+            return;
+        }
+        let reason: String = reason.chars().take(MAX_FILE_REJECT_REASON_CHARS).collect();
+        if self
+            .storage
+            .transition_dm_status(id, &["offered", "sending", "receiving"], "rejected", Some(&reason))
+            .unwrap_or(false)
+        {
+            self.event_tx.send(Event::DmFileTransferFailed {
+                peer_id: peer_id.to_string(),
+                file_id: id.to_string(),
+                reason: Some(reason),
+            });
         }
     }
 

@@ -7,6 +7,10 @@ pub struct Contact {
     pub added_at: u64,
     pub last_seen: u64,
     pub source: ContactSource,
+    /// Blocked contacts' DM connections are refused outright. Defaulted so
+    /// contacts saved before trust states existed still deserialize.
+    #[serde(default)]
+    pub blocked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -28,18 +32,17 @@ pub enum DmMessage {
         #[serde(default)]
         id: Option<String>,
     },
-    FileStart {
+    /// Sender → receiver: a file is available over `iroh-blobs` under the
+    /// BLAKE3 `hash` (hex). The receiver fetches it only after the user
+    /// accepts, then confirms with `FileAck`.
+    FileOffer {
+        id: String,
         name: String,
         size: u64,
-        id: String,
+        hash: String,
     },
-    FileChunk {
-        id: String,
-        offset: u64,
-        #[serde(with = "file_chunk_data")]
-        data: Vec<u8>,
-    },
-    FileEnd {
+    /// Receiver → sender: the offered file `id` was fetched and saved.
+    FileAck {
         id: String,
     },
     CallInvite {
@@ -55,9 +58,8 @@ pub enum DmMessage {
         id: String,
     },
     Heartbeat,
-    /// Receiver → sender: the transfer `id` failed on the receiving side
-    /// (rejected FileStart, or a write/save failure), so the sender stops
-    /// streaming and reports it failed. New variant — see wire-compat note.
+    /// Receiver → sender: the offered file `id` was declined (by the user,
+    /// or because the fetch/save failed).
     FileReject {
         id: String,
         reason: String,
@@ -83,24 +85,6 @@ pub enum DmMessage {
 // already drops unparseable frames and keeps reading): an older sender just
 // never learns about the rejection, exactly as before, and an older receiver
 // never sends one.
-
-/// `FileChunk.data` travels as base64 (a JSON number array was ~3.5x
-/// larger on the wire and slow to parse).
-mod file_chunk_data {
-    use base64::Engine;
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
-
-    pub fn serialize<S: Serializer>(data: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&B64.encode(data))
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
-        let encoded = <std::borrow::Cow<'de, str>>::deserialize(deserializer)?;
-        B64.decode(encoded.as_bytes()).map_err(serde::de::Error::custom)
-    }
-}
 
 /// Stream type identifiers for binary frame protocol. 0x01 was a legacy
 /// uni-stream audio channel (audio travels as datagrams); don't reuse it.
@@ -128,37 +112,6 @@ pub struct VideoPacket {
     pub payload: Vec<u8>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MediaBridgeMode {
-    ChannelBinary,
-    EventBase64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MediaReceiveVideoMode {
-    DecodedJpeg,
-    RawH264Nalu,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MediaBridgeRegistration {
-    pub session_id: String,
-    pub preferred_bridge_modes: Vec<MediaBridgeMode>,
-    #[serde(default)]
-    pub webcodecs_active: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MediaSessionProfile {
-    pub session_id: String,
-    pub receive_bridge_mode: MediaBridgeMode,
-    pub receive_video_mode: MediaReceiveVideoMode,
-}
-
 /// Control actions sent between peers
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -170,7 +123,12 @@ pub enum ControlAction {
     VideoQualityRequest { layer: VideoLayerRequest },
     KeyframeRequest { layer: VideoLayerRequest },
     SetDisplayName { name: String },
+    /// Legacy: no longer honored (a remote peer must not steer our encoder).
+    /// Kept so frames from older peers still deserialize.
     PerPeerQualityBps { bitrate_bps: u32 },
+    /// First frame on every `nafaq/call/3` control stream: proves the sender
+    /// holds the call's room secret (`call_auth::compute_auth_mac`).
+    CallAuth { mac: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,6 +214,12 @@ pub enum Event {
     DmReceived {
         peer_id: String,
         message: DmMessage,
+        /// The sender is not a contact: this is a message request.
+        #[serde(rename = "isRequest")]
+        is_request: bool,
+        /// The persisted row (id, timestamp, status) for `Text` messages.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stored: Option<crate::storage::StoredDmMessage>,
     },
     DmConnected {
         peer_id: String,
@@ -292,10 +256,34 @@ pub enum Event {
         peer_id: String,
         file_id: String,
         received: u64,
+        total: u64,
+    },
+    /// A contact offered us a file (persisted with status `offered`).
+    DmFileOffered {
+        peer_id: String,
+        file_id: String,
+        message: crate::storage::StoredDmMessage,
+    },
+    /// Sender side: the receiver confirmed it saved our file.
+    DmFileCompleted {
+        peer_id: String,
+        file_id: String,
+    },
+    /// Delivery status of a persisted outgoing DM changed
+    /// (`sending` → `sent` → `delivered`, or `queued`/`failed`).
+    DmStatusChanged {
+        peer_id: String,
+        id: String,
+        status: String,
+        reason: Option<String>,
     },
     PresenceChanged {
         peer_id: String,
         online: bool,
+    },
+    /// Outbound send-quality level (0 = full … 3 = most constrained).
+    SendQualityChanged {
+        level: u8,
     },
 }
 
@@ -517,20 +505,40 @@ mod tests {
     }
 
     #[test]
-    fn file_chunk_data_round_trips_as_base64() {
-        let msg = DmMessage::FileChunk {
-            id: "t".into(),
-            offset: 0,
-            data: vec![1, 2, 255],
+    fn file_offer_and_ack_round_trip() {
+        let msg = DmMessage::FileOffer {
+            id: "f-1".into(),
+            name: "a.txt".into(),
+            size: 3,
+            hash: "ab".into(),
         };
         let json = serde_json::to_string(&msg).unwrap();
-        assert!(json.contains(r#""data":"AQL/""#), "{json}");
-        match serde_json::from_str::<DmMessage>(&json).unwrap() {
-            DmMessage::FileChunk { data, .. } => assert_eq!(data, vec![1, 2, 255]),
-            other => panic!("wrong variant {other:?}"),
-        }
-        let bad = r#"{"type":"file_chunk","id":"t","offset":0,"data":"not base64!"}"#;
-        assert!(serde_json::from_str::<DmMessage>(bad).is_err());
+        assert!(json.contains(r#""type":"file_offer""#), "{json}");
+        assert!(matches!(
+            serde_json::from_str::<DmMessage>(&json).unwrap(),
+            DmMessage::FileOffer { size: 3, .. }
+        ));
+        let ack = serde_json::to_string(&DmMessage::FileAck { id: "f-1".into() }).unwrap();
+        assert_eq!(ack, r#"{"type":"file_ack","id":"f-1"}"#);
+    }
+
+    #[test]
+    fn contact_without_blocked_field_defaults_to_unblocked() {
+        let json = r#"{"node_id":"x","display_name":"y","added_at":1,"last_seen":2,"source":"manual"}"#;
+        let contact: Contact = serde_json::from_str(json).unwrap();
+        assert!(!contact.blocked);
+    }
+
+    #[test]
+    fn dm_received_serializes_is_request_flag() {
+        let evt = Event::DmReceived {
+            peer_id: "p".into(),
+            message: DmMessage::Heartbeat,
+            is_request: true,
+            stored: None,
+        };
+        let json = serde_json::to_string(&evt).unwrap();
+        assert!(json.contains(r#""isRequest":true"#), "{json}");
     }
 
     #[test]

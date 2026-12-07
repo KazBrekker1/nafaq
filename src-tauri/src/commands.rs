@@ -1,54 +1,45 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
-use tauri::{
-    ipc::{Channel, InvokeResponseBody},
-    Emitter, State,
-};
+use iroh::SecretKey;
+use tauri::{Manager, State};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_store::StoreExt;
 
+use crate::blobs;
+use crate::call_auth::CallTicket;
 use crate::codec::{AudioEncoder, VideoEncoder};
-use crate::connection::canonical_node_id;
-use crate::identity;
-use crate::messages::{
-    Contact, ControlAction, DmMessage, Event, MediaBridgeMode,
-    MediaBridgeRegistration as MediaBridgeRegistrationRequest, MediaReceiveVideoMode,
-    MediaSessionProfile, RelayStatusKind,
-};
+use crate::connection::{canonical_node_id, ConnectionManager};
+use crate::identity::{self, IdentityStatus};
+use crate::messages::{Contact, ControlAction, DmMessage, Event, RelayStatusKind};
 use crate::node;
-use crate::state::{AppState, MediaBridgeRegistration, MediaBridgeState};
+use crate::runtime::{NodeHandles, NodeRuntime};
+use crate::state::{AppState, IdentityPhase, IdentityRuntimeState};
+use crate::storage::{ConversationSummary, Storage, StoredDmMessage};
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
-const MAX_PEER_ID_LEN: usize = 256;
 const MAX_TICKET_LEN: usize = 4096;
 const MAX_CHAT_LEN: usize = 64 * 1024; // 64 KB
 const MAX_RESOLUTION: u32 = 4096;
 const MAX_DISPLAY_NAME_LEN: usize = 64;
-const PROBE_PEER_ID: &str = "__bridge_probe__";
+const MAX_PASSPHRASE_LEN: usize = 1024;
+const MAX_BACKUP_LEN: usize = 4096;
+const DEFAULT_DM_PAGE: u32 = 200;
+const MAX_DM_PAGE: u32 = 2000;
+const FILE_PROGRESS_MIN_BYTES: u64 = 256 * 1024;
+const FILE_PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(100);
 
-#[derive(Clone, serde::Serialize)]
-struct ProbeAudioEvent {
-    peer_id: &'static str,
-    data: &'static str,
-    timestamp: u64,
-}
-
-fn pack_audio_probe_packet() -> Vec<u8> {
-    let peer_id_bytes = PROBE_PEER_ID.as_bytes();
-    let mut packet = Vec::with_capacity(2 + peer_id_bytes.len() + 8 + 4);
-    packet.extend_from_slice(&(peer_id_bytes.len() as u16).to_le_bytes());
-    packet.extend_from_slice(peer_id_bytes);
-    packet.extend_from_slice(&0u64.to_le_bytes());
-    packet.extend_from_slice(&0u32.to_le_bytes());
-    packet
-}
-
-fn validate_peer_id(peer_id: &str) -> Result<(), String> {
-    if peer_id.is_empty() || peer_id.len() > MAX_PEER_ID_LEN {
-        return Err("Invalid peer_id".into());
+/// Every peer id crossing the command boundary is parsed as an
+/// `iroh::PublicKey` and re-rendered canonically, so it matches the ids
+/// connections, storage and presence are keyed by.
+fn canonical_peer(peer_id: &str) -> Result<String, String> {
+    if peer_id.len() > 256 {
+        return Err("Invalid peer id".into());
     }
-    Ok(())
+    canonical_node_id(peer_id).ok_or_else(|| "Invalid peer id".to_string())
 }
 
 fn validate_resolution(width: u32, height: u32) -> Result<(), String> {
@@ -58,152 +49,332 @@ fn validate_resolution(width: u32, height: u32) -> Result<(), String> {
     Ok(())
 }
 
+fn err_string(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+// ── Identity ────────────────────────────────────────────────────────
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityStatusResponse {
+    pub status: IdentityPhase,
+    pub node_id: Option<String>,
+    pub expected_node_id: Option<String>,
+    pub storage_backend: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[tauri::command]
+pub async fn get_identity_status(state: State<'_, AppState>) -> Result<IdentityStatusResponse, String> {
+    let identity = state.identity_state.read().await;
+    Ok(IdentityStatusResponse {
+        status: identity.phase,
+        node_id: identity.node_id.clone(),
+        expected_node_id: identity.expected_node_id.clone(),
+        storage_backend: identity.storage_backend.clone(),
+        reason: identity.reason.clone(),
+    })
+}
+
+#[tauri::command]
+pub async fn export_identity_backup(passphrase: String, state: State<'_, AppState>) -> Result<String, String> {
+    if passphrase.len() > MAX_PASSPHRASE_LEN {
+        return Err("Passphrase too long".into());
+    }
+    let key = state
+        .identity_state
+        .read()
+        .await
+        .secret_key
+        .clone()
+        .ok_or("No identity loaded to back up")?;
+    // Argon2id is deliberately expensive: keep it off the async workers.
+    tokio::task::spawn_blocking(move || identity::export_encrypted_backup(&key, &passphrase))
+        .await
+        .map_err(err_string)?
+        .map_err(err_string)
+}
+
+#[tauri::command]
+pub async fn import_identity_backup(
+    backup: String,
+    passphrase: String,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    if backup.len() > MAX_BACKUP_LEN || passphrase.len() > MAX_PASSPHRASE_LEN {
+        return Err("Backup or passphrase too long".into());
+    }
+    let _guard = state.identity_lock.lock().await;
+    let storage = state.storage.clone();
+    let (key, backend) = tokio::task::spawn_blocking(move || -> anyhow::Result<(SecretKey, String)> {
+        let key = identity::import_encrypted_backup(&backup, &passphrase)?;
+        let backend = identity::default_secret_backend(&app);
+        let store = app.store("settings.json")?;
+        identity::persist_identity_to_backend(backend.as_ref(), &store, &storage, &key)?;
+        Ok((key, backend.backend_name().to_string()))
+    })
+    .await
+    .map_err(err_string)?
+    .map_err(err_string)?;
+    restart_node(&state, key, &backend, IdentityStatus::LoadedPersistent).await
+}
+
+#[tauri::command]
+pub async fn reset_identity(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let _guard = state.identity_lock.lock().await;
+    let storage = state.storage.clone();
+    let (key, backend) = tokio::task::spawn_blocking(move || -> anyhow::Result<(SecretKey, String)> {
+        let backend = identity::default_secret_backend(&app);
+        let store = app.store("settings.json")?;
+        let loaded = identity::reset_identity_with_backend(backend.as_ref(), &store, &storage)?;
+        Ok((loaded.secret_key, loaded.storage_backend.to_string()))
+    })
+    .await
+    .map_err(err_string)?
+    .map_err(err_string)?;
+    restart_node(&state, key, &backend, IdentityStatus::CreatedPersistent).await
+}
+
+/// Stops the running node (if any) and starts one with `key`, live.
+async fn restart_node(
+    state: &AppState,
+    key: SecretKey,
+    backend: &str,
+    legacy_status: IdentityStatus,
+) -> Result<String, String> {
+    use std::sync::atomic::Ordering;
+    state.node_starting.store(true, Ordering::Release);
+    let previous = state.runtime.write().await.take();
+    if let Some(previous) = previous {
+        previous.shutdown().await;
+    }
+    *state.identity_state.write().await = IdentityRuntimeState::ready(key.clone(), backend, legacy_status);
+    let started = NodeRuntime::start(&state.runtime_deps, key).await;
+    let result = match started {
+        Ok(runtime) => {
+            let node_id = runtime.handles.endpoint.id().to_string();
+            *state.runtime.write().await = Some(runtime);
+            Ok(node_id)
+        }
+        Err(e) => Err(format!("Identity saved, but networking failed to start: {e}")),
+    };
+    state.node_starting.store(false, Ordering::Release);
+    result
+}
+
+// ── Node / relay ────────────────────────────────────────────────────
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeInfo {
     pub id: String,
     pub ticket: Option<String>,
     pub relay_status: RelayStatusKind,
+    pub iroh_version: &'static str,
+    pub identity_status: IdentityPhase,
 }
 
+/// Never blocks on the network: offline or in recovery mode it reports what
+/// it knows.
 #[tauri::command]
 pub async fn get_node_info(state: State<'_, AppState>) -> Result<NodeInfo, String> {
-    let ticket = state.latest_ticket.lock().await.clone();
-    let relay_status = state.relay_status.lock().await.clone();
+    let identity = state.identity_state.read().await.clone();
+    let node = state.node_now().await;
+    let (id, ticket, relay_status) = match node {
+        Some(node) => (
+            node.endpoint.id().to_string(),
+            node.latest_ticket.lock().await.clone(),
+            node.relay_status.lock().await.clone(),
+        ),
+        None => (
+            identity.node_id.or(identity.expected_node_id).unwrap_or_default(),
+            None,
+            if state.node_is_starting() {
+                RelayStatusKind::Starting
+            } else {
+                RelayStatusKind::Offline
+            },
+        ),
+    };
     Ok(NodeInfo {
-        id: state.endpoint.id().to_string(),
+        id,
         ticket,
         relay_status,
+        iroh_version: node::IROH_VERSION,
+        identity_status: identity.phase,
     })
 }
 
+/// Wakes the relay monitor now instead of after its backoff.
 #[tauri::command]
-pub async fn create_call(state: State<'_, AppState>) -> Result<String, String> {
-    // Declares intent to accept an inbound call dial for our ticket — must be
-    // set before the ticket is handed out (via CallInvite) so a fast joiner
-    // can't race the gate. See ConnectionManager::setup_connection.
-    state.conn_manager.set_call_session_active(true);
+pub async fn retry_relay(state: State<'_, AppState>) -> Result<(), String> {
+    state.node().await?.relay_retry_notify.notify_one();
+    Ok(())
+}
 
-    if let Some(ticket) = state.latest_ticket.lock().await.clone() {
-        return Ok(ticket);
-    }
-
-    let ticket = node::generate_ticket_when_online(&state.endpoint)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let mut latest_ticket = state.latest_ticket.lock().await;
-    if latest_ticket.as_deref() != Some(ticket.as_str()) {
-        *latest_ticket = Some(ticket.clone());
-        let _ = state.event_tx.send(Event::TicketRefreshed {
-            ticket: ticket.clone(),
-        });
-    }
-
-    Ok(ticket)
+#[derive(serde::Serialize)]
+pub struct MediaWsInfo {
+    pub url: String,
+    pub token: String,
 }
 
 #[tauri::command]
-pub async fn join_call(
-    ticket: String,
-    state: State<'_, AppState>,
-) -> Result<String, String> {
+pub async fn get_media_ws_info(state: State<'_, AppState>) -> Result<MediaWsInfo, String> {
+    Ok(MediaWsInfo {
+        url: state.media_ws.url(),
+        token: state.media_ws.token().to_string(),
+    })
+}
+
+/// Pauses presence gossip while a mobile app is backgrounded.
+#[tauri::command]
+pub async fn set_app_foreground(foreground: bool, state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(node) = state.node_now().await {
+        node.presence.set_foreground(foreground).await;
+    }
+    Ok(())
+}
+
+// ── Calls ───────────────────────────────────────────────────────────
+
+/// Opens (or keeps) a call session and returns its `nafaq-call-v1:` ticket.
+/// Refreshing the invite during a call reuses the same room secret.
+#[tauri::command]
+pub async fn create_call(state: State<'_, AppState>) -> Result<String, String> {
+    let node = state.node().await?;
+    let conn = &node.conn_manager;
+    // The session must be open before the ticket leaves us (a fast joiner
+    // can't race the gate); rolled back below if we can't produce one.
+    let (room_secret, newly_opened) = conn.begin_call_session();
+
+    let existing = node.latest_ticket.lock().await.clone();
+    let endpoint_ticket = match existing {
+        Some(ticket) => ticket,
+        None => match node::generate_ticket_when_online(&node.endpoint).await {
+            Ok(ticket) => {
+                let mut latest = node.latest_ticket.lock().await;
+                if latest.as_deref() != Some(ticket.as_str()) {
+                    *latest = Some(ticket.clone());
+                    drop(latest);
+                    conn.event_bus().send(Event::TicketRefreshed {
+                        ticket: ticket.clone(),
+                    });
+                }
+                ticket
+            }
+            Err(e) => {
+                if newly_opened {
+                    conn.rollback_call_session(room_secret).await;
+                }
+                return Err(e.to_string());
+            }
+        },
+    };
+    Ok(CallTicket::new(endpoint_ticket, room_secret).encode())
+}
+
+#[tauri::command]
+pub async fn join_call(ticket: String, state: State<'_, AppState>) -> Result<String, String> {
     if ticket.len() > MAX_TICKET_LEN {
         return Err("Ticket too large".into());
     }
-    // We're deliberately joining a call too, so we must also be able to
-    // accept inbound mesh dials from other participants once connected.
-    state.conn_manager.set_call_session_active(true);
-    let peer_id = state
-        .conn_manager
-        .connect_to_peer_with_ticket(&state.endpoint, &ticket)
+    let call_ticket = CallTicket::decode(&ticket).map_err(err_string)?;
+    let node = state.node().await?;
+    let conn = &node.conn_manager;
+    let previous = conn.active_call_secret();
+    if previous.is_some_and(|s| s != call_ticket.room_secret) && conn.peer_count().await > 0 {
+        return Err("Already in another call".into());
+    }
+    conn.set_active_call(Some(call_ticket.room_secret));
+    match conn
+        .connect_to_peer_with_ticket(&node.endpoint, &call_ticket.endpoint_ticket)
         .await
-        .map_err(|e| e.to_string())?;
-    // Do NOT emit "peer-connected" here: setup_connection already broadcasts
-    // Event::PeerConnected, which the event forwarder emits to the frontend.
-    // A second emit double-fired the joiner's listener.
-    Ok(peer_id)
+    {
+        // setup_connection already emits PeerConnected.
+        Ok(peer_id) => Ok(peer_id),
+        Err(e) => {
+            // Don't leave the gate open (or pointing at the wrong room) on
+            // a failed join.
+            if conn.peer_count().await == 0 {
+                conn.set_active_call(previous);
+            }
+            Err(e.to_string())
+        }
+    }
 }
 
-/// The local user left the call screen: stop accepting inbound call dials
-/// for our ticket. Covers the paths where no `end_call` runs because the
-/// remote side already hung up (or nobody ever joined).
+/// The local user left the call screen: stop accepting inbound call dials.
 #[tauri::command]
 pub async fn leave_call_session(state: State<'_, AppState>) -> Result<(), String> {
-    if state.conn_manager.peer_count().await == 0 {
-        state.conn_manager.set_call_session_active(false);
+    let node = state.node().await?;
+    if node.conn_manager.peer_count().await == 0 {
+        node.conn_manager.set_active_call(None);
     }
     Ok(())
 }
 
 #[tauri::command]
 pub async fn end_call(peer_id: String, state: State<'_, AppState>) -> Result<(), String> {
-    validate_peer_id(&peer_id)?;
+    let peer_id = canonical_peer(&peer_id)?;
     state
+        .node()
+        .await?
         .conn_manager
         .disconnect_peer(&peer_id)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(err_string)
 }
 
-/// Caller gives up on a pending invite before the callee answered — either an
-/// explicit cancel (hang up while "waiting") or the caller-side ring timeout.
-/// Best-effort notifies the callee so it can dismiss the ringing banner and
-/// record a missed call, and unconditionally clears our own call-session-
-/// active flag so a late/stray join dial for the now-abandoned ticket is
-/// rejected at the protocol level (see setup_connection).
+/// Caller gives up on a pending invite before the callee answered. Best-effort
+/// notifies the callee, and closes our call session unless a call is live.
 #[tauri::command]
 pub async fn cancel_call(peer_id: String, state: State<'_, AppState>) -> Result<(), String> {
-    validate_peer_id(&peer_id)?;
-    if let Err(e) = state
-        .conn_manager
-        .send_dm(&peer_id, &DmMessage::CallCancel)
-        .await
-    {
+    let peer_id = canonical_peer(&peer_id)?;
+    let node = state.node().await?;
+    if let Err(e) = node.conn_manager.send_dm(&peer_id, &DmMessage::CallCancel).await {
         tracing::warn!("Failed to deliver call cancel to {peer_id}: {e}");
     }
-    state.conn_manager.set_call_session_active(false);
+    if node.conn_manager.peer_count().await == 0 {
+        node.conn_manager.set_active_call(None);
+    }
     Ok(())
 }
 
-/// Callee explicitly declines a ringing invite (or its 30s auto-timeout
-/// fires). Tells the caller so it can stop waiting instead of ringing out.
 #[tauri::command]
 pub async fn send_call_decline(peer_id: String, state: State<'_, AppState>) -> Result<(), String> {
-    validate_peer_id(&peer_id)?;
+    let peer_id = canonical_peer(&peer_id)?;
     state
+        .node()
+        .await?
         .conn_manager
         .send_dm(&peer_id, &DmMessage::CallDecline)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(err_string)
 }
 
 #[tauri::command]
-pub async fn send_chat(
-    peer_id: String,
-    message: String,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    validate_peer_id(&peer_id)?;
+pub async fn send_chat(peer_id: String, message: String, state: State<'_, AppState>) -> Result<(), String> {
+    let peer_id = canonical_peer(&peer_id)?;
     if message.len() > MAX_CHAT_LEN {
         return Err("Message too long".into());
     }
     state
+        .node()
+        .await?
         .conn_manager
         .send_chat(&peer_id, &message)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(err_string)
 }
 
 #[tauri::command]
-pub async fn send_chat_all(
-    message: String,
-    state: State<'_, AppState>,
-) -> Result<Vec<String>, String> {
+pub async fn send_chat_all(message: String, state: State<'_, AppState>) -> Result<Vec<String>, String> {
     if message.len() > MAX_CHAT_LEN {
         return Err("Message too long".into());
     }
-    Ok(state.conn_manager.send_chat_to_all(&message).await)
+    Ok(state.node().await?.conn_manager.send_chat_to_all(&message).await)
 }
 
 #[tauri::command]
@@ -212,10 +383,9 @@ pub async fn send_control(
     action: ControlAction,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    validate_peer_id(&peer_id)?;
-    // The webview may only send user-facing call controls. PeerAnnounce and
-    // PerPeerQualityBps are backend-originated mesh/QoS signaling — letting a
-    // compromised webview send them would allow ticket spoofing into the mesh.
+    let peer_id = canonical_peer(&peer_id)?;
+    // The webview may only send user-facing call controls. PeerAnnounce,
+    // CallAuth and PerPeerQualityBps are backend-only signaling.
     match &action {
         ControlAction::Mute { .. }
         | ControlAction::VideoOff { .. }
@@ -229,121 +399,15 @@ pub async fn send_control(
         _ => return Err("Control action not allowed from frontend".into()),
     }
     state
+        .node()
+        .await?
         .conn_manager
         .send_control(&peer_id, &action)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(err_string)
 }
 
-#[tauri::command]
-pub async fn register_media_bridge(
-    registration: MediaBridgeRegistrationRequest,
-    audio: Channel<InvokeResponseBody>,
-    video: Channel<InvokeResponseBody>,
-    bridge: State<'_, MediaBridgeState>,
-) -> Result<MediaSessionProfile, String> {
-    if registration.session_id.is_empty() {
-        return Err("Missing session_id".into());
-    }
-
-    let selected_mode = if registration
-        .preferred_bridge_modes
-        .contains(&MediaBridgeMode::ChannelBinary)
-    {
-        MediaBridgeMode::ChannelBinary
-    } else {
-        MediaBridgeMode::EventBase64
-    };
-
-    let receive_video_mode = if registration.webcodecs_active {
-        MediaReceiveVideoMode::RawH264Nalu
-    } else {
-        MediaReceiveVideoMode::DecodedJpeg
-    };
-
-    let profile = MediaSessionProfile {
-        session_id: registration.session_id.clone(),
-        receive_bridge_mode: selected_mode,
-        receive_video_mode,
-    };
-
-    *bridge.current.lock().await = Some(MediaBridgeRegistration {
-        profile: profile.clone(),
-        audio_channel: if selected_mode == MediaBridgeMode::ChannelBinary {
-            Some(audio)
-        } else {
-            None
-        },
-        video_channel: if selected_mode == MediaBridgeMode::ChannelBinary {
-            Some(video)
-        } else {
-            None
-        },
-        webcodecs_active: registration.webcodecs_active,
-    });
-
-    tracing::info!(
-        "Registered media bridge session={} mode={:?}",
-        profile.session_id,
-        profile.receive_bridge_mode
-    );
-
-    Ok(profile)
-}
-
-#[tauri::command]
-pub async fn clear_media_bridge(
-    session_id: String,
-    bridge: State<'_, MediaBridgeState>,
-) -> Result<(), String> {
-    let mut guard = bridge.current.lock().await;
-    if guard
-        .as_ref()
-        .is_some_and(|current| current.profile.session_id == session_id)
-    {
-        *guard = None;
-        tracing::info!("Cleared media bridge session={session_id}");
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn probe_media_bridge(
-    session_id: String,
-    bridge: State<'_, MediaBridgeState>,
-    app: tauri::AppHandle,
-) -> Result<(), String> {
-    let current = bridge.current.lock().await.clone();
-    let Some(current) = current else {
-        return Err("No registered media bridge".into());
-    };
-    if current.profile.session_id != session_id {
-        return Err("Media bridge session mismatch".into());
-    }
-
-    match current.profile.receive_bridge_mode {
-        MediaBridgeMode::ChannelBinary => {
-            if let Some(channel) = current.audio_channel {
-                let _ = channel.send(InvokeResponseBody::Raw(pack_audio_probe_packet()));
-            } else {
-                return Err("Missing audio probe channel".into());
-            }
-        }
-        MediaBridgeMode::EventBase64 => {
-            let _ = app.emit(
-                "audio-received",
-                ProbeAudioEvent {
-                    peer_id: PROBE_PEER_ID,
-                    data: "",
-                    timestamp: 0,
-                },
-            );
-        }
-    }
-
-    tracing::info!("Probed media bridge session={session_id}");
-    Ok(())
-}
+// ── Codecs ──────────────────────────────────────────────────────────
 
 /// `bitrate_bps`/`fps` are the current call-size profile; omitted means the
 /// default 1:1 profile.
@@ -357,12 +421,9 @@ pub async fn init_codecs(
 ) -> Result<(), String> {
     validate_resolution(width, height)?;
     let (bitrate_bps, fps) = validate_rate(bitrate_bps.unwrap_or(400_000), fps.unwrap_or(12.0))?;
-    *state.audio_codec.encoder.lock().await = Some(AudioEncoder::new().map_err(|e| e.to_string())?);
-    // Audio decoders are created per-peer on demand — no init needed
-    *state.video_codec.encoder.lock().await = Some(
-        VideoEncoder::new_with_config(width, height, bitrate_bps, fps)
-            .map_err(|e| e.to_string())?,
-    );
+    *state.audio_codec.encoder.lock().await = Some(AudioEncoder::new().map_err(err_string)?);
+    *state.video_codec.encoder.lock().await =
+        Some(VideoEncoder::new_with_config(width, height, bitrate_bps, fps).map_err(err_string)?);
     tracing::info!("Codecs initialized: {width}x{height} @ {bitrate_bps}bps {fps}fps");
     Ok(())
 }
@@ -382,31 +443,31 @@ pub async fn destroy_codecs(state: State<'_, AppState>) -> Result<(), String> {
     *state.audio_codec.encoder.lock().await = None;
     state.audio_codec.decoders.lock().await.clear();
     *state.video_codec.encoder.lock().await = None;
-    state.video_codec.decoders.lock().await.clear();
     tracing::info!("Codecs destroyed");
     Ok(())
 }
 
-/// Resolution change only: keeps the encoder's current bitrate/fps profile.
+/// Resolution change only: keeps the encoder's profile *and* its current
+/// congestion-reduced rate.
 #[tauri::command]
-pub async fn reinit_video_encoder(
-    width: u32,
-    height: u32,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
+pub async fn reinit_video_encoder(width: u32, height: u32, state: State<'_, AppState>) -> Result<(), String> {
     validate_resolution(width, height)?;
     let mut guard = state.video_codec.encoder.lock().await;
-    // No encoder means the codecs were destroyed (call ended): a late
-    // resize must not resurrect one.
-    let Some((bitrate_bps, fps)) = guard.as_ref().map(|e| (e.base_bitrate_bps(), e.base_fps()))
-    else {
+    // No encoder means the codecs were destroyed (call ended): a late resize
+    // must not resurrect one.
+    let Some(previous) = guard.as_ref() else {
         tracing::debug!("Ignoring video encoder reinit: codecs are not initialized");
         return Ok(());
     };
-    *guard = Some(
-        VideoEncoder::new_with_config(width, height, bitrate_bps, fps)
-            .map_err(|e| e.to_string())?,
-    );
+    let rebuilt = VideoEncoder::rebuilt_from(
+        previous,
+        width,
+        height,
+        previous.base_bitrate_bps(),
+        previous.base_fps(),
+    )
+    .map_err(err_string)?;
+    *guard = Some(rebuilt);
     tracing::info!("Video encoder reinitialized: {width}x{height}");
     Ok(())
 }
@@ -422,16 +483,13 @@ pub async fn reinit_video_encoder_with_config(
     validate_resolution(width, height)?;
     let (bitrate_bps, fps) = validate_rate(bitrate_bps, fps)?;
     let mut guard = state.video_codec.encoder.lock().await;
-    // No encoder means the codecs were destroyed (call ended): a late
-    // quality-profile event must not resurrect one.
-    if guard.is_none() {
+    let Some(previous) = guard.as_ref() else {
         tracing::debug!("Ignoring video encoder reinit: codecs are not initialized");
         return Ok(());
-    }
-    *guard = Some(
-        VideoEncoder::new_with_config(width, height, bitrate_bps, fps)
-            .map_err(|e| e.to_string())?,
-    );
+    };
+    let rebuilt =
+        VideoEncoder::rebuilt_from(previous, width, height, bitrate_bps, fps).map_err(err_string)?;
+    *guard = Some(rebuilt);
     tracing::info!("Video encoder reinitialized: {width}x{height} @ {bitrate_bps}bps {fps}fps");
     Ok(())
 }
@@ -446,11 +504,12 @@ pub struct QualityProfile {
     max_height: u32,
 }
 
-/// Current call-size profile, so a transport starting after the last
-/// `quality-profile-changed` event doesn't encode at the 1:1 default.
 #[tauri::command]
 pub async fn get_quality_profile(state: State<'_, AppState>) -> Result<QualityProfile, String> {
-    let peer_count = state.conn_manager.peer_count().await;
+    let peer_count = match state.node_now().await {
+        Some(node) => node.conn_manager.peer_count().await,
+        None => 0,
+    };
     let (bitrate_bps, fps, max_width, max_height) =
         crate::connection::ConnectionManager::quality_profile_for_peers(peer_count);
     Ok(QualityProfile {
@@ -462,221 +521,556 @@ pub async fn get_quality_profile(state: State<'_, AppState>) -> Result<QualityPr
     })
 }
 
-// ── Presence (gossip-driven) ────────────────────────────────────────
+// ── Presence ────────────────────────────────────────────────────────
 
 #[tauri::command]
-pub async fn get_presence_snapshot(
-    state: State<'_, AppState>,
-) -> Result<HashMap<String, bool>, String> {
-    Ok(state.presence.snapshot().await)
-}
-
-// ── Contacts helpers ────────────────────────────────────────────────
-
-pub(crate) fn load_contacts(store: &tauri_plugin_store::Store<tauri::Wry>) -> Vec<Contact> {
-    store
-        .get("contacts")
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default()
-}
-
-/// Rewrites every valid contact id into the canonical form peers are keyed
-/// by (`canonical_node_id`), so a contact saved from e.g. a base32 id still
-/// matches `remote_id().to_string()`, and drops duplicates this creates.
-/// Invalid ids are left untouched. Returns whether anything changed.
-pub(crate) fn canonicalize_contact_ids(contacts: &mut Vec<Contact>) -> bool {
-    let mut changed = false;
-    for contact in contacts.iter_mut() {
-        if let Some(id) = canonical_node_id(&contact.node_id) {
-            if id != contact.node_id {
-                contact.node_id = id;
-                changed = true;
-            }
-        }
+pub async fn get_presence_snapshot(state: State<'_, AppState>) -> Result<HashMap<String, bool>, String> {
+    match state.node_now().await {
+        Some(node) => Ok(node.presence.snapshot().await),
+        None => Ok(HashMap::new()),
     }
+}
+
+// ── Contacts ────────────────────────────────────────────────────────
+
+/// Imports a legacy `contacts.json` store into SQLite (once), canonicalizing
+/// ids and dropping invalid/duplicate ones.
+pub(crate) fn migrate_legacy_contacts(storage: &Storage, legacy: Vec<Contact>) -> usize {
+    const MIGRATED_KEY: &str = "legacy_contacts_migrated";
+    if storage.get_meta(MIGRATED_KEY).ok().flatten().is_some() {
+        return 0;
+    }
+    let mut migrated = 0;
     let mut seen = std::collections::HashSet::new();
-    let before = contacts.len();
-    contacts.retain(|contact| seen.insert(contact.node_id.clone()));
-    changed || contacts.len() != before
+    for mut contact in legacy {
+        let Some(id) = canonical_node_id(&contact.node_id) else {
+            tracing::warn!("Skipping legacy contact with invalid id {:?}", contact.node_id);
+            continue;
+        };
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        contact.node_id = id;
+        contact.display_name = contact.display_name.chars().take(MAX_DISPLAY_NAME_LEN).collect();
+        match storage.upsert_contact(&contact) {
+            Ok(()) => migrated += 1,
+            Err(e) => tracing::warn!("Failed to migrate contact {}: {e}", contact.node_id),
+        }
+    }
+    if let Err(e) = storage.set_meta(MIGRATED_KEY, "1") {
+        tracing::warn!("Failed to record contact migration: {e}");
+    }
+    migrated
 }
 
-// ── DM commands ────────────────────────────────────────────────────
-
-#[derive(serde::Serialize)]
-pub struct FileTransferResult {
-    pub id: String,
-    pub size: u64,
+fn list_contacts(state: &AppState) -> Result<Vec<Contact>, String> {
+    state.storage.list_contacts().map_err(err_string)
 }
 
 #[tauri::command]
-pub async fn send_file(
-    peer_id: String,
-    file_path: String,
-    state: State<'_, AppState>,
-) -> Result<FileTransferResult, String> {
-    validate_peer_id(&peer_id)?;
-    let path = std::path::PathBuf::from(&file_path);
-
-    // Resolve symlinks and ../ traversal
-    let canonical = tokio::fs::canonicalize(&path)
-        .await
-        .map_err(|e| format!("Invalid file path: {e}"))?;
-
-    let name = canonical
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or("Invalid file name")?
-        .to_string();
-    let metadata = tokio::fs::metadata(&canonical)
-        .await
-        .map_err(|e| e.to_string())?;
-    if !metadata.is_file() {
-        return Err("Path is not a regular file".into());
-    }
-    let size = metadata.len();
-    const MAX_FILE_SIZE: u64 = 100 * 1024 * 1024; // 100 MB
-    if size > MAX_FILE_SIZE {
-        return Err(format!(
-            "File too large ({} bytes, max {} bytes)",
-            size, MAX_FILE_SIZE
-        ));
-    }
-    let id = uuid::Uuid::new_v4().to_string();
-
-    // File transfer receiver state is tied to a single DM stream, so ensure once
-    // and then use strict frame sends. A mid-transfer stream loss must be
-    // reported instead of reconnecting and retrying a chunk/end on a fresh stream
-    // without FileStart.
-    state
-        .conn_manager
-        .ensure_dm_connected(&peer_id)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    // Lets a FileReject from the receiver stop the loop below.
-    let _send_guard = state.conn_manager.begin_file_send(&peer_id, &id);
-    let check_rejected = || match state.conn_manager.file_send_rejection(&id) {
-        Some(reason) => Err(format!("{peer_id} rejected the file: {reason}")),
-        None => Ok(()),
-    };
-
-    state
-        .conn_manager
-        .send_dm_frame_strict(
-            &peer_id,
-            &DmMessage::FileStart {
-                name,
-                size,
-                id: id.clone(),
-            },
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-
-    // Stream file in 64KB chunks
-    use tokio::io::AsyncReadExt;
-    let mut file = tokio::fs::File::open(&canonical)
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut offset = 0u64;
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        check_rejected()?;
-        let n = file.read(&mut buf).await.map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        state
-            .conn_manager
-            .send_dm_frame_strict(
-                &peer_id,
-                &DmMessage::FileChunk {
-                    id: id.clone(),
-                    offset,
-                    data: buf[..n].to_vec(),
-                },
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        offset += n as u64;
-    }
-
-    // Send FileEnd
-    check_rejected()?;
-    state
-        .conn_manager
-        .send_dm_frame_strict(&peer_id, &DmMessage::FileEnd { id: id.clone() })
-        .await
-        .map_err(|e| e.to_string())?;
-
-    tracing::info!("Sent file to {peer_id}: {offset} bytes, transfer_id={id}");
-    Ok(FileTransferResult { id, size })
+pub async fn get_contacts(state: State<'_, AppState>) -> Result<Vec<Contact>, String> {
+    list_contacts(&state)
 }
+
+#[tauri::command]
+pub async fn add_contact(mut contact: Contact, state: State<'_, AppState>) -> Result<Vec<Contact>, String> {
+    contact.node_id = canonical_peer(&contact.node_id)?;
+    if contact.display_name.len() > MAX_DISPLAY_NAME_LEN {
+        return Err("Display name too long".into());
+    }
+    // Adding someone as a contact trusts them.
+    contact.blocked = false;
+    state.storage.upsert_contact(&contact).map_err(err_string)?;
+    if let Ok(node) = state.node().await {
+        if let Err(e) = node.presence.track_contact(&contact.node_id).await {
+            tracing::warn!("presence track failed for {}: {e}", contact.node_id);
+        }
+    }
+    list_contacts(&state)
+}
+
+#[tauri::command]
+pub async fn rename_contact(
+    node_id: String,
+    display_name: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<Contact>, String> {
+    let node_id = canonical_peer(&node_id)?;
+    if display_name.trim().is_empty() || display_name.len() > MAX_DISPLAY_NAME_LEN {
+        return Err("Invalid display name".into());
+    }
+    if !state
+        .storage
+        .rename_contact(&node_id, display_name.trim())
+        .map_err(err_string)?
+    {
+        return Err("Unknown contact".into());
+    }
+    list_contacts(&state)
+}
+
+#[tauri::command]
+pub async fn set_contact_blocked(
+    node_id: String,
+    blocked: bool,
+    state: State<'_, AppState>,
+) -> Result<Vec<Contact>, String> {
+    let node_id = canonical_peer(&node_id)?;
+    state
+        .storage
+        .set_contact_blocked(&node_id, blocked)
+        .map_err(err_string)?;
+    if let Ok(node) = state.node().await {
+        if blocked {
+            node.presence.untrack_contact(&node_id).await;
+            node.conn_manager.drop_dm_peer(&node_id, b"blocked").await;
+        } else if let Err(e) = node.presence.track_contact(&node_id).await {
+            tracing::warn!("presence track failed for {node_id}: {e}");
+        }
+    }
+    list_contacts(&state)
+}
+
+#[tauri::command]
+pub async fn remove_contact(node_id: String, state: State<'_, AppState>) -> Result<Vec<Contact>, String> {
+    let node_id = canonical_peer(&node_id)?;
+    state.storage.remove_contact(&node_id).map_err(err_string)?;
+    if let Ok(node) = state.node().await {
+        node.presence.untrack_contact(&node_id).await;
+    }
+    list_contacts(&state)
+}
+
+// ── DMs ─────────────────────────────────────────────────────────────
 
 #[tauri::command]
 pub async fn connect_dm(node_id: String, state: State<'_, AppState>) -> Result<(), String> {
-    validate_peer_id(&node_id)?;
-    state
-        .conn_manager
-        .connect_dm(&node_id)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn send_dm(
-    peer_id: String,
-    message: serde_json::Value,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    validate_peer_id(&peer_id)?;
-    let dm_msg: DmMessage = serde_json::from_value(message).map_err(|e| e.to_string())?;
-    if let DmMessage::Text { ref content, .. } = dm_msg {
-        if content.len() > MAX_CHAT_LEN {
-            return Err("DM text too long".into());
-        }
+    let node_id = canonical_peer(&node_id)?;
+    let node = state.node().await?;
+    if node.conn_manager.peer_trust(&node_id) == crate::connection::PeerTrust::Blocked {
+        return Err("Contact is blocked".into());
     }
-    state
-        .conn_manager
-        .send_dm(&peer_id, &dm_msg)
-        .await
-        .map_err(|e| e.to_string())
+    node.conn_manager.connect_dm(&node_id).await.map_err(err_string)
 }
 
-// ── Settings commands ───────────────────────────────────────────────
+/// Legacy DM send. Texts go through the durable outbox (persisted first, and
+/// queued for automatic retry if the peer is unreachable — the error is still
+/// returned so the caller knows it didn't go out now). Call signals are sent
+/// directly; backend-only variants (acks, file frames) are refused.
+#[tauri::command]
+pub async fn send_dm(peer_id: String, message: serde_json::Value, state: State<'_, AppState>) -> Result<(), String> {
+    let peer_id = canonical_peer(&peer_id)?;
+    let dm_msg: DmMessage = serde_json::from_value(message).map_err(err_string)?;
+    let node = state.node().await?;
+    let conn = &node.conn_manager;
+    match &dm_msg {
+        DmMessage::Text { content, id, .. } => {
+            if content.len() > MAX_CHAT_LEN {
+                return Err("DM text too long".into());
+            }
+            let row = conn
+                .persist_outgoing_text(&peer_id, content, id.clone())
+                .map_err(err_string)?;
+            conn.deliver_stored_text(&row).await.map_err(err_string)
+        }
+        DmMessage::CallInvite { ticket } => {
+            if ticket.len() > MAX_TICKET_LEN {
+                return Err("Ticket too large".into());
+            }
+            conn.send_dm(&peer_id, &dm_msg).await.map_err(err_string)
+        }
+        DmMessage::CallDecline | DmMessage::CallCancel | DmMessage::Heartbeat => {
+            conn.send_dm(&peer_id, &dm_msg).await.map_err(err_string)
+        }
+        _ => Err("DM message type not allowed from frontend".into()),
+    }
+}
+
+/// Persists a text DM and returns it immediately (status `sending`);
+/// delivery happens in the background and reports via `dm-status-changed`.
+#[tauri::command]
+pub async fn send_dm_text(peer_id: String, content: String, state: State<'_, AppState>) -> Result<StoredDmMessage, String> {
+    let peer_id = canonical_peer(&peer_id)?;
+    if content.is_empty() || content.len() > MAX_CHAT_LEN {
+        return Err("Invalid message length".into());
+    }
+    let node = state.node().await?;
+    let row = node
+        .conn_manager
+        .persist_outgoing_text(&peer_id, &content, None)
+        .map_err(err_string)?;
+    spawn_delivery(node, row.clone());
+    Ok(row)
+}
+
+fn spawn_delivery(node: NodeHandles, row: StoredDmMessage) {
+    tokio::spawn(async move {
+        if let Err(e) = node.conn_manager.deliver_stored_text(&row).await {
+            tracing::info!("DM {} queued for {}: {e}", row.id, row.peer_id);
+        }
+    });
+}
 
 #[tauri::command]
-pub async fn get_settings(
+pub async fn retry_dm_message(id: String, state: State<'_, AppState>) -> Result<StoredDmMessage, String> {
+    let row = state
+        .storage
+        .get_dm_message(&id)
+        .map_err(err_string)?
+        .ok_or("Unknown message")?;
+    if row.direction != "out" || row.kind != "text" || !matches!(row.status.as_str(), "queued" | "failed") {
+        return Err("Only queued or failed outgoing texts can be retried".into());
+    }
+    spawn_delivery(state.node().await?, row.clone());
+    Ok(row)
+}
+
+#[tauri::command]
+pub async fn get_conversations(state: State<'_, AppState>) -> Result<Vec<ConversationSummary>, String> {
+    state.storage.list_conversations().map_err(err_string)
+}
+
+#[tauri::command]
+pub async fn get_dm_messages(
+    peer_id: String,
+    limit: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<Vec<StoredDmMessage>, String> {
+    let peer_id = canonical_peer(&peer_id)?;
+    let limit = limit.unwrap_or(DEFAULT_DM_PAGE).clamp(1, MAX_DM_PAGE) as usize;
+    state.storage.list_dm_messages(&peer_id, limit).map_err(err_string)
+}
+
+#[tauri::command]
+pub async fn mark_dm_read(peer_id: String, state: State<'_, AppState>) -> Result<usize, String> {
+    let peer_id = canonical_peer(&peer_id)?;
+    state.storage.mark_conversation_read(&peer_id).map_err(err_string)
+}
+
+#[tauri::command]
+pub async fn delete_conversation(peer_id: String, state: State<'_, AppState>) -> Result<usize, String> {
+    let peer_id = canonical_peer(&peer_id)?;
+    state.storage.delete_conversation(&peer_id).map_err(err_string)
+}
+
+// ── Files (iroh-blobs) ──────────────────────────────────────────────
+
+/// Persists an outgoing file offer and sends it over DM.
+pub(crate) async fn offer_file(
+    conn: &ConnectionManager,
+    peer_id: &str,
+    name: String,
+    hash: iroh_blobs::Hash,
+    size: u64,
+    local_path: Option<String>,
+) -> Result<StoredDmMessage, String> {
+    let row = StoredDmMessage {
+        id: uuid::Uuid::new_v4().to_string(),
+        peer_id: peer_id.to_string(),
+        direction: "out".into(),
+        kind: "file".into(),
+        content: String::new(),
+        file_name: Some(name.clone()),
+        file_size: Some(size),
+        file_hash: Some(hash.to_hex()),
+        local_path,
+        status: "offered".into(),
+        fail_reason: None,
+        timestamp: Storage::now_ms(),
+        is_read: true,
+        is_request: false,
+    };
+    conn.storage().insert_dm_message(&row).map_err(err_string)?;
+    let offer = DmMessage::FileOffer {
+        id: row.id.clone(),
+        name,
+        size,
+        hash: hash.to_hex(),
+    };
+    if let Err(e) = conn.send_dm(peer_id, &offer).await {
+        let reason = e.to_string();
+        let _ = conn
+            .storage()
+            .transition_dm_status(&row.id, &["offered"], "failed", Some(&reason));
+        return Err(reason);
+    }
+    Ok(row)
+}
+
+/// Opens the native file picker in Rust (the webview never supplies a path),
+/// imports the chosen file into the blob store and offers it to `peer_id`.
+#[tauri::command]
+pub async fn pick_and_send_file(
+    peer_id: String,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
-) -> Result<serde_json::Value, String> {
-    let store = app.store("settings.json").map_err(|e| e.to_string())?;
-    let mut settings = store.get("app_settings").unwrap_or(serde_json::json!({}));
-    // persistent_identity is stored at the top level (not inside app_settings),
-    // so merge it into the returned object for the frontend. Persistent identity
-    // is now required; normalize older false/missing settings to true.
-    if store.get("persistent_identity").and_then(|v| v.as_bool()) != Some(true) {
-        store.set("persistent_identity", serde_json::Value::Bool(true));
-        store.save().map_err(|e| e.to_string())?;
+) -> Result<Option<StoredDmMessage>, String> {
+    let peer_id = canonical_peer(&peer_id)?;
+    let node = state.node().await?;
+    let picked = tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_file())
+        .await
+        .map_err(err_string)?;
+    let Some(picked) = picked else {
+        return Ok(None); // user cancelled
+    };
+    let path: PathBuf = picked
+        .into_path()
+        .map_err(|_| "This file can't be read directly; use send_staged_file".to_string())?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(blobs::sanitize_file_name)
+        .ok_or("Invalid file name")?;
+    let (hash, size) = node.blobs.import_path(&path).await.map_err(err_string)?;
+    offer_file(&node.conn_manager, &peer_id, name, hash, size, Some(path.to_string_lossy().to_string()))
+        .await
+        .map(Some)
+}
+
+/// Android SAF / WebView fallback: the webview hands over the bytes (base64,
+/// ≤ 50 MiB). Never a filesystem path.
+#[tauri::command]
+pub async fn send_staged_file(
+    peer_id: String,
+    name: String,
+    bytes_base64: String,
+    state: State<'_, AppState>,
+) -> Result<StoredDmMessage, String> {
+    let peer_id = canonical_peer(&peer_id)?;
+    // base64 is 4/3 the size: reject before decoding anything huge.
+    if bytes_base64.len() as u64 > blobs::MAX_STAGED_FILE_SIZE / 3 * 4 + 4 {
+        return Err(format!("File too large (max {} bytes)", blobs::MAX_STAGED_FILE_SIZE));
     }
+    let bytes = B64
+        .decode(bytes_base64.as_bytes())
+        .map_err(|_| "Invalid base64".to_string())?;
+    if bytes.is_empty() || bytes.len() as u64 > blobs::MAX_STAGED_FILE_SIZE {
+        return Err(format!("File too large (max {} bytes)", blobs::MAX_STAGED_FILE_SIZE));
+    }
+    let node = state.node().await?;
+    let (hash, size) = node.blobs.import_bytes(bytes).await.map_err(err_string)?;
+    offer_file(&node.conn_manager, &peer_id, blobs::sanitize_file_name(&name), hash, size, None).await
+}
+
+fn incoming_offer(storage: &Storage, peer_id: &str, file_id: &str) -> Result<StoredDmMessage, String> {
+    let row = storage
+        .get_dm_message(file_id)
+        .map_err(err_string)?
+        .ok_or("Unknown file")?;
+    if row.peer_id != peer_id || row.direction != "in" || row.kind != "file" {
+        return Err("Unknown file".into());
+    }
+    if row.file_hash.is_none() || row.file_name.is_none() {
+        return Err("File offer is incomplete".into());
+    }
+    Ok(row)
+}
+
+fn downloads_dir(app: &tauri::AppHandle, app_data_dir: &std::path::Path) -> PathBuf {
+    app.path()
+        .download_dir()
+        .unwrap_or_else(|_| app_data_dir.join("downloads"))
+}
+
+/// A validated, accepted offer ready to download.
+pub(crate) struct AcceptedOffer {
+    pub row: StoredDmMessage,
+    pub peer_key: iroh::PublicKey,
+    pub hash: iroh_blobs::Hash,
+    pub total: u64,
+    pub name: String,
+}
+
+/// Validates an incoming offer and moves it to `receiving`.
+pub(crate) fn begin_file_accept(storage: &Storage, peer_id: &str, file_id: &str) -> Result<AcceptedOffer, String> {
+    let mut row = incoming_offer(storage, peer_id, file_id)?;
+    let hash = blobs::parse_hash(row.file_hash.as_deref().unwrap_or_default()).map_err(err_string)?;
+    let peer_key: iroh::PublicKey = peer_id.parse().map_err(|_| "Invalid peer id".to_string())?;
+    let total = row.file_size.unwrap_or(0).min(blobs::MAX_FILE_SIZE);
+    if !storage
+        .transition_dm_status(file_id, &["offered", "failed"], "receiving", None)
+        .map_err(err_string)?
+    {
+        return Err(format!("File is already {}", row.status));
+    }
+    row.status = "receiving".into();
+    let name = row.file_name.clone().unwrap_or_else(|| "download".into());
+    Ok(AcceptedOffer {
+        row,
+        peer_key,
+        hash,
+        total,
+        name,
+    })
+}
+
+/// Fetches an accepted offer from its sender, saves it into the first
+/// writable of `dirs` (collision-free), records it, emits progress/saved (or
+/// failed) events and acks the sender. Returns the saved path.
+pub(crate) async fn download_offered_file(
+    conn: &ConnectionManager,
+    blobs: &blobs::BlobsService,
+    endpoint: &iroh::Endpoint,
+    offer: AcceptedOffer,
+    dirs: &[PathBuf],
+) -> Result<PathBuf, String> {
+    let storage = conn.storage();
+    let bus = conn.event_bus();
+    let peer_id = offer.row.peer_id.clone();
+    let file_id = offer.row.id.clone();
+    let total = offer.total;
+    let fail = |reason: String| {
+        let _ = storage.transition_dm_status(&file_id, &["receiving"], "failed", Some(&reason));
+        bus.send(Event::DmFileTransferFailed {
+            peer_id: peer_id.clone(),
+            file_id: file_id.clone(),
+            reason: Some(reason.clone()),
+        });
+        reason
+    };
+    let mut last_bytes = 0u64;
+    let mut last_at = Instant::now();
+    bus.send(Event::DmFileProgress {
+        peer_id: peer_id.clone(),
+        file_id: file_id.clone(),
+        received: 0,
+        total,
+    });
+    let fetched = blobs
+        .fetch_from_peer(endpoint, offer.peer_key, offer.hash, total, |received| {
+            if received.saturating_sub(last_bytes) >= FILE_PROGRESS_MIN_BYTES
+                || last_at.elapsed() >= FILE_PROGRESS_MIN_INTERVAL
+                || received >= total
+            {
+                last_bytes = received;
+                last_at = Instant::now();
+                bus.send(Event::DmFileProgress {
+                    peer_id: peer_id.clone(),
+                    file_id: file_id.clone(),
+                    received,
+                    total,
+                });
+            }
+        })
+        .await;
+    if let Err(e) = fetched {
+        return Err(fail(e.to_string()));
+    }
+    let mut saved = Err("no download directory".to_string());
+    for dir in dirs {
+        match blobs.export_unique(offer.hash, dir, &offer.name).await {
+            Ok(path) => {
+                saved = Ok(path);
+                break;
+            }
+            Err(e) => {
+                tracing::warn!("saving to {} failed: {e}", dir.display());
+                saved = Err(e.to_string());
+            }
+        }
+    }
+    let path = match saved {
+        Ok(path) => path,
+        Err(e) => return Err(fail(format!("could not save file: {e}"))),
+    };
+    let local_path = path.to_string_lossy().to_string();
+    let _ = storage.update_dm_file_saved(&file_id, &local_path);
+    bus.send(Event::DmFileSaved {
+        peer_id: peer_id.clone(),
+        file_id: file_id.clone(),
+        local_path,
+    });
+    if let Err(e) = conn
+        .send_dm(&peer_id, &DmMessage::FileAck { id: file_id.clone() })
+        .await
+    {
+        tracing::debug!("FileAck for {file_id} to {peer_id} not delivered: {e}");
+    }
+    Ok(path)
+}
+
+/// Accepts an offered file: fetches it from the sender over iroh-blobs in the
+/// background (`dm-file-progress`), saves it to Downloads (`dm-file-saved`)
+/// and acks the sender (`FileAck`). Returns the row, now `receiving`.
+#[tauri::command]
+pub async fn accept_file_offer(
+    peer_id: String,
+    file_id: String,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<StoredDmMessage, String> {
+    let peer_id = canonical_peer(&peer_id)?;
+    let node = state.node().await?;
+    let offer = begin_file_accept(&state.storage, &peer_id, &file_id)?;
+    let row = offer.row.clone();
+    let dirs = vec![
+        downloads_dir(&app, &state.app_data_dir),
+        state.app_data_dir.join("downloads"),
+    ];
+    tokio::spawn(async move {
+        if let Err(e) =
+            download_offered_file(&node.conn_manager, &node.blobs, &node.endpoint, offer, &dirs).await
+        {
+            tracing::warn!("file download {file_id} failed: {e}");
+        }
+    });
+    Ok(row)
+}
+
+#[tauri::command]
+pub async fn reject_file_offer(
+    peer_id: String,
+    file_id: String,
+    reason: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<StoredDmMessage, String> {
+    let peer_id = canonical_peer(&peer_id)?;
+    let mut row = incoming_offer(&state.storage, &peer_id, &file_id)?;
+    let reason: String = reason
+        .unwrap_or_else(|| "declined".to_string())
+        .chars()
+        .take(200)
+        .collect();
+    if !state
+        .storage
+        .transition_dm_status(&file_id, &["offered", "failed"], "rejected", Some(&reason))
+        .map_err(err_string)?
+    {
+        return Err(format!("File is already {}", row.status));
+    }
+    row.status = "rejected".into();
+    row.fail_reason = Some(reason.clone());
+    if let Ok(node) = state.node().await {
+        let reject = DmMessage::FileReject {
+            id: file_id.clone(),
+            reason,
+        };
+        if let Err(e) = node.conn_manager.send_dm(&peer_id, &reject).await {
+            tracing::debug!("FileReject for {file_id} not delivered: {e}");
+        }
+    }
+    Ok(row)
+}
+
+// ── Settings ────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn get_settings(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let store = app.store("settings.json").map_err(err_string)?;
+    let mut settings = store.get("app_settings").unwrap_or(serde_json::json!({}));
     if let serde_json::Value::Object(ref mut obj) = settings {
-        obj.insert(
-            "persistentIdentity".to_string(),
-            serde_json::Value::Bool(true),
-        );
-        let identity_status = identity::status_from_store(&store, &state.identity_status);
+        obj.insert("persistentIdentity".to_string(), serde_json::Value::Bool(true));
+        let identity_status = state.identity_state.read().await.legacy_status.clone();
         obj.insert(
             "identityStatus".to_string(),
-            serde_json::to_value(identity_status).map_err(|e| e.to_string())?,
+            serde_json::to_value(identity_status).map_err(err_string)?,
         );
     }
     Ok(settings)
 }
 
 /// Settings keys the webview is allowed to persist. Everything else is either
-/// backend-owned (identityStatus, persistentIdentity) or unknown — letting
-/// arbitrary keys through would let a compromised webview poison the store.
-/// The display name is persisted separately via set_pinned_name.
+/// backend-owned (identityStatus, persistentIdentity) or unknown.
 const ALLOWED_SETTINGS_KEYS: &[&str] = &[
     "preferredMic",
     "preferredCamera",
@@ -687,11 +1081,8 @@ const ALLOWED_SETTINGS_KEYS: &[&str] = &[
 const MAX_SETTINGS_VALUE_LEN: usize = 1024;
 
 #[tauri::command]
-pub async fn update_settings(
-    settings: serde_json::Value,
-    app: tauri::AppHandle,
-) -> Result<(), String> {
-    let store = app.store("settings.json").map_err(|e| e.to_string())?;
+pub async fn update_settings(settings: serde_json::Value, app: tauri::AppHandle) -> Result<(), String> {
+    let store = app.store("settings.json").map_err(err_string)?;
     let mut current = store.get("app_settings").unwrap_or(serde_json::json!({}));
     if let (serde_json::Value::Object(ref mut current_obj), serde_json::Value::Object(ref patch)) =
         (&mut current, &settings)
@@ -709,95 +1100,13 @@ pub async fn update_settings(
         }
     }
     store.set("app_settings", current);
-    store.save().map_err(|e| e.to_string())?;
+    store.save().map_err(err_string)?;
     Ok(())
 }
 
-// ── Contacts commands ───────────────────────────────────────────────
-
-#[tauri::command]
-pub async fn get_contacts(app: tauri::AppHandle) -> Result<Vec<Contact>, String> {
-    let store = app.store("contacts.json").map_err(|e| e.to_string())?;
-    Ok(load_contacts(&store))
-}
-
-#[tauri::command]
-pub async fn add_contact(
-    mut contact: Contact,
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-) -> Result<Vec<Contact>, String> {
-    // Reject malformed ids before persisting — otherwise an invalid contact is
-    // saved to disk and only fails later at presence.track_contact. Stored in
-    // canonical form so it matches the peer ids connections report.
-    contact.node_id =
-        canonical_node_id(&contact.node_id).ok_or_else(|| "Invalid contact node id".to_string())?;
-    if contact.display_name.len() > MAX_DISPLAY_NAME_LEN {
-        return Err("Display name too long".into());
-    }
-    let store = app.store("contacts.json").map_err(|e| e.to_string())?;
-    // Held across load..save so concurrent add/remove can't lose an update.
-    let _contacts_guard = state.contacts_lock.lock().await;
-    let mut contacts = load_contacts(&store);
-    canonicalize_contact_ids(&mut contacts);
-    let node_id = contact.node_id.clone();
-    let is_new = !contacts.iter().any(|c| c.node_id == node_id);
-    // Upsert by node_id
-    if let Some(existing) = contacts.iter_mut().find(|c| c.node_id == contact.node_id) {
-        existing.display_name = contact.display_name;
-        existing.last_seen = contact.last_seen;
-    } else {
-        contacts.push(contact);
-    }
-    store.set(
-        "contacts",
-        serde_json::to_value(&contacts).map_err(|e| e.to_string())?,
-    );
-    store.save().map_err(|e| e.to_string())?;
-    state
-        .conn_manager
-        .add_contact(&node_id)
-        .map_err(|e| e.to_string())?;
-
-    if is_new {
-        if let Err(e) = state.presence.track_contact(&node_id).await {
-            tracing::warn!("presence track failed for {node_id}: {e}");
-        }
-    }
-    Ok(contacts)
-}
-
-#[tauri::command]
-pub async fn remove_contact(
-    node_id: String,
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-) -> Result<Vec<Contact>, String> {
-    let node_id =
-        canonical_node_id(&node_id).ok_or_else(|| "Invalid contact node id".to_string())?;
-    let store = app.store("contacts.json").map_err(|e| e.to_string())?;
-    let _contacts_guard = state.contacts_lock.lock().await;
-    let mut contacts = load_contacts(&store);
-    canonicalize_contact_ids(&mut contacts);
-    contacts.retain(|c| c.node_id != node_id);
-    store.set(
-        "contacts",
-        serde_json::to_value(&contacts).map_err(|e| e.to_string())?,
-    );
-    store.save().map_err(|e| e.to_string())?;
-    state.conn_manager.remove_contact(&node_id);
-
-    state.presence.untrack_contact(&node_id).await;
-    Ok(contacts)
-}
-
-// ── Identity persistence commands ───────────────────────────────────
-
-// ── Name persistence commands ───────────────────────────────────────
-
 #[tauri::command]
 pub async fn get_pinned_name(app: tauri::AppHandle) -> Result<Option<String>, String> {
-    let store = app.store("settings.json").map_err(|e| e.to_string())?;
+    let store = app.store("settings.json").map_err(err_string)?;
     let pinned = store
         .get("name_pinned")
         .and_then(|v| v.as_bool())
@@ -811,212 +1120,16 @@ pub async fn get_pinned_name(app: tauri::AppHandle) -> Result<Option<String>, St
 }
 
 #[tauri::command]
-pub async fn set_pinned_name(
-    app: tauri::AppHandle,
-    name: Option<String>,
-    pinned: bool,
-) -> Result<(), String> {
+pub async fn set_pinned_name(app: tauri::AppHandle, name: Option<String>, pinned: bool) -> Result<(), String> {
     if name.as_deref().is_some_and(|n| n.len() > MAX_DISPLAY_NAME_LEN) {
         return Err("Display name too long".into());
     }
-    let store = app.store("settings.json").map_err(|e| e.to_string())?;
+    let store = app.store("settings.json").map_err(err_string)?;
     store.set("name_pinned", serde_json::json!(pinned));
     if let Some(n) = name {
         store.set("display_name", serde_json::json!(n));
     }
-    store.save().map_err(|e| e.to_string())
-}
-
-// ── Encode-once broadcast commands ──────────────────────────────────
-
-async fn encode_and_send_audio_all(
-    state: &AppState,
-    pcm_bytes: &[u8],
-    timestamp: u64,
-) -> Result<(), String> {
-    let pcm: Vec<i16> = pcm_bytes
-        .chunks_exact(2)
-        .map(|c| i16::from_le_bytes([c[0], c[1]]))
-        .collect();
-
-    let mut codec = state.audio_codec.encoder.lock().await;
-    let encoded = match codec.as_mut() {
-        Some(c) => c.encode(&pcm),
-        None => return Ok(()),
-    };
-    drop(codec);
-
-    if let Some(encoded) = encoded {
-        state.conn_manager.send_audio_to_all(&encoded, timestamp).await;
-    }
-    Ok(())
-}
-
-/// Encode audio once and send to all peers
-#[tauri::command]
-pub async fn send_audio_all(
-    request: tauri::ipc::Request<'_>,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    match request.body() {
-        tauri::ipc::InvokeBody::Raw(data) => {
-            if data.len() < 8 {
-                return Err("Payload too short".into());
-            }
-            let timestamp = u64::from_le_bytes(data[..8].try_into().unwrap());
-            encode_and_send_audio_all(&state, &data[8..], timestamp).await
-        }
-        tauri::ipc::InvokeBody::Json(value) => {
-            let data_b64 = value
-                .get("data")
-                .and_then(|v| v.as_str())
-                .ok_or("Missing data")?;
-            let timestamp = value.get("timestamp").and_then(|v| v.as_u64()).unwrap_or(0);
-            let pcm_bytes = B64
-                .decode(data_b64)
-                .map_err(|e| format!("base64 decode error: {e}"))?;
-            encode_and_send_audio_all(&state, &pcm_bytes, timestamp).await
-        }
-    }
-}
-
-/// Encode video once and send to all peers
-#[tauri::command]
-pub async fn send_video_all(
-    request: tauri::ipc::Request<'_>,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    if !state.conn_manager.has_peers().await {
-        return Ok(());
-    }
-
-    match request.body() {
-        tauri::ipc::InvokeBody::Raw(data) => {
-            // Desktop path: [w:u32LE][h:u32LE][kf:u8][ts:u64LE][rgba...]
-            if data.len() < 17 {
-                return Err("Payload too short".into());
-            }
-            let mut offset = 0usize;
-            let width = u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap());
-            offset += 4;
-            let height = u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap());
-            offset += 4;
-            let keyframe = data[offset] != 0;
-            offset += 1;
-            let timestamp = u64::from_le_bytes(data[offset..offset + 8].try_into().unwrap());
-            offset += 8;
-            let rgba = &data[offset..];
-
-            validate_resolution(width, height)?;
-
-            encode_and_send_video_all(&state, rgba, width, height, keyframe, timestamp).await
-        }
-        tauri::ipc::InvokeBody::Json(value) => {
-            // Android fallback
-            let data_b64 = value
-                .get("data")
-                .and_then(|v| v.as_str())
-                .ok_or("Missing data")?;
-            let width = value
-                .get("width")
-                .and_then(|v| v.as_u64())
-                .ok_or("Missing width")? as u32;
-            let height = value
-                .get("height")
-                .and_then(|v| v.as_u64())
-                .ok_or("Missing height")? as u32;
-            let keyframe = value
-                .get("keyframe")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let timestamp = value.get("timestamp").and_then(|v| v.as_u64()).unwrap_or(0);
-
-            validate_resolution(width, height)?;
-
-            let rgba = B64
-                .decode(data_b64)
-                .map_err(|e| format!("base64 decode error: {e}"))?;
-
-            encode_and_send_video_all(&state, &rgba, width, height, keyframe, timestamp).await
-        }
-    }
-}
-
-/// Forward a frame the webview already encoded (WebCodecs `VideoEncoder`,
-/// Annex B H.264). Used on Android, where shipping raw RGBA over the JSON IPC
-/// bridge costs ~1.2 MB of base64 per frame. Returns whether the next frame
-/// must be a keyframe (a peer asked for one, or a writer lost its chain).
-#[tauri::command]
-pub async fn send_encoded_video_all(
-    request: tauri::ipc::Request<'_>,
-    state: State<'_, AppState>,
-) -> Result<bool, String> {
-    let (timestamp, payload) = match request.body() {
-        // [ts:u64LE][annex-b...]
-        tauri::ipc::InvokeBody::Raw(data) => {
-            if data.len() <= 8 {
-                return Err("Payload too short".into());
-            }
-            let timestamp = u64::from_le_bytes(data[..8].try_into().unwrap());
-            (timestamp, data[8..].to_vec())
-        }
-        tauri::ipc::InvokeBody::Json(value) => {
-            let data_b64 = value
-                .get("data")
-                .and_then(|v| v.as_str())
-                .ok_or("Missing data")?;
-            let timestamp = value.get("timestamp").and_then(|v| v.as_u64()).unwrap_or(0);
-            let payload = B64
-                .decode(data_b64)
-                .map_err(|e| format!("base64 decode error: {e}"))?;
-            (timestamp, payload)
-        }
-    };
-    if payload.len() > crate::video_transport::MAX_VIDEO_FRAME_BYTES {
-        return Err("Encoded frame too large".into());
-    }
-    if state.conn_manager.has_peers().await {
-        state
-            .conn_manager
-            .send_video_frame_all(&payload, timestamp)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(state.conn_manager.consume_pending_keyframe_requests().await)
-}
-
-async fn encode_and_send_video_all(
-    state: &AppState,
-    rgba: &[u8],
-    width: u32,
-    height: u32,
-    keyframe: bool,
-    timestamp: u64,
-) -> Result<(), String> {
-    let force_keyframe = state.conn_manager.consume_pending_keyframe_requests().await;
-
-    // RGBA→YUV + H.264 encode is tens of ms of CPU: keep it off the async
-    // worker threads so it can't stall networking tasks.
-    let codec = state.video_codec.clone();
-    let rgba = rgba.to_vec();
-    let encoded = tokio::task::spawn_blocking(move || {
-        let mut video = codec.encoder.blocking_lock();
-        video
-            .as_mut()
-            .and_then(|encoder| encoder.encode(&rgba, width, height, keyframe || force_keyframe))
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-
-    if let Some(encoded) = encoded {
-        state
-            .conn_manager
-            .send_video_frame_all(&encoded, timestamp)
-            .await
-            .map_err(|e| e.to_string())
-    } else {
-        Ok(())
-    }
+    store.save().map_err(err_string)
 }
 
 #[cfg(test)]
@@ -1031,24 +1144,34 @@ mod tests {
             added_at: 0,
             last_seen: 0,
             source: ContactSource::Manual,
+            blocked: false,
         }
     }
 
     #[test]
-    fn canonicalize_contact_ids_normalizes_and_dedupes() {
-        let hex = iroh::SecretKey::generate().public().to_string();
-        let mut contacts = vec![
+    fn canonical_peer_normalizes_and_rejects_garbage() {
+        let hex = SecretKey::generate().public().to_string();
+        assert_eq!(canonical_peer(&hex.to_uppercase()).unwrap(), hex);
+        assert_eq!(canonical_peer(&format!("  {hex} ")).unwrap(), hex);
+        assert!(canonical_peer("garbage").is_err());
+        assert!(canonical_peer(&"a".repeat(300)).is_err());
+    }
+
+    #[test]
+    fn legacy_contacts_migrate_once_canonicalized_and_deduped() {
+        let storage = Storage::open_in_memory().unwrap();
+        let hex = SecretKey::generate().public().to_string();
+        let legacy = vec![
             contact(&hex.to_uppercase(), "first"),
             contact(&hex, "duplicate"),
             contact("garbage", "invalid"),
         ];
-        assert!(canonicalize_contact_ids(&mut contacts));
-        let ids: Vec<_> = contacts.iter().map(|c| c.node_id.as_str()).collect();
-        assert_eq!(ids, [hex.as_str(), "garbage"]);
-        assert_eq!(contacts[0].display_name, "first");
-        assert!(
-            !canonicalize_contact_ids(&mut contacts),
-            "already canonical"
-        );
+        assert_eq!(migrate_legacy_contacts(&storage, legacy.clone()), 1);
+        let stored = storage.list_contacts().unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].node_id, hex);
+        assert_eq!(stored[0].display_name, "first");
+        // Second boot: no re-import.
+        assert_eq!(migrate_legacy_contacts(&storage, legacy), 0);
     }
 }
