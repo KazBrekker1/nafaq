@@ -227,3 +227,12 @@ export function micLevelFromRms(rms: number): number {
   const level = Math.max(0, Math.min(1, (db + 60) / 60));
   return Math.round(level * 50) / 50;
 }
+
+// ── Receive diagnostics ─────────────────────────────────────────────
+// Cheap counters logged as one `[stats]` line every few seconds during a
+// call (forwarded to the backend log), so "no audio/video" reports show
+// which stage the media stops at.
+export const rxStats = { audio: 0, h264: 0, jpeg: 0, audioPlayed: 0, videoDrawn: 0 };
+export function resetRxStats() {
+  rxStats.audio = rxStats.h264 = rxStats.jpeg = rxStats.audioPlayed = rxStats.videoDrawn = 0;
+}

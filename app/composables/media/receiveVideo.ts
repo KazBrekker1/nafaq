@@ -4,6 +4,7 @@ import {
   peerMediaStates,
   peerStateIfInCall,
   requestKeyframe,
+  rxStats,
   type PendingVideoFrame,
 } from "./shared";
 
@@ -173,6 +174,7 @@ function drawFrame(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, fra
     if (canvas.width !== frame.displayWidth) canvas.width = frame.displayWidth;
     if (canvas.height !== frame.displayHeight) canvas.height = frame.displayHeight;
     ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+    rxStats.videoDrawn++;
   } finally {
     frame.close();
   }
@@ -347,6 +349,7 @@ async function drawJpegToCanvas(
     const ctx = canvas.getContext("2d");
     if (ctx) {
       ctx.drawImage(source, 0, 0, width, height);
+      rxStats.videoDrawn++;
     }
   };
 

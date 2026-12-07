@@ -5,6 +5,7 @@ mod commands;
 mod connection;
 mod events;
 mod identity;
+mod logfile;
 mod media_pipeline;
 mod media_ws;
 mod messages;
@@ -18,6 +19,8 @@ mod state;
 mod storage;
 mod video_transport;
 
+#[cfg(test)]
+mod media_bot;
 #[cfg(test)]
 mod scenarios;
 #[cfg(test)]
@@ -98,6 +101,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .path()
         .app_data_dir()
         .unwrap_or_else(|_| PathBuf::from("."));
+    let log_dir = app.path().app_log_dir().unwrap_or_else(|_| app_data_dir.join("logs"));
+    if let Err(e) = logfile::open(&log_dir) {
+        tracing::warn!("diagnostic log unavailable in {}: {e}", log_dir.display());
+    }
+    tracing::info!("Nafaq {} starting ({})", app.package_info().version, std::env::consts::OS);
 
     let storage = match storage::Storage::open(&app_data_dir.join("nafaq.db")) {
         Ok(storage) => storage,
@@ -282,8 +290,11 @@ pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::from_default_env()
-                .add_directive("nafaq=info".parse().unwrap()),
+                .add_directive("nafaq=info".parse().unwrap())
+                .add_directive("nafaq_lib=info".parse().unwrap()),
         )
+        .with_ansi(false)
+        .with_writer(|| logfile::TeeWriter)
         .init();
 
     let mut builder = tauri::Builder::default();
@@ -310,6 +321,9 @@ pub fn run() {
             commands::get_node_info,
             commands::retry_relay,
             commands::get_media_ws_info,
+            commands::frontend_log,
+            commands::read_diagnostic_log,
+            commands::dev_autojoin_ticket,
             commands::set_app_foreground,
             commands::create_call,
             commands::join_call,

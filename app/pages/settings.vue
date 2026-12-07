@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { invoke } from "@tauri-apps/api/core";
 import type { AppSettings } from "~/composables/useSettings";
 import type { SettingSelectOption } from "~/components/SettingSelect.vue";
 import { relayStatusColor } from "~/utils/format";
@@ -47,6 +48,17 @@ const resetConfirm = ref("");
 const identityBusy = ref(false);
 const identityError = ref<string | null>(null);
 const { copy: copyBackup, copied: backupCopied } = useClipboard({ copiedDuring: 2000 });
+
+// ── Diagnostics ───────────────────────────────────────────
+const { copy: copyLog, copied: logCopied } = useClipboard({ copiedDuring: 2000 });
+async function onCopyDiagnosticLog() {
+  try {
+    const log = await invoke<string>("read_diagnostic_log");
+    await copyLog(`Nafaq ${appVersion}\n${log}`);
+  } catch (e) {
+    toast.add({ title: "Couldn't copy the log", description: String(e), color: "error" });
+  }
+}
 
 const exportValid = computed(() =>
   exportPassphrase.value.length >= MIN_PASSPHRASE && exportPassphrase.value === exportConfirm.value);
@@ -425,6 +437,19 @@ onMounted(loadDevices);
           <div class="flex items-center justify-between">
             <p class="label">TRANSPORT</p>
             <p class="text-xs text-default">{{ irohVersion ? `Iroh ${irohVersion}` : "Iroh" }}</p>
+          </div>
+          <div class="flex items-center justify-between gap-3">
+            <div>
+              <p class="label">DIAGNOSTIC LOG</p>
+              <p class="text-[10px] text-muted">Recent connection and media events for bug reports. Includes node IDs, never message text or media.</p>
+            </div>
+            <UButton
+              size="xs"
+              variant="subtle"
+              :icon="logCopied ? 'i-heroicons-check' : 'i-heroicons-clipboard-document'"
+              :label="logCopied ? 'Copied' : 'Copy log'"
+              @click="onCopyDiagnosticLog"
+            />
           </div>
           <div class="space-y-2">
             <div class="flex items-center justify-between gap-3">

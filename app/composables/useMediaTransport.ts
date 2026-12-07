@@ -6,9 +6,11 @@ import {
   closePlayback,
   ensurePlaybackContext,
   peerSpeakingMap,
+  playbackNeedsGesture,
   releasePeerAudio,
   resetSpeakers,
   startActiveSpeakerDetection,
+  unlockPlayback,
   updateSpeakingMap,
 } from "./media/audioPlayback";
 import {
@@ -253,6 +255,8 @@ export function useMediaTransport() {
     peerSpeakingMap,
     activeSpeaker,
     connectionQuality,
+    playbackNeedsGesture,
+    unlockPlayback,
     initCodecs,
     registerPeerCanvas,
     startSending,

@@ -40,6 +40,9 @@ pub struct TestNode {
     /// Mirrors `AppState::latest_ticket` — the ticket this node hands out
     /// when it acts as a call host. Set it via [`TestNode::create_call_ticket`].
     pub latest_ticket: Arc<Mutex<Option<String>>>,
+    /// Inbound media from peers (what the media forwarders consume in prod).
+    pub audio_tx: broadcast::Sender<AudioPacket>,
+    pub video_tx: broadcast::Sender<VideoPacket>,
 }
 
 impl TestNode {
@@ -62,14 +65,14 @@ impl TestNode {
 
         let (event_tx, _) = broadcast::channel::<Event>(crate::events::UI_EVENT_CAPACITY);
         let (bus, internal_rx) = EventBus::with_ui(event_tx.clone());
-        let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
-        let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
+        let (audio_tx, _) = broadcast::channel::<AudioPacket>(64);
+        let (video_tx, _) = broadcast::channel::<VideoPacket>(64);
 
         let latest_ticket = Arc::new(Mutex::new(None));
         let mgr = Arc::new(ConnectionManager::new(
             bus.clone(),
-            audio_tx,
-            video_tx,
+            audio_tx.clone(),
+            video_tx.clone(),
             latest_ticket.clone(),
             storage.clone(),
         ));
@@ -113,6 +116,8 @@ impl TestNode {
             storage,
             blobs,
             latest_ticket,
+            audio_tx,
+            video_tx,
         })
     }
 

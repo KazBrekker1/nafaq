@@ -228,6 +228,33 @@ pub async fn get_media_ws_info(state: State<'_, AppState>) -> Result<MediaWsInfo
     })
 }
 
+/// WebView console output (warnings, errors, media stats) mirrored into the
+/// backend log, so one log holds both sides of a call problem.
+#[tauri::command]
+pub fn frontend_log(level: String, message: String) {
+    let message: String = message.chars().take(4000).collect();
+    match level.as_str() {
+        "error" => tracing::error!(target: "nafaq::webview", "{message}"),
+        "warn" => tracing::warn!(target: "nafaq::webview", "{message}"),
+        _ => tracing::info!(target: "nafaq::webview", "{message}"),
+    }
+}
+
+/// The recent diagnostic log (Settings → copy), to paste into a bug report.
+#[tauri::command]
+pub fn read_diagnostic_log() -> String {
+    crate::logfile::tail()
+}
+
+/// A call ticket to join on startup (`NAFAQ_DEV_AUTOJOIN`), for driving a
+/// call against the headless media bot (`media_bot.rs`) without clicking.
+/// Only whoever launches the process can set it, so release builds honour it
+/// too: that is how the signed bundle gets tested end to end.
+#[tauri::command]
+pub fn dev_autojoin_ticket() -> Option<String> {
+    std::env::var("NAFAQ_DEV_AUTOJOIN").ok().filter(|t| !t.is_empty())
+}
+
 /// Pauses presence gossip while a mobile app is backgrounded.
 #[tauri::command]
 pub async fn set_app_foreground(foreground: bool, state: State<'_, AppState>) -> Result<(), String> {
@@ -288,13 +315,19 @@ pub async fn join_call(ticket: String, state: State<'_, AppState>) -> Result<Str
         return Err("Already in another call".into());
     }
     conn.set_active_call(Some(call_ticket.room_secret));
+    let started = Instant::now();
+    tracing::info!("Joining call");
     match conn
         .connect_to_peer_with_ticket(&node.endpoint, &call_ticket.endpoint_ticket)
         .await
     {
         // setup_connection already emits PeerConnected.
-        Ok(peer_id) => Ok(peer_id),
+        Ok(peer_id) => {
+            tracing::info!("Joined call in {:.1}s", started.elapsed().as_secs_f32());
+            Ok(peer_id)
+        }
         Err(e) => {
+            tracing::warn!("Joining call failed after {:.1}s: {e}", started.elapsed().as_secs_f32());
             // Don't leave the gate open (or pointing at the wrong room) on
             // a failed join.
             if conn.peer_count().await == 0 {

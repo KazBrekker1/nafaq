@@ -33,6 +33,25 @@ export default defineNuxtConfig({
   icon: {
     clientBundle: {
       scan: true,
+      // Call dock / lobby icons: always bundled (static `nuxt generate` has no
+      // icon server, and the scan only runs when the dev server starts).
+      icons: [
+        "lucide:mic",
+        "lucide:mic-off",
+        "lucide:video",
+        "lucide:video-off",
+        "lucide:switch-camera",
+        "lucide:message-square",
+        "lucide:qr-code",
+        "lucide:user-plus",
+        "lucide:phone-off",
+        "lucide:ellipsis",
+        "lucide:chevron-up",
+        "lucide:check",
+        "lucide:volume-2",
+        "lucide:smartphone",
+        "lucide:bluetooth",
+      ],
     },
   },
 

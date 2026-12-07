@@ -1,6 +1,6 @@
 {
   "productName": "Nafaq",
-  "version": "0.12.3",
+  "version": "0.12.4",
   "identifier": "com.nafaq.app",
   "build": {
     "beforeBuildCommand": "bun generate",
@@ -31,7 +31,10 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "macOS": {
+      "entitlements": "./Entitlements.plist"
+    }
   },
   "plugins": {
     "updater": {

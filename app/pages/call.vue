@@ -467,10 +467,12 @@ async function flipCamera() {
           </div>
 
           <!-- Camera preview -->
-          <div class="relative w-full max-w-md aspect-video bg-black border-2 border-(--ui-border-accented) overflow-hidden">
-            <video ref="lobby-video" autoplay muted playsinline class="w-full h-full object-contain bg-black" />
-            <div v-if="!media.localStream.value" class="absolute inset-0 flex flex-col items-center justify-center bg-black gap-2">
-              <UIcon name="i-heroicons-video-camera" class="text-2xl text-dimmed" />
+          <div class="relative w-full max-w-md aspect-video overflow-hidden rounded-[20px] bg-neutral-950 ring-1 ring-white/10 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
+            <video ref="lobby-video" autoplay muted playsinline class="w-full h-full object-contain bg-neutral-950" />
+            <div v-if="!media.localStream.value" class="absolute inset-0 flex flex-col items-center justify-center gap-[10px] bg-neutral-950">
+              <span class="flex size-[44px] items-center justify-center rounded-full bg-white/5">
+                <UIcon name="i-lucide-video" class="size-[20px] text-dimmed" />
+              </span>
               <p class="text-muted text-xs">
                 {{ media.error.value || "Starting camera..." }}
               </p>
@@ -478,42 +480,87 @@ async function flipCamera() {
             <CallSelfVideoOverlay :audio-muted="media.audioMuted.value" :video-muted="media.videoMuted.value" />
           </div>
 
-          <!-- Mic / camera toggles + VU meter -->
-          <div class="flex items-center gap-4">
-            <UToggle
-              :model-value="media.audioMuted.value"
-              :icon="media.audioMuted.value ? 'i-lucide-mic-off' : 'i-heroicons-microphone'"
-              variant="subtle"
-              active-color="error"
-              active-variant="solid"
-              size="xl"
-              class="size-[48px]"
-              aria-label="Mute microphone"
-              @update:model-value="media.toggleAudio()"
-            />
-            <div class="h-2 w-24 sm:w-32 bg-accented">
-              <div class="h-full bg-primary transition-all duration-75" :style="{ width: `${media.micLevel.value * 100}%` }" />
+          <!-- Pre-call dock: mirrors the in-call CallControls dock. All buttons
+               are variant="ghost" so the global hard shadow / hover translate
+               doesn't apply; the classes own colour + shape. -->
+          <div
+            class="flex max-w-full flex-nowrap items-center gap-[4px] rounded-full border border-white/10 bg-neutral-900/70 p-[5px] shadow-[0_12px_40px_-12px_rgba(0,0,0,0.9)] backdrop-blur-xl backdrop-saturate-150 sm:gap-[8px] sm:p-[8px]"
+            role="toolbar"
+            aria-label="Call controls"
+          >
+            <!-- Mic + live input level (halo on the button, bars in the pill) -->
+            <div class="flex shrink-0 items-center rounded-full bg-white/10" role="group" aria-label="Microphone">
+              <UToggle
+                :model-value="media.audioMuted.value"
+                :icon="media.audioMuted.value ? 'i-lucide-mic-off' : 'i-lucide-mic'"
+                color="neutral"
+                variant="ghost"
+                active-color="neutral"
+                active-variant="ghost"
+                size="xl"
+                class="relative shrink-0 justify-center rounded-full p-0 size-[44px] sm:size-[48px] active:scale-95 transition-[background-color,color,scale,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                :class="media.audioMuted.value ? 'bg-red-500 text-white hover:bg-red-400 active:bg-red-400' : 'bg-transparent text-highlighted hover:bg-white/10 active:bg-white/15'"
+                :style="!media.audioMuted.value && media.micLevel.value > 0.02
+                  ? { boxShadow: `0 0 0 ${(Math.min(1, media.micLevel.value) * 5).toFixed(1)}px color-mix(in oklab, var(--ui-primary) 55%, transparent)` }
+                  : undefined"
+                :ui="{ leadingIcon: 'size-[20px]' }"
+                aria-label="Mute microphone"
+                @update:model-value="media.toggleAudio()"
+              />
+              <div class="flex h-[18px] items-end gap-[3px] ps-[6px] pe-[14px]" aria-hidden="true">
+                <span
+                  v-for="i in 5"
+                  :key="i"
+                  class="w-[3px] rounded-full transition-colors duration-75"
+                  :class="!media.audioMuted.value && media.micLevel.value * 5 >= i - 0.5 ? 'bg-primary' : 'bg-white/20'"
+                  :style="{ height: `${4 + i * 2.8}px` }"
+                />
+              </div>
             </div>
-            <UToggle
-              :model-value="media.videoMuted.value"
-              :icon="media.videoMuted.value ? 'i-heroicons-video-camera-slash' : 'i-heroicons-video-camera'"
-              variant="subtle"
-              active-color="error"
-              active-variant="solid"
-              size="xl"
-              class="size-[48px]"
-              aria-label="Turn camera off"
-              @update:model-value="media.toggleVideo()"
-            />
+
+            <!-- Camera (+ flip, attached, when there's more than one camera) -->
+            <div class="flex shrink-0 items-center rounded-full bg-white/10" role="group" aria-label="Camera">
+              <UToggle
+                :model-value="media.videoMuted.value"
+                :icon="media.videoMuted.value ? 'i-lucide-video-off' : 'i-lucide-video'"
+                color="neutral"
+                variant="ghost"
+                active-color="neutral"
+                active-variant="ghost"
+                size="xl"
+                class="relative shrink-0 justify-center rounded-full p-0 size-[44px] sm:size-[48px] active:scale-95 transition-[background-color,color,scale] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                :class="media.videoMuted.value ? 'bg-red-500 text-white hover:bg-red-400 active:bg-red-400' : 'bg-transparent text-highlighted hover:bg-white/10 active:bg-white/15'"
+                :ui="{ leadingIcon: 'size-[20px]' }"
+                aria-label="Turn camera off"
+                @update:model-value="media.toggleVideo()"
+              />
+              <UButton
+                v-if="isMobile || media.cameras.value.length >= 2"
+                icon="i-lucide-switch-camera"
+                color="neutral"
+                variant="ghost"
+                size="xl"
+                class="relative shrink-0 justify-center rounded-full p-0 size-[44px] sm:size-[48px] bg-transparent text-highlighted hover:bg-white/10 active:bg-white/15 active:scale-95 transition-[background-color,color,scale] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                :ui="{ leadingIcon: 'size-[20px]' }"
+                aria-label="Flip camera"
+                @click="flipCamera"
+              />
+            </div>
+
+            <div class="mx-[2px] h-[24px] w-px shrink-0 bg-white/15" aria-hidden="true" />
+
+            <!-- Cancel: same red pill as the in-call hang-up (icon-only on
+                 phones so the dock never wraps at ~360px). -->
             <UButton
-              v-if="isMobile || media.cameras.value.length >= 2"
-              icon="i-heroicons-arrow-path-rounded-square"
+              :label="directCallee ? 'Cancel call' : 'Cancel'"
+              :aria-label="directCallee ? 'Cancel call' : 'Cancel'"
+              icon="i-lucide-phone-off"
               color="neutral"
-              variant="subtle"
+              variant="ghost"
               size="xl"
-              class="size-[48px]"
-              aria-label="Flip camera"
-              @click="flipCamera"
+              class="shrink-0 justify-center rounded-full h-[44px] w-[56px] p-0 sm:h-[48px] sm:w-auto sm:ps-[16px] sm:pe-[20px] gap-[8px] text-sm font-semibold bg-red-600 text-white hover:bg-red-500 active:bg-red-500 active:scale-95 transition-[background-color,scale] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              :ui="{ leadingIcon: 'size-[18px]', label: 'hidden sm:inline' }"
+              @click="handleEndCall"
             />
           </div>
 
@@ -534,15 +581,6 @@ async function flipCamera() {
               />
             </div>
           </template>
-
-          <UButton
-            :label="directCallee ? 'Cancel call' : 'Cancel'"
-            :icon="directCallee ? 'i-heroicons-phone-x-mark' : undefined"
-            :color="directCallee ? 'error' : 'neutral'"
-            :variant="directCallee ? 'solid' : 'subtle'"
-            size="lg"
-            @click="handleEndCall"
-          />
         </div>
       </div>
     </template>
@@ -564,6 +602,18 @@ async function flipCamera() {
             </div>
           </div>
         </div>
+
+        <!-- Autoplay policy kept remote audio paused (no gesture since the
+             call started, e.g. joined without a mic): ask for one tap. -->
+        <button
+          v-if="transport.playbackNeedsGesture.value && !call.allPeersLeft.value"
+          type="button"
+          class="absolute left-1/2 top-16 z-30 -translate-x-1/2 flex items-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-semibold text-white shadow-lg hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+          @click="transport.unlockPlayback()"
+        >
+          <UIcon name="i-lucide-volume-2" class="size-4" />
+          Tap to enable sound
+        </button>
 
         <!-- Top bar -->
         <div class="absolute top-0 left-0 right-0 flex justify-between px-4 sm:px-5 py-3 sm:py-4 z-20 bg-gradient-to-b from-black/80 to-transparent">
@@ -701,49 +751,35 @@ async function flipCamera() {
         </div>
 
         <!-- Controls -->
-        <div class="shrink-0 border-t-2 border-(--ui-border-accented) bg-black/95 px-3 py-3 sm:px-5 sm:py-5">
-          <div class="flex items-center justify-between gap-3">
-            <div class="hidden sm:flex min-w-[56px] gap-[2px] items-end">
-              <div
-                v-for="i in 8"
-                :key="i"
-                class="w-[3px]"
-                :style="{
-                  height: `${3 + (i <= media.micLevel.value * 8 ? media.micLevel.value * 8 * 1.5 : 0)}px`,
-                  background: i <= media.micLevel.value * 8 ? 'var(--ui-primary)' : 'var(--ui-border-muted)'
-                }"
-              />
-            </div>
-            <div class="flex-1 flex justify-center">
-              <CallControls
-                :audio-muted="media.audioMuted.value"
-                :video-muted="media.videoMuted.value"
-                :chat-open="chatOpen"
-                :can-share-connection="!!callTicket"
-                :microphones="media.microphones.value"
-                :cameras="media.cameras.value"
-                :selected-mic="media.selectedMic.value"
-                :selected-camera="media.selectedCamera.value"
-                :unread-count="unreadCount"
-                :is-mobile="isMobile"
-                :is-android="media.isAndroidPlatform.value"
-                :audio-route="media.androidAudioRoute.value"
-                :has-bluetooth="media.hasBluetoothAudio.value"
-                can-invite
-                @toggle-audio="media.toggleAudio()"
-                @toggle-video="media.toggleVideo()"
-                @toggle-chat="chatOpen = !chatOpen"
-                @show-connection="shareModalOpen = true"
-                @invite="inviteModalOpen = true"
-                @end-call="handleEndCall"
-                @switch-mic="media.switchMic($event)"
-                @switch-camera="media.switchCamera($event)"
-                @flip-camera="flipCamera"
-                @set-audio-route="setAudioRoute"
-              />
-            </div>
-            <div class="hidden sm:block min-w-[56px]" />
-          </div>
+        <!-- Floating dock; the mic level is drawn as a halo on the mic button. -->
+        <div class="shrink-0 relative z-20 flex justify-center px-[6px] pt-[2px] pb-[10px] sm:px-5 sm:pt-1 sm:pb-[18px]">
+          <CallControls
+            :audio-muted="media.audioMuted.value"
+            :mic-level="media.micLevel.value"
+            :video-muted="media.videoMuted.value"
+            :chat-open="chatOpen"
+            :can-share-connection="!!callTicket"
+            :microphones="media.microphones.value"
+            :cameras="media.cameras.value"
+            :selected-mic="media.selectedMic.value"
+            :selected-camera="media.selectedCamera.value"
+            :unread-count="unreadCount"
+            :is-mobile="isMobile"
+            :is-android="media.isAndroidPlatform.value"
+            :audio-route="media.androidAudioRoute.value"
+            :has-bluetooth="media.hasBluetoothAudio.value"
+            can-invite
+            @toggle-audio="media.toggleAudio()"
+            @toggle-video="media.toggleVideo()"
+            @toggle-chat="chatOpen = !chatOpen"
+            @show-connection="shareModalOpen = true"
+            @invite="inviteModalOpen = true"
+            @end-call="handleEndCall"
+            @switch-mic="media.switchMic($event)"
+            @switch-camera="media.switchCamera($event)"
+            @flip-camera="flipCamera"
+            @set-audio-route="setAudioRoute"
+          />
         </div>
       </div>
 

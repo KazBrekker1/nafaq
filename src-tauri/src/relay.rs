@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use iroh::{Endpoint, EndpointAddr, TransportAddr};
+use iroh::{Endpoint, EndpointAddr, TransportAddr, Watcher};
 use iroh_tickets::endpoint::EndpointTicket;
 use iroh_tickets::Ticket;
 use tokio::sync::{Mutex, Notify};
@@ -33,6 +33,11 @@ pub async fn monitor_relay(
     let node_id = endpoint.id().to_string();
     let mut consecutive_failures = 0_u32;
     let mut retry_backoff = INITIAL_RETRY_BACKOFF;
+    // Re-check as soon as the home relay connects or drops instead of waiting
+    // out the poll/backoff timer: a slow first connect used to leave the app
+    // "not ready" (no ticket, calls blocked) for up to a minute after the
+    // relay was actually up.
+    let mut relay_watch = endpoint.home_relay_status();
 
     publish_status(
         &relay_status,
@@ -105,6 +110,13 @@ pub async fn monitor_relay(
             _ = retry_notify.notified() => {
                 retry_backoff = INITIAL_RETRY_BACKOFF;
             }
+            changed = relay_watch.updated() => {
+                if changed.is_err() {
+                    // Endpoint dropped; `closed()` below ends the loop.
+                    endpoint.closed().await;
+                }
+                retry_backoff = INITIAL_RETRY_BACKOFF;
+            }
             _ = endpoint.closed() => {
                 clear_ticket(&latest_ticket).await;
                 publish_status(
@@ -173,6 +185,7 @@ async fn publish_status(
 
     *current = status.clone();
     drop(current);
+    tracing::info!("Relay status: {status:?}{}", message.as_deref().map(|m| format!(" ({m})")).unwrap_or_default());
 
     let _ = event_tx.send(Event::RelayStatusChanged {
         status,

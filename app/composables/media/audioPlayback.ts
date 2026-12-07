@@ -13,6 +13,7 @@ import {
   peerMediaStates,
   peerStateIfInCall,
   resumeWithTimeout,
+  rxStats,
   type PeerMediaState,
 } from "./shared";
 
@@ -29,6 +30,10 @@ import {
 
 export const activeSpeaker = ref<string | null>(null);
 export const peerSpeakingMap = ref<Record<string, boolean>>({});
+/** True while remote audio can't play until a user gesture (WebKit/Android
+ *  autoplay policy, e.g. joining with the mic unavailable). The call page
+ *  shows a "Tap to enable sound" prompt that calls `unlockPlayback()`. */
+export const playbackNeedsGesture = ref(false);
 
 const SPEAKING_RMS_THRESHOLD = 0.015;
 const SPEAKING_DEBOUNCE_MS = 300;
@@ -148,12 +153,17 @@ function teardownOutputElement() {
 export async function ensurePlaybackContext(token: number) {
   if (!playbackCtx) {
     playbackCtx = createAudioContext(NETWORK_SAMPLE_RATE);
+    const ctx = playbackCtx;
+    ctx.addEventListener("statechange", () => {
+      if (ctx === playbackCtx) playbackNeedsGesture.value = ctx.state !== "running" && ctx.state !== "closed";
+    });
     setupOutput(playbackCtx);
     applyPreferredSpeaker({ onlyIfSet: true });
     const keepAlive = keepContextRunning(playbackCtx, "playback");
     disposePlaybackKeepAlive = keepAlive.dispose;
     const resumed = await resumeWithTimeout(playbackCtx);
     ensureReceiveRun(token);
+    playbackNeedsGesture.value = !resumed;
     if (!resumed) {
       console.warn("[transport] Playback AudioContext resume deferred until user interaction");
       keepAlive.resumeOnGesture();
@@ -257,6 +267,7 @@ export function handleIncomingPcm(peerId: string, tsUs: number, pcm: Int16Array)
     ensurePeerAudioNode(peerState);
     // 48 kHz PCM; the worklet resamples if the context runs at another rate.
     peerState.audioNode?.port.postMessage({ pcm: samples, tsUs }, [samples.buffer]);
+    if (peerState.audioNode) rxStats.audioPlayed++;
   }
 
   const rms = Math.sqrt(sum / pcm.length);
@@ -334,7 +345,16 @@ export function startActiveSpeakerDetection() {
 }
 
 // Releases every peer's playback nodes and the playback context itself.
+/** Must run inside a user-gesture handler (click/tap). */
+export function unlockPlayback() {
+  if (playbackCtx && playbackCtx.state !== "running" && playbackCtx.state !== "closed") {
+    playbackCtx.resume().catch(() => {});
+  }
+  void playOutputElement();
+}
+
 export async function closePlayback() {
+  playbackNeedsGesture.value = false;
   for (const [, state] of peerMediaStates) releasePeerAudio(state);
   teardownOutputElement();
   if (masterGain) {
@@ -358,4 +378,9 @@ export async function closePlayback() {
 export function resetSpeakers() {
   activeSpeaker.value = null;
   peerSpeakingMap.value = {};
+}
+
+/** For diagnostics: the playback context's state, or "none". */
+export function playbackContextState(): string {
+  return playbackCtx?.state ?? "none";
 }
