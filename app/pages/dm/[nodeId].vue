@@ -220,7 +220,7 @@ watch(peerId, (newId) => {
     </section>
 
     <div
-      class="mx-auto flex max-w-3xl min-w-0 flex-col bg-panel safe-area-top safe-area-x md:max-w-none"
+      class="mx-auto flex w-full max-w-3xl min-w-0 flex-col bg-panel safe-area-top safe-area-x md:max-w-none lg:mx-0"
       :class="{ 'safe-area-bottom': !keyboardOpen }"
       :style="{ height: viewportHeight, transform: viewportOffset ? `translateY(${viewportOffset}px)` : undefined }"
     >
