@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applySendLevel, capProfileForPreference, sendQualityForLevel } from "./sendQuality";
+import { applySendLevel, capProfileForPreference, fitCaptureDimensions, sendQualityForLevel } from "./sendQuality";
 
 const base = { bitrateBps: 400_000, fps: 12, maxWidth: 640, maxHeight: 360 };
 
@@ -45,5 +45,32 @@ describe("capProfileForPreference", () => {
     expect(capProfileForPreference(base, "high", true)).toEqual(low);
     expect(capProfileForPreference(base, "auto", true)).toEqual(low);
     expect(capProfileForPreference(base, "medium", true)).toEqual(low);
+  });
+});
+
+describe("fitCaptureDimensions", () => {
+  const bounds = { maxWidth: 640, maxHeight: 360 };
+
+  it("fits a landscape source into the box", () => {
+    expect(fitCaptureDimensions(1280, 720, bounds)).toEqual({ width: 640, height: 360 });
+    expect(fitCaptureDimensions(640, 480, bounds)).toEqual({ width: 480, height: 360 });
+  });
+
+  it("rotates the box for a portrait source instead of letterboxing it", () => {
+    expect(fitCaptureDimensions(720, 1280, bounds)).toEqual({ width: 360, height: 640 });
+    expect(fitCaptureDimensions(480, 640, bounds)).toEqual({ width: 360, height: 480 });
+  });
+
+  it("never upscales and keeps both dimensions even", () => {
+    expect(fitCaptureDimensions(320, 240, bounds)).toEqual({ width: 320, height: 240 });
+    const odd = fitCaptureDimensions(1001, 563, bounds);
+    expect(odd.width % 2).toBe(0);
+    expect(odd.height % 2).toBe(0);
+    expect(odd.width).toBeLessThanOrEqual(640);
+    expect(odd.height).toBeLessThanOrEqual(360);
+  });
+
+  it("uses the box itself when the source size is unknown", () => {
+    expect(fitCaptureDimensions(0, 0, bounds)).toEqual({ width: 640, height: 360 });
   });
 });

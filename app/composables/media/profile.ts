@@ -1,5 +1,5 @@
 import { useSettings } from "~/composables/useSettings";
-import { applySendLevel, capProfileForPreference, type VideoProfile } from "~/utils/sendQuality";
+import { applySendLevel, capProfileForPreference, fitCaptureDimensions, type VideoProfile } from "~/utils/sendQuality";
 import { isAndroid } from "./shared";
 
 export const DEFAULT_PROFILE: VideoProfile = {
@@ -61,30 +61,13 @@ export function effectiveProfile() {
   return applySendLevel(baseProfile, sendLevel);
 }
 
-function evenDimension(value: number, fallback: number) {
-  const normalized = Number.isFinite(value) ? Math.max(2, Math.round(value)) : fallback;
-  return normalized % 2 === 0 ? normalized : normalized - 1;
-}
-
+/** Capture size for the stream's video track (track settings), see
+ *  fitCaptureDimensions. Prefer the live <video> size once known: track
+ *  settings can lag a device rotation. */
 export function resolveCaptureDimensions(
   stream?: MediaStream | null,
   bounds: Pick<VideoProfile, "maxWidth" | "maxHeight"> = effectiveProfile(),
 ) {
-  const track = stream?.getVideoTracks()[0];
-  const settings = track?.getSettings();
-  const sourceWidth = Number(settings?.width || 0);
-  const sourceHeight = Number(settings?.height || 0);
-
-  if (sourceWidth > 0 && sourceHeight > 0) {
-    const scale = Math.min(bounds.maxWidth / sourceWidth, bounds.maxHeight / sourceHeight, 1);
-    return {
-      width: evenDimension(sourceWidth * scale, bounds.maxWidth),
-      height: evenDimension(sourceHeight * scale, bounds.maxHeight),
-    };
-  }
-
-  return {
-    width: evenDimension(bounds.maxWidth, bounds.maxWidth),
-    height: evenDimension(bounds.maxHeight, bounds.maxHeight),
-  };
+  const settings = stream?.getVideoTracks()[0]?.getSettings();
+  return fitCaptureDimensions(Number(settings?.width || 0), Number(settings?.height || 0), bounds);
 }

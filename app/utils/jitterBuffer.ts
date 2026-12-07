@@ -114,24 +114,112 @@ export class PcmJitterBuffer {
   }
 }
 
-export const PLAYBACK_PROCESSOR_NAME = "nafaq-playback";
+// Streaming linear-interpolation resampler (mono). Keeps the last input
+// sample and the fractional read position across blocks, so consecutive
+// blocks join without clicks or drift. Used inside the capture worklet
+// (device rate -> 48 kHz) and the playback worklet (48 kHz -> device rate)
+// when the OS forces a different AudioContext rate. Like PcmJitterBuffer it
+// is self-contained: worklet sources embed `LinearResampler.toString()`.
+export class LinearResampler {
+  inRate: number;
+  outRate: number;
+  step: number;
+  /** Position of the next output sample in input coordinates; -1 = `last`. */
+  pos: number;
+  last: number;
+  primed: boolean;
 
-/** Source for the playback AudioWorklet module (one processor per peer). */
+  constructor(inRate: number, outRate: number) {
+    this.inRate = inRate;
+    this.outRate = outRate;
+    this.step = inRate / outRate;
+    this.pos = 0;
+    this.last = 0;
+    this.primed = false;
+  }
+
+  process(input: Float32Array): Float32Array {
+    const n = input.length;
+    if (n === 0) return new Float32Array(0);
+    if (this.inRate === this.outRate) return input.slice();
+    if (!this.primed) {
+      this.primed = true;
+      this.last = input[0]!;
+      this.pos = 0;
+    }
+    const capacity = Math.max(0, Math.ceil((n - 1 - this.pos) / this.step) + 1);
+    const out = new Float32Array(capacity);
+    let count = 0;
+    let pos = this.pos;
+    while (pos <= n - 1 && count < capacity) {
+      const i0 = Math.floor(pos);
+      const frac = pos - i0;
+      const s0 = i0 < 0 ? this.last : input[i0]!;
+      const s1 = i0 + 1 <= n - 1 ? input[i0 + 1]! : s0;
+      out[count++] = s0 + (s1 - s0) * frac;
+      pos += this.step;
+    }
+    this.pos = pos - n;
+    this.last = input[n - 1]!;
+    return count === capacity ? out : out.subarray(0, count);
+  }
+}
+
+export const PLAYBACK_PROCESSOR_NAME = "nafaq-playback";
+/** Rate of the decoded PCM the backend sends (Opus decoder output). */
+export const NETWORK_SAMPLE_RATE = 48_000;
+/** Quanta between playout reports to the main thread (~43 ms at 48 kHz). */
+export const PLAYOUT_REPORT_QUANTA = 16;
+
+/** Playout position a playback worklet reports for A/V sync. */
+export interface PlayoutReport {
+  /** Whether the jitter buffer is currently playing (not refilling). */
+  playing: boolean;
+  /** Sender timestamp (µs) of the next sample to be rendered. */
+  playoutUs: number;
+  /** AudioContext.currentTime when the report was taken. */
+  at: number;
+}
+
+/** Source for the playback AudioWorklet module (one processor per peer).
+ *  Messages in: `{ pcm: Float32Array (48 kHz), tsUs?: number }`. Messages
+ *  out: PlayoutReport every PLAYOUT_REPORT_QUANTA render quanta. */
 export function playbackWorkletSource() {
   return `
 const PcmJitterBuffer = (${PcmJitterBuffer.toString()});
+const LinearResampler = (${LinearResampler.toString()});
+const NETWORK_RATE = ${NETWORK_SAMPLE_RATE};
+const REPORT_QUANTA = ${PLAYOUT_REPORT_QUANTA};
 class NafaqPlaybackProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.buffer = new PcmJitterBuffer(sampleRate);
+    this.resampler = sampleRate !== NETWORK_RATE ? new LinearResampler(NETWORK_RATE, sampleRate) : null;
+    this.endTsUs = -1;
+    this.quanta = 0;
     this.port.onmessage = (event) => {
       const data = event.data;
-      if (data && data.pcm) this.buffer.push(data.pcm);
+      if (!data || !data.pcm) return;
+      const pcm = this.resampler ? this.resampler.process(data.pcm) : data.pcm;
+      this.buffer.push(pcm);
+      if (typeof data.tsUs === "number") {
+        this.endTsUs = data.tsUs + (data.pcm.length / NETWORK_RATE) * 1e6;
+      }
     };
   }
   process(_inputs, outputs) {
     const out = outputs[0] && outputs[0][0];
     if (out) this.buffer.pull(out);
+    if (++this.quanta >= REPORT_QUANTA) {
+      this.quanta = 0;
+      if (this.endTsUs >= 0) {
+        this.port.postMessage({
+          playing: this.buffer.playing,
+          playoutUs: this.endTsUs - (this.buffer.size / sampleRate) * 1e6,
+          at: typeof currentTime === "number" ? currentTime : 0,
+        });
+      }
+    }
     return true;
   }
 }

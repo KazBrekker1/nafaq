@@ -1,3 +1,5 @@
+import type { PlayoutReport } from "~/utils/jitterBuffer";
+
 // State and helpers shared by the media transport modules (audio playback,
 // video receive, receive bridge, capture). useMediaTransport orchestrates them.
 
@@ -86,6 +88,8 @@ export interface PeerMediaState {
   jpegRendering: boolean;
   lastDrawnTimestamp: number;
   videoPaused: boolean;
+  /** Latest playout report from this peer's playback worklet (A/V sync). */
+  audioPlayout: PlayoutReport | null;
 }
 
 export const peerMediaStates = new Map<string, PeerMediaState>();
@@ -93,6 +97,11 @@ let peerIdsProvider: (() => string[]) | null = null;
 
 export function setPeerIdsProvider(provider: (() => string[]) | null) {
   peerIdsProvider = provider;
+}
+
+/** Peers currently in the call, or null when no call is receiving. */
+export function currentPeerCount(): number | null {
+  return peerIdsProvider ? peerIdsProvider().length : null;
 }
 
 export function getOrCreatePeerState(peerId: string): PeerMediaState {
@@ -112,6 +121,7 @@ export function getOrCreatePeerState(peerId: string): PeerMediaState {
       jpegRendering: false,
       lastDrawnTimestamp: 0,
       videoPaused: false,
+      audioPlayout: null,
     };
     peerMediaStates.set(peerId, state);
   }
@@ -158,58 +168,65 @@ export async function resumeWithTimeout(ctx: AudioContext) {
 
 // Keep a context running across interruptions (incoming phone call, sleep,
 // Bluetooth route change): resume on statechange, and on the next user
-// gesture when the platform refuses to resume without one.
+// gesture when the platform refuses to resume without one. `dispose` removes
+// any pending gesture listeners; it also runs by itself once the context
+// closes, so a closed context never leaves document listeners behind.
 export function keepContextRunning(ctx: AudioContext, label: string) {
+  let gestureHandler: (() => void) | null = null;
+
+  const removeGestureHandler = () => {
+    if (!gestureHandler) return;
+    document.removeEventListener("touchstart", gestureHandler);
+    document.removeEventListener("click", gestureHandler);
+    gestureHandler = null;
+  };
+
   const resumeOnGesture = () => {
+    if (ctx.state === "closed" || gestureHandler) return;
     const handler = () => {
-      document.removeEventListener("touchstart", handler);
-      document.removeEventListener("click", handler);
+      removeGestureHandler();
       if (ctx.state !== "closed" && ctx.state !== "running") ctx.resume().catch(() => {});
     };
-    document.addEventListener("touchstart", handler, { once: true });
+    gestureHandler = handler;
+    document.addEventListener("touchstart", handler, { once: true, passive: true });
     document.addEventListener("click", handler, { once: true });
   };
-  ctx.addEventListener("statechange", () => {
+
+  const onStateChange = () => {
+    if (ctx.state === "closed") {
+      dispose();
+      return;
+    }
     // "interrupted" is WebKit's state for OS-level interruptions.
     if (ctx.state === "suspended" || (ctx.state as string) === "interrupted") {
       console.warn(`[transport] ${label} AudioContext ${ctx.state}; resuming`);
       resumeWithTimeout(ctx).then((ok) => { if (!ok) resumeOnGesture(); });
     }
-  });
-  return resumeOnGesture;
+  };
+
+  function dispose() {
+    removeGestureHandler();
+    ctx.removeEventListener("statechange", onStateChange);
+  }
+
+  ctx.addEventListener("statechange", onStateChange);
+  return { resumeOnGesture, dispose };
 }
 
-// ── Byte helpers ────────────────────────────────────────────────────
-
-export const sharedTextDecoder = new TextDecoder();
-
-export function toBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const chunk = 8192;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk) as unknown as number[]);
+/** AudioContext at `sampleRate` where the platform allows it; otherwise the
+ *  device default (worklets resample to/from 48 kHz). */
+export function createAudioContext(sampleRate = 48_000): AudioContext {
+  try {
+    return new AudioContext({ sampleRate, latencyHint: "interactive" });
+  } catch {
+    return new AudioContext({ latencyHint: "interactive" });
   }
-  return btoa(binary);
 }
 
-export function fromBase64(b64: string): Uint8Array {
-  const binary = atob(b64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
-
-// Tauri Channel<Vec<u8>> serializes as JSON array, not ArrayBuffer.
-export function toArrayBuffer(data: unknown): ArrayBuffer {
-  if (data instanceof ArrayBuffer) return data;
-  if (ArrayBuffer.isView(data)) {
-    const { buffer, byteOffset, byteLength } = data;
-    return byteOffset === 0 && byteLength === buffer.byteLength
-      ? buffer as ArrayBuffer
-      : (buffer.slice(byteOffset, byteOffset + byteLength) as ArrayBuffer);
-  }
-  if (Array.isArray(data)) return new Uint8Array(data).buffer;
-  return new ArrayBuffer(0);
+/** Mic RMS (0..1) → meter level (0..1) on a -60..0 dBFS scale, in 0.02 steps. */
+export function micLevelFromRms(rms: number): number {
+  if (!(rms > 0)) return 0;
+  const db = 20 * Math.log10(rms);
+  const level = Math.max(0, Math.min(1, (db + 60) / 60));
+  return Math.round(level * 50) / 50;
 }

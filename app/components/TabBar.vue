@@ -1,6 +1,6 @@
 <template>
   <nav
-    class="fixed inset-x-0 bottom-0 z-50 border-t-2 border-(--ui-border-accented) bg-default"
+    class="shrink-0 z-50 border-t-2 border-(--ui-border-accented) bg-default"
     style="padding-bottom: env(safe-area-inset-bottom, 0px);"
   >
     <div class="grid grid-cols-4 text-center">

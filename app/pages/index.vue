@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import { formatRelativeTime, avatarLetter, relayStatusColor } from "~/utils/format";
 
-const { connectionProgress, relayStatus, nodeError } = useCall();
-const { contacts, displayName: contactDisplayName } = useContacts();
+const {
+  connectionProgress, relayStatus, nodeError, displayName, namePinned, state: callState, error: callError, createCall,
+} = useCall();
+const { retryRelay } = useNodeRuntime();
+const { contacts, displayName: contactDisplayName, isContact } = useContacts();
 const { isOnline } = usePresence();
-const { conversations, unreadCounts } = useDM();
+const { conversationList } = useDM();
+const toast = useToast();
 const appVersion = useRuntimeConfig().public.appVersion;
 const {
   status: updateStatus, isUpdateAvailable, latestVersion, dismissedVersion, checkForUpdateOnce, dismissUpdate,
@@ -16,10 +20,54 @@ function openUpdateModal() {
   showUpdateModal.value = true;
 }
 
+// ── First run: no display name yet ───────────────────────
+// Latched (not a plain computed on the name) so the card doesn't vanish on
+// the first keystroke. Waits for the stored name to have loaded.
+const showNamePrompt = ref(false);
+watch(namePinned, (loaded) => {
+  if (loaded !== null && !displayName.value.trim()) showNamePrompt.value = true;
+}, { immediate: true });
+
+// ── Calls ────────────────────────────────────────────────
+
+const joinModalOpen = ref(false);
+// "ringing" is the incoming-call banner, not a call to go back to.
+const callBusy = computed(() => callState.value !== "idle" && callState.value !== "ringing");
+
+// A group call: create a ticket, then share it from the /call lobby.
+async function startCall() {
+  if (callBusy.value) {
+    navigateTo("/call");
+    return;
+  }
+  const ticket = await createCall();
+  if (!ticket) {
+    toast.add({ title: "Could not start a call", description: callError.value ?? undefined, color: "error" });
+    return;
+  }
+  navigateTo("/call");
+}
+
+// ── Relay ────────────────────────────────────────────────
+
+const relayRetrying = ref(false);
+const relayTrouble = computed(() => relayStatus.value === "degraded" || relayStatus.value === "offline");
+
+async function onRetryRelay() {
+  relayRetrying.value = true;
+  try {
+    await retryRelay();
+  } catch (e) {
+    toast.add({ title: "Relay retry failed", description: String(e), color: "error" });
+  } finally {
+    relayRetrying.value = false;
+  }
+}
+
 // ── Online contacts ──────────────────────────────────────
 
 const onlineContacts = computed(() =>
-  contacts.value.filter(c => isOnline(c.node_id))
+  contacts.value.filter(c => !c.blocked && isOnline(c.node_id))
 );
 
 // ── Updates ──────────────────────────────────────────────
@@ -48,32 +96,27 @@ interface RecentItem {
   unread: number;
 }
 
-const recentItems = computed<RecentItem[]>(() => {
-  const items: RecentItem[] = [];
-  for (const [nid, msgs] of Object.entries(conversations.value)) {
-    if (!msgs || msgs.length === 0) continue;
-    const last = msgs[msgs.length - 1]!;
-    let preview: string;
-    if (last.type === "text") {
-      preview = last.content.length > 40 ? last.content.slice(0, 40) + "…" : last.content;
-    } else {
-      preview = `[File] ${last.name}`;
-    }
-    items.push({
-      nodeId: nid,
-      name: contactDisplayName(nid),
+// Chats only: message requests live on the Messages page.
+const recentItems = computed<RecentItem[]>(() => conversationList.value
+  .filter(item => item.lastMessage && (!item.isRequest || isContact(item.peerId)))
+  .slice(0, 5)
+  .map((item) => {
+    const last = item.lastMessage!;
+    const preview = last.kind === "text"
+      ? (last.content.length > 40 ? last.content.slice(0, 40) + "…" : last.content)
+      : `[File] ${last.fileName ?? "file"}`;
+    return {
+      nodeId: item.peerId,
+      name: contactDisplayName(item.peerId),
       preview,
       timestamp: last.timestamp,
-      unread: unreadCounts.value[nid] ?? 0,
-    });
-  }
-  items.sort((a, b) => b.timestamp - a.timestamp);
-  return items.slice(0, 5);
-});
+      unread: item.unreadCount,
+    };
+  }));
 </script>
 
 <template>
-  <div class="min-h-full bg-default safe-area-inset-min">
+  <div class="min-h-full bg-default pb-4">
 
     <!-- Header -->
     <div class="sticky top-0 z-10 border-b border-default bg-default px-5 py-4">
@@ -81,6 +124,44 @@ const recentItems = computed<RecentItem[]>(() => {
     </div>
 
     <div class="mx-auto max-w-xl space-y-4 p-4">
+
+      <!-- ── FIRST RUN: NAME ── -->
+      <UCard v-if="showNamePrompt" :ui="{ body: 'space-y-2' }">
+        <div class="flex items-center justify-between gap-2">
+          <p class="label">WHAT SHOULD PEOPLE CALL YOU?</p>
+          <UButton
+            v-if="displayName.trim()"
+            size="xs"
+            variant="ghost"
+            label="Done"
+            @click="() => { showNamePrompt = false }"
+          />
+        </div>
+        <p class="text-[10px] text-muted">Shown to people you call or message. Saved on this device.</p>
+        <NameInput v-model="displayName" placeholder="Your display name" />
+      </UCard>
+
+      <!-- ── CALL ACTIONS ── -->
+      <div class="grid grid-cols-2 gap-3">
+        <UButton
+          block
+          size="lg"
+          icon="i-heroicons-video-camera"
+          :label="callBusy ? 'Back to call' : 'Start call'"
+          :loading="callState === 'creating'"
+          :disabled="callState === 'ringing'"
+          @click="startCall"
+        />
+        <UButton
+          block
+          size="lg"
+          variant="outline"
+          icon="i-heroicons-phone-arrow-down-left"
+          label="Join call"
+          :disabled="callState !== 'idle'"
+          @click="() => { joinModalOpen = true }"
+        />
+      </div>
 
       <!-- ── IDENTITY CARD ── -->
       <UCard>
@@ -95,6 +176,16 @@ const recentItems = computed<RecentItem[]>(() => {
           <p v-if="nodeError" class="text-[10px] text-error">
             {{ nodeError }}
           </p>
+          <UButton
+            v-if="relayTrouble"
+            size="xs"
+            variant="subtle"
+            color="warning"
+            icon="i-heroicons-arrow-path"
+            label="Retry relay"
+            :loading="relayRetrying"
+            @click="onRetryRelay"
+          />
         </div>
       </UCard>
 
@@ -238,6 +329,7 @@ const recentItems = computed<RecentItem[]>(() => {
     </footer>
 
     <AppUpdateModal v-model:open="showUpdateModal" />
+    <JoinCallModal v-model:open="joinModalOpen" />
 
   </div>
 </template>

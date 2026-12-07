@@ -1,7 +1,13 @@
 import { ref } from "vue";
 import { useSettings } from "~/composables/useSettings";
-import { PLAYBACK_PROCESSOR_NAME, playbackWorkletSource } from "~/utils/jitterBuffer";
 import {
+  NETWORK_SAMPLE_RATE,
+  PLAYBACK_PROCESSOR_NAME,
+  playbackWorkletSource,
+  type PlayoutReport,
+} from "~/utils/jitterBuffer";
+import {
+  createAudioContext,
   ensureReceiveRun,
   keepContextRunning,
   peerMediaStates,
@@ -12,6 +18,14 @@ import {
 
 // Remote audio: one playback worklet (jitter buffer) per peer, plus speaking /
 // active-speaker detection from the decoded PCM levels.
+//
+// Output path: peer gains → master gain → MediaStreamAudioDestinationNode →
+// hidden <audio autoplay playsinline>. Playing through a media element gives
+// the WebView's voice processing (Chromium/WebKit WebRTC APM) an echo
+// reference for the mic's echo cancellation; AudioContext.destination alone
+// doesn't on most platforms. Falls back to ctx.destination when
+// createMediaStreamDestination is missing, or while the element is blocked
+// by autoplay policy (until the next user gesture).
 
 export const activeSpeaker = ref<string | null>(null);
 export const peerSpeakingMap = ref<Record<string, boolean>>({});
@@ -22,33 +36,127 @@ const ACTIVE_SPEAKER_INTERVAL_MS = 300;
 const ACTIVE_SPEAKER_SWITCH_THRESHOLD = 1.5;
 const ACTIVE_SPEAKER_MIN_DURATION_MS = 500;
 const ACTIVE_SPEAKER_SILENCE_MS = 1000;
+/** Playout reports older than this are not trusted for A/V sync. */
+const PLAYOUT_REPORT_MAX_AGE_S = 0.25;
+
+type SinkCapable = { setSinkId?: (sinkId: string) => Promise<void> };
 
 let playbackCtx: AudioContext | null = null;
+let disposePlaybackKeepAlive: (() => void) | null = null;
 let playbackWorkletLoaded: Promise<boolean> | null = null;
 let activeSpeakerInterval: ReturnType<typeof setInterval> | null = null;
+let masterGain: GainNode | null = null;
+let streamDest: MediaStreamAudioDestinationNode | null = null;
+let outputEl: HTMLAudioElement | null = null;
+let outputRoutedToElement = false;
+let removeOutputGestureRetry: (() => void) | null = null;
 
-// Route remote audio to Settings → speaker where the WebView supports it
-// (AudioContext.setSinkId); elsewhere the system default output is used.
+// Route remote audio to Settings → speaker where the WebView supports it:
+// on the hidden output element when that's in use, else on the context.
 export function applyPreferredSpeaker({ onlyIfSet = false } = {}) {
-  const ctx = playbackCtx as (AudioContext & { setSinkId?: (sinkId: string) => Promise<void> }) | null;
-  if (!ctx || typeof ctx.setSinkId !== "function") return;
   const sinkId = useSettings().settings.value.preferredSpeaker ?? "";
   if (onlyIfSet && !sinkId) return;
-  ctx.setSinkId(sinkId).catch((e) => {
+  const targets: SinkCapable[] = [];
+  if (outputEl) targets.push(outputEl as unknown as SinkCapable);
+  if (playbackCtx) targets.push(playbackCtx as unknown as SinkCapable);
+  const target = targets.find((t) => typeof t.setSinkId === "function");
+  target?.setSinkId!(sinkId).catch((e) => {
     console.warn("[transport] setSinkId failed:", e);
   });
 }
 
+function routeOutput(toElement: boolean) {
+  if (!playbackCtx || !masterGain) return;
+  if (toElement && !streamDest) return;
+  try { masterGain.disconnect(); } catch {}
+  masterGain.connect(toElement ? streamDest! : playbackCtx.destination);
+  outputRoutedToElement = toElement;
+}
+
+function clearOutputGestureRetry() {
+  removeOutputGestureRetry?.();
+  removeOutputGestureRetry = null;
+}
+
+async function playOutputElement() {
+  const el = outputEl;
+  if (!el) return;
+  try {
+    await el.play();
+    if (el === outputEl && !outputRoutedToElement) routeOutput(true);
+  } catch (e) {
+    if (el !== outputEl) return;
+    // Autoplay policy: play directly (no AEC reference) until a gesture
+    // lets the element start, rather than staying silent.
+    console.warn("[transport] Playback element blocked; using AudioContext output until a gesture", e);
+    if (outputRoutedToElement) routeOutput(false);
+    if (removeOutputGestureRetry) return;
+    const retry = () => {
+      clearOutputGestureRetry();
+      void playOutputElement();
+    };
+    document.addEventListener("click", retry, { once: true });
+    document.addEventListener("touchstart", retry, { once: true, passive: true });
+    removeOutputGestureRetry = () => {
+      document.removeEventListener("click", retry);
+      document.removeEventListener("touchstart", retry);
+    };
+  }
+}
+
+function setupOutput(ctx: AudioContext) {
+  masterGain = ctx.createGain();
+  masterGain.gain.value = 1;
+  if (typeof ctx.createMediaStreamDestination === "function" && typeof document !== "undefined") {
+    try {
+      streamDest = ctx.createMediaStreamDestination();
+      const el = document.createElement("audio");
+      el.autoplay = true;
+      el.setAttribute("playsinline", "");
+      (el as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
+      el.style.display = "none";
+      el.srcObject = streamDest.stream;
+      document.body.appendChild(el);
+      outputEl = el;
+      routeOutput(true);
+      void playOutputElement();
+      return;
+    } catch (e) {
+      console.warn("[transport] MediaStream playback output unavailable; using AudioContext output", e);
+      teardownOutputElement();
+    }
+  }
+  masterGain.connect(ctx.destination);
+  outputRoutedToElement = false;
+}
+
+function teardownOutputElement() {
+  clearOutputGestureRetry();
+  if (outputEl) {
+    try { outputEl.pause(); } catch {}
+    outputEl.srcObject = null;
+    outputEl.remove();
+    outputEl = null;
+  }
+  if (streamDest) {
+    try { streamDest.disconnect(); } catch {}
+    streamDest = null;
+  }
+  outputRoutedToElement = false;
+}
+
 export async function ensurePlaybackContext(token: number) {
   if (!playbackCtx) {
-    playbackCtx = new AudioContext({ sampleRate: 48000 });
+    playbackCtx = createAudioContext(NETWORK_SAMPLE_RATE);
+    setupOutput(playbackCtx);
     applyPreferredSpeaker({ onlyIfSet: true });
-    const resumeOnGesture = keepContextRunning(playbackCtx, "playback");
+    const keepAlive = keepContextRunning(playbackCtx, "playback");
+    disposePlaybackKeepAlive = keepAlive.dispose;
     const resumed = await resumeWithTimeout(playbackCtx);
     ensureReceiveRun(token);
     if (!resumed) {
       console.warn("[transport] Playback AudioContext resume deferred until user interaction");
-      resumeOnGesture();
+      keepAlive.resumeOnGesture();
     }
   } else if (playbackCtx.state !== "running") {
     await resumeWithTimeout(playbackCtx);
@@ -76,6 +184,20 @@ export async function ensurePlaybackContext(token: number) {
   }
 }
 
+/** Sender timestamp (µs) of the audio this peer is playing right now, or
+ *  null when unknown (not playing, refilling, or reports are stale). Audio
+ *  and video timestamps share the sender's clock, so video frames can be
+ *  scheduled against it. */
+export function getPeerAudioPlayoutUs(peerId: string): number | null {
+  const ctx = playbackCtx;
+  const report = peerMediaStates.get(peerId)?.audioPlayout;
+  if (!ctx || ctx.state !== "running" || !report || !report.playing) return null;
+  const age = ctx.currentTime - report.at;
+  if (age < 0 || age > PLAYOUT_REPORT_MAX_AGE_S) return null;
+  const outputLatency = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
+  return report.playoutUs + (age - outputLatency) * 1e6;
+}
+
 function ensurePeerAudioNode(peerState: PeerMediaState) {
   if (!playbackCtx || peerState.audioNode) return;
   const node = new AudioWorkletNode(playbackCtx, PLAYBACK_PROCESSOR_NAME, {
@@ -86,7 +208,10 @@ function ensurePeerAudioNode(peerState: PeerMediaState) {
   const gain = playbackCtx.createGain();
   gain.gain.value = 1;
   node.connect(gain);
-  gain.connect(playbackCtx.destination);
+  gain.connect(masterGain ?? playbackCtx.destination);
+  node.port.onmessage = (event: MessageEvent<PlayoutReport>) => {
+    peerState.audioPlayout = event.data;
+  };
   peerState.audioNode = node;
   peerState.audioGainNode = gain;
 }
@@ -94,9 +219,11 @@ function ensurePeerAudioNode(peerState: PeerMediaState) {
 export function releasePeerAudio(peerState: PeerMediaState) {
   if (peerState.audioNode) {
     try { peerState.audioNode.disconnect(); } catch {}
+    peerState.audioNode.port.onmessage = null;
     peerState.audioNode.port.close();
     peerState.audioNode = null;
   }
+  peerState.audioPlayout = null;
   if (peerState.audioGainNode) {
     try { peerState.audioGainNode.disconnect(); } catch {}
     peerState.audioGainNode = null;
@@ -111,26 +238,28 @@ export function updateSpeakingMap() {
   peerSpeakingMap.value = newMap;
 }
 
-export function handleIncomingPcm(peerId: string, pcmBytes: Uint8Array) {
-  if (!playbackCtx) return;
-  if (pcmBytes.byteLength < 2) return;
+export function handleIncomingPcm(peerId: string, tsUs: number, pcm: Int16Array) {
+  if (!playbackCtx || pcm.length === 0) return;
   const peerState = peerStateIfInCall(peerId);
   if (!peerState) return;
 
-  // Copy out of the IPC buffer (it may be unaligned for Int16Array).
-  const int16 = new Int16Array(pcmBytes.slice(0, pcmBytes.byteLength & ~1).buffer);
-  const samples = new Float32Array(int16.length);
+  const samples = new Float32Array(pcm.length);
   let sum = 0;
-  for (let i = 0; i < int16.length; i++) {
-    const sample = int16[i]! / 32768;
+  for (let i = 0; i < pcm.length; i++) {
+    const sample = pcm[i]! / 32768;
     samples[i] = sample;
     sum += sample * sample;
   }
 
-  ensurePeerAudioNode(peerState);
-  peerState.audioNode?.port.postMessage({ pcm: samples }, [samples.buffer]);
+  // Before the context runs (no user gesture yet, OS interruption) nothing
+  // drains the jitter buffer: don't queue audio that would play late.
+  if (playbackCtx.state === "running") {
+    ensurePeerAudioNode(peerState);
+    // 48 kHz PCM; the worklet resamples if the context runs at another rate.
+    peerState.audioNode?.port.postMessage({ pcm: samples, tsUs }, [samples.buffer]);
+  }
 
-  const rms = Math.sqrt(sum / int16.length);
+  const rms = Math.sqrt(sum / pcm.length);
   const now = Date.now();
   peerState.lastAudioAt = now;
   peerState.lastAudioRms = 0.7 * peerState.lastAudioRms + 0.3 * rms;
@@ -207,6 +336,13 @@ export function startActiveSpeakerDetection() {
 // Releases every peer's playback nodes and the playback context itself.
 export async function closePlayback() {
   for (const [, state] of peerMediaStates) releasePeerAudio(state);
+  teardownOutputElement();
+  if (masterGain) {
+    try { masterGain.disconnect(); } catch {}
+    masterGain = null;
+  }
+  disposePlaybackKeepAlive?.();
+  disposePlaybackKeepAlive = null;
   if (playbackCtx) {
     await playbackCtx.close().catch(() => {});
     playbackCtx = null;

@@ -1,393 +1,524 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import { computed, effectScope, ref, watch } from "vue";
-import { usePresence } from "./usePresence";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { computed, ref } from "vue";
+import { onIdentityChanged } from "./useNodeRuntime";
 
-export type DmMessageStatus = "sending" | "sent" | "delivered" | "failed";
+// DMs are persisted in SQLite by the backend (storage.rs). This composable is
+// a view over that store: it hydrates from get_conversations/get_dm_messages
+// and folds the backend's DM events into the in-memory copy. Delivery and
+// retry (the durable outbox) are the backend's job.
 
-export interface DmTextMessage {
-  type: "text";
-  content: string;
-  timestamp: number;
-  from: "self" | "peer";
-  status: DmMessageStatus;
-  clientId?: string;
-}
+export type DmStatus =
+  | "queued" | "sending" | "sent" | "delivered" | "failed"
+  | "offered" | "receiving" | "completed" | "rejected";
 
-export interface DmFileMessage {
-  type: "file";
-  name: string;
-  size: number;
+// storage.rs StoredDmMessage (camelCase).
+export interface StoredDmMessage {
   id: string;
-  progress: number; // 0-1
-  localPath: string | null;
-  from: "self" | "peer";
+  peerId: string;
+  direction: "in" | "out";
+  kind: "text" | "file";
+  content: string;
+  fileName?: string | null;
+  fileSize?: number | null;
+  fileHash?: string | null;
+  localPath?: string | null;
+  status: DmStatus;
+  failReason?: string | null;
   timestamp: number;
-  failed?: boolean;
-  failReason?: string;
+  isRead: boolean;
+  isRequest: boolean;
 }
 
-export type DmMessageItem = DmTextMessage | DmFileMessage;
+// Plus live, never-persisted receive progress for file transfers.
+export interface DmMessage extends StoredDmMessage {
+  received?: number;
+  total?: number;
+}
 
-// Deep refs: messages are mutated in place.
-const conversations = ref<Record<string, DmMessageItem[]>>({});
+export interface ConversationSummary {
+  peerId: string;
+  lastMessage?: StoredDmMessage | null;
+  unreadCount: number;
+  isRequest: boolean;
+}
+
+export interface ConversationListItem {
+  peerId: string;
+  lastMessage: DmMessage | null;
+  unreadCount: number;
+  isRequest: boolean;
+}
+
+/** Largest file the webview may stage as base64 (blobs.rs MAX_STAGED_FILE_SIZE). */
+export const MAX_STAGED_FILE_BYTES = 50 * 1024 * 1024;
+const DM_PAGE_SIZE = 200;
+
+// Loaded messages per peer (deep: messages are mutated in place).
+const conversations = ref<Record<string, DmMessage[]>>({});
+// Per-peer list metadata, also for peers whose history isn't loaded yet.
+const lastMessages = ref<Record<string, DmMessage | null>>({});
 const unreadCounts = ref<Record<string, number>>({});
+// Peers whose conversation started as a message request (from a non-contact).
+const requestPeers = ref<Record<string, boolean>>({});
 const totalUnread = computed(() => Object.values(unreadCounts.value).reduce((a, b) => a + b, 0));
+
+const conversationList = computed<ConversationListItem[]>(() => {
+  const peers = new Set([...Object.keys(lastMessages.value), ...Object.keys(conversations.value)]);
+  const items: ConversationListItem[] = [];
+  for (const peerId of peers) {
+    const lastMessage = lastMessages.value[peerId] ?? null;
+    if (!lastMessage) continue;
+    items.push({
+      peerId,
+      lastMessage,
+      unreadCount: unreadCounts.value[peerId] ?? 0,
+      isRequest: requestPeers.value[peerId] === true,
+    });
+  }
+  return items.sort((a, b) => (b.lastMessage?.timestamp ?? 0) - (a.lastMessage?.timestamp ?? 0));
+});
+
 // Conversation the DM page is showing; its incoming messages don't count as unread.
 let activeConversation: string | null = null;
-// Peers the Rust backend has confirmed a live DM connection for (populated
-// ONLY by the "dm-connected" event, never optimistically — otherwise the local
-// view can claim "connected" when the backend actually rejected the stream and
-// then refuse to re-dial).
+// Peers the backend confirmed a live DM connection for ("dm-connected").
 const connectedPeers = new Set<string>();
-// Peers with an in-flight connect_dm invoke, to de-dup concurrent dials
-// without falsely marking them connected.
+// Peers with an in-flight connect_dm, to de-dup concurrent dials.
 const connectingPeers = new Set<string>();
-// Peers whose most recent connect_dm attempt failed — cleared on the next
-// successful connect (dm-connected event). Surfaced as a minimal inline
-// notice; the failed message itself still retries via retryFailedMessages.
+// Peers whose most recent connect_dm attempt failed — cleared on dm-connected.
 const connectErrors = ref<Record<string, boolean>>({});
 
-let dmListenerInitialized = false;
-let dmUnlisteners: Array<() => void> = [];
+let listenersPromise: Promise<void> | null = null;
+let hydratePromise: Promise<void> | null = null;
+let dmUnlisteners: UnlistenFn[] = [];
 
-function findFileMsg(peerId: string, fileId: string): DmFileMessage | undefined {
-  return conversations.value[peerId]?.find(
-    (m): m is DmFileMessage => m.type === "file" && m.id === fileId,
-  );
+// ── Local store helpers ──────────────────────────────────────────────
+
+// Text delivery only moves forward: an ack ("delivered") can race the
+// "sent" status event. queued/sending/failed share the lowest rank so a
+// failed message can be retried.
+const TEXT_RANK: Partial<Record<DmStatus, number>> = { queued: 0, sending: 0, failed: 0, sent: 1, delivered: 2 };
+
+function canMoveTo(message: DmMessage, status: DmStatus): boolean {
+  if (message.kind !== "text") return true;
+  return (TEXT_RANK[status] ?? 0) >= (TEXT_RANK[message.status] ?? 0);
 }
 
-function findTextMsg(peerId: string, clientId: string): DmTextMessage | undefined {
-  return conversations.value[peerId]?.find(
-    (m): m is DmTextMessage => m.type === "text" && m.clientId === clientId,
-  );
+function findMessage(peerId: string, id: string): DmMessage | undefined {
+  return conversations.value[peerId]?.find(m => m.id === id);
 }
 
-function pushMessage(nodeId: string, msg: DmMessageItem) {
-  (conversations.value[nodeId] ??= []).push(msg);
-  if (activeConversation !== nodeId) {
-    unreadCounts.value[nodeId] = (unreadCounts.value[nodeId] ?? 0) + 1;
+function setLastMessage(peerId: string, message: DmMessage) {
+  const current = lastMessages.value[peerId];
+  if (!current || current.id === message.id || message.timestamp >= current.timestamp) {
+    lastMessages.value[peerId] = message;
   }
 }
 
-// Status only moves forward: an ack can arrive before send_dm resolves, and
-// the late "sent" must not downgrade "delivered". "sending" and "failed" share
-// the lowest rank so a failed message can be retried.
-const STATUS_RANK: Record<DmMessageStatus, number> = { sending: 0, failed: 0, sent: 1, delivered: 2 };
+/** Inserts or merges a stored row; returns true if it was new. */
+function upsertMessage(row: StoredDmMessage): boolean {
+  const list = (conversations.value[row.peerId] ??= []);
+  const existing = list.find(m => m.id === row.id);
+  if (existing) {
+    const { status, ...rest } = row;
+    Object.assign(existing, rest);
+    if (canMoveTo(existing, status)) existing.status = status;
+    setLastMessage(row.peerId, existing);
+    return false;
+  }
+  const message: DmMessage = { ...row };
+  // Keep chronological order; new rows are almost always the newest.
+  let at = list.length;
+  while (at > 0 && list[at - 1]!.timestamp > message.timestamp) at -= 1;
+  list.splice(at, 0, message);
+  setLastMessage(row.peerId, list.find(m => m.id === row.id)!);
+  return true;
+}
 
-function setDmTextStatus(nodeId: string, clientId: string, status: DmMessageStatus) {
-  const message = findTextMsg(nodeId, clientId);
-  if (message && STATUS_RANK[status] >= STATUS_RANK[message.status]) {
-    message.status = status;
+function updateMessage(peerId: string, id: string, patch: Partial<DmMessage>) {
+  const targets = [findMessage(peerId, id), lastMessages.value[peerId]];
+  for (const target of new Set(targets)) {
+    if (!target || target.id !== id) continue;
+    const { status, ...rest } = patch;
+    Object.assign(target, rest);
+    if (status && canMoveTo(target, status)) target.status = status;
   }
 }
 
-// Per-peer send queue: every text delivery (first send, manual resend,
-// reconnect retry) runs strictly one after another in enqueue order, so a
-// retry can't race a fresh send and land messages out of order.
-const sendQueues = new Map<string, Promise<unknown>>();
-
-function enqueue<T>(nodeId: string, task: () => Promise<T>): Promise<T> {
-  const run = (sendQueues.get(nodeId) ?? Promise.resolve()).then(task);
-  const tail = run.catch(() => {});
-  sendQueues.set(nodeId, tail);
-  void tail.then(() => {
-    if (sendQueues.get(nodeId) === tail) sendQueues.delete(nodeId);
-  });
-  return run;
+function markIncoming(peerId: string, isRequest: boolean) {
+  if (isRequest) requestPeers.value[peerId] = true;
+  if (activeConversation === peerId) {
+    // Shown right away: keep the persisted read state in step.
+    invoke("mark_dm_read", { peerId }).catch(() => {});
+  } else {
+    unreadCounts.value[peerId] = (unreadCounts.value[peerId] ?? 0) + 1;
+  }
 }
 
-// Messages queued or in flight, keyed by clientId, so a manual resend and the
-// automatic retry can't both queue the same message.
-const queuedTexts = new Set<string>();
+function resetStore() {
+  conversations.value = {};
+  lastMessages.value = {};
+  unreadCounts.value = {};
+  requestPeers.value = {};
+  connectErrors.value = {};
+  connectedPeers.clear();
+  connectingPeers.clear();
+}
 
-// When a send to a peer fails (typically: offline, the dial timed out), every
-// text queued behind it would otherwise sit through its own full dial.
-// Messages queued before that failure fail fast instead; the dm-connected /
-// presence retry sends them once the peer is reachable.
-const sendFailures = new Map<string, number>();
+// ── Hydration ────────────────────────────────────────────────────────
 
-// Deliver an existing text message (already in the conversation) and resolve its
-// status to "sent" or "failed". Shared by sendText, manual resend, and the
-// automatic retry on reconnect. Never throws — failure is surfaced via status.
-function deliverText(nodeId: string, message: DmTextMessage): Promise<boolean> {
-  const clientId = message.clientId;
-  if (!clientId || queuedTexts.has(clientId)) return Promise.resolve(false);
-  queuedTexts.add(clientId);
-  const failuresAtQueue = sendFailures.get(nodeId) ?? 0;
-  // Show a queued retry as in progress right away (not only once it runs).
-  if (message.status === "failed") setDmTextStatus(nodeId, clientId, "sending");
-  return enqueue(nodeId, async () => {
+// Conversation list from SQLite. Retried by the next useDM() on failure.
+function hydrate(): Promise<void> {
+  hydratePromise ??= (async () => {
     try {
-      const current = findTextMsg(nodeId, clientId);
-      if (!current) return false;
-      if (STATUS_RANK[current.status] >= STATUS_RANK.sent) return true;
-      if ((sendFailures.get(nodeId) ?? 0) > failuresAtQueue) {
-        setDmTextStatus(nodeId, clientId, "failed");
-        return false;
+      const summaries = await invoke<ConversationSummary[]>("get_conversations");
+      for (const summary of summaries ?? []) {
+        const { peerId } = summary;
+        if (summary.lastMessage) setLastMessage(peerId, { ...summary.lastMessage });
+        // Events that raced the snapshot already counted themselves.
+        unreadCounts.value[peerId] = Math.max(unreadCounts.value[peerId] ?? 0, summary.unreadCount ?? 0);
+        if (summary.isRequest) requestPeers.value[peerId] = true;
       }
-      current.status = "sending";
-      await invoke("send_dm", {
-        peerId: nodeId,
-        message: { type: "text", content: current.content, timestamp: current.timestamp, id: clientId },
-      });
-      setDmTextStatus(nodeId, clientId, "sent");
-      return true;
     } catch (error) {
-      console.warn("[dm] send failed:", error);
-      sendFailures.set(nodeId, (sendFailures.get(nodeId) ?? 0) + 1);
-      setDmTextStatus(nodeId, clientId, "failed");
-      return false;
-    } finally {
-      queuedTexts.delete(clientId);
+      console.warn("[dm] get_conversations failed:", error);
+      hydratePromise = null;
     }
+  })();
+  return hydratePromise;
+}
+
+// One conversation's history. Rows already in memory (live events that raced
+// the query) are merged by id, never duplicated.
+async function loadMessages(peerId: string): Promise<void> {
+  try {
+    const rows = await invoke<StoredDmMessage[]>("get_dm_messages", { peerId, limit: DM_PAGE_SIZE });
+    for (const row of rows ?? []) upsertMessage(row);
+    if (rows?.some(row => row.isRequest)) requestPeers.value[peerId] = true;
+  } catch (error) {
+    console.warn("[dm] get_dm_messages failed:", error);
+  }
+}
+
+// ── Backend events ───────────────────────────────────────────────────
+
+interface DmReceivedPayload {
+  peer_id?: string;
+  message?: { type?: string; content?: string; timestamp?: number; id?: string };
+  isRequest?: boolean;
+  stored?: StoredDmMessage;
+}
+
+function onDmReceived(payload: DmReceivedPayload) {
+  const peerId = payload?.peer_id;
+  if (!peerId) return;
+  let row = payload.stored;
+  if (!row) {
+    // Only persisted texts carry `stored`; anything else isn't a chat line.
+    const message = payload.message;
+    if (message?.type !== "text" || typeof message.content !== "string") return;
+    row = {
+      id: message.id || `live-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      peerId,
+      direction: "in",
+      kind: "text",
+      content: message.content,
+      status: "delivered",
+      timestamp: Date.now(),
+      isRead: false,
+      isRequest: payload.isRequest === true,
+    };
+  }
+  if (upsertMessage(row)) markIncoming(peerId, payload.isRequest === true || row.isRequest);
+}
+
+async function registerListeners(): Promise<void> {
+  const registrations: Array<Promise<UnlistenFn>> = [
+    listen<DmReceivedPayload>("dm-received", event => onDmReceived(event.payload)),
+
+    listen<{ peer_id?: string; id?: string; status?: DmStatus; reason?: string | null }>("dm-status-changed", (event) => {
+      const { peer_id, id, status, reason } = event.payload ?? {};
+      if (!peer_id || !id || !status) return;
+      updateMessage(peer_id, id, {
+        status,
+        failReason: status === "failed" || status === "queued" ? reason ?? null : null,
+      });
+    }),
+
+    listen<{ peer_id?: string; id?: string }>("dm-ack-received", (event) => {
+      const { peer_id, id } = event.payload ?? {};
+      if (peer_id && id) updateMessage(peer_id, id, { status: "delivered" });
+    }),
+
+    listen<{ peer_id?: string; file_id?: string; message?: StoredDmMessage }>("dm-file-offered", (event) => {
+      const { peer_id, message } = event.payload ?? {};
+      if (!peer_id || !message) return;
+      if (upsertMessage(message)) markIncoming(peer_id, message.isRequest);
+    }),
+
+    listen<{ peer_id?: string; file_id?: string; received?: number; total?: number }>("dm-file-progress", (event) => {
+      const { peer_id, file_id, received, total } = event.payload ?? {};
+      if (!peer_id || !file_id) return;
+      const message = findMessage(peer_id, file_id);
+      if (!message) return;
+      message.received = received ?? 0;
+      message.total = total || message.fileSize || 0;
+      if (message.status === "offered" || message.status === "failed") message.status = "receiving";
+    }),
+
+    listen<{ peer_id?: string; file_id?: string; local_path?: string }>("dm-file-saved", (event) => {
+      const { peer_id, file_id, local_path } = event.payload ?? {};
+      if (!peer_id || !file_id) return;
+      updateMessage(peer_id, file_id, { status: "completed", localPath: local_path ?? null, failReason: null });
+    }),
+
+    // Sender side: the recipient saved our file.
+    listen<{ peer_id?: string; file_id?: string }>("dm-file-completed", (event) => {
+      const { peer_id, file_id } = event.payload ?? {};
+      if (peer_id && file_id) updateMessage(peer_id, file_id, { status: "completed", failReason: null });
+    }),
+
+    // Receiver: the download failed. Sender: the recipient declined it (the
+    // backend stores that as "rejected"). Matched by the transfer's real id
+    // whatever the local path, and the reason is always kept.
+    listen<{ peer_id?: string; file_id?: string; reason?: string | null }>("dm-file-transfer-failed", (event) => {
+      const { peer_id, file_id, reason } = event.payload ?? {};
+      if (!peer_id || !file_id) return;
+      const message = findMessage(peer_id, file_id) ?? lastMessages.value[peer_id];
+      const outgoing = message?.id === file_id ? message.direction === "out" : false;
+      updateMessage(peer_id, file_id, {
+        status: outgoing ? "rejected" : "failed",
+        failReason: reason || (outgoing ? "declined" : "transfer failed"),
+      });
+    }),
+
+    listen<{ peer_id?: string }>("dm-connected", (event) => {
+      const peerId = event.payload?.peer_id;
+      if (!peerId) return;
+      connectedPeers.add(peerId);
+      delete connectErrors.value[peerId];
+    }),
+
+    listen<{ peer_id?: string }>("dm-disconnected", (event) => {
+      const peerId = event.payload?.peer_id;
+      if (peerId) connectedPeers.delete(peerId);
+    }),
+  ];
+  const settled = await Promise.allSettled(registrations);
+  for (const result of settled) {
+    if (result.status === "fulfilled") dmUnlisteners.push(result.value);
+  }
+  const failed = settled.find(result => result.status === "rejected");
+  if (failed) throw (failed as PromiseRejectedResult).reason;
+}
+
+function destroyListeners() {
+  for (const unlisten of dmUnlisteners.splice(0)) unlisten();
+  listenersPromise = null;
+}
+
+// Listeners first, then the snapshot, so nothing emitted in between is lost.
+// A failed registration rolls back fully, so a later call can retry.
+function initDmListeners(): Promise<void> {
+  listenersPromise ??= registerListeners().catch((error) => {
+    console.warn("[dm] listener init failed:", error);
+    destroyListeners();
+    throw error;
+  });
+  return listenersPromise.then(hydrate, () => {});
+}
+
+onIdentityChanged(async () => {
+  resetStore();
+  hydratePromise = null;
+  await hydrate();
+  if (activeConversation) await loadMessages(activeConversation);
+});
+
+// ── Platform ─────────────────────────────────────────────────────────
+
+let mobileCache: boolean | null = null;
+
+async function isMobilePlatform(): Promise<boolean> {
+  if (mobileCache !== null) return mobileCache;
+  try {
+    const { platform } = await import("@tauri-apps/plugin-os");
+    const os = platform();
+    mobileCache = os === "android" || os === "ios";
+  } catch {
+    mobileCache = typeof navigator !== "undefined" && /android|iphone|ipad/i.test(navigator.userAgent);
+  }
+  return mobileCache;
+}
+
+// Mobile: the native picker hands out content:// URIs Rust can't open, so the
+// webview reads the bytes itself and stages them.
+function pickFileInWebview(): Promise<File | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.style.display = "none";
+    let settled = false;
+    const finish = (file: File | null) => {
+      if (settled) return;
+      settled = true;
+      input.remove();
+      resolve(file);
+    };
+    input.addEventListener("change", () => finish(input.files?.[0] ?? null));
+    input.addEventListener("cancel", () => finish(null));
+    document.body.appendChild(input);
+    input.click();
   });
 }
 
-function failedTexts(nodeId: string): DmTextMessage[] {
-  return (conversations.value[nodeId] ?? []).filter(
-    (m): m is DmTextMessage => m.type === "text" && m.from === "self" && m.status === "failed",
-  );
+function readAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error ?? new Error("Could not read file"));
+    reader.onload = () => {
+      const url = String(reader.result ?? "");
+      resolve(url.slice(url.indexOf(",") + 1));
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
-// Re-send any text messages still marked "failed" for this peer, in their
-// original order (the per-peer queue serializes them). A message that fails
-// again is left "failed" and doesn't block the rest.
-async function retryFailedMessages(nodeId: string) {
-  await Promise.all(failedTexts(nodeId).map(m => deliverText(nodeId, m)));
+async function stageFile(peerId: string, file: File): Promise<StoredDmMessage> {
+  if (file.size === 0) throw new Error("File is empty");
+  if (file.size > MAX_STAGED_FILE_BYTES) {
+    throw new Error(`File is too large (max ${MAX_STAGED_FILE_BYTES / 1024 / 1024} MB on this device)`);
+  }
+  const bytesBase64 = await readAsBase64(file);
+  return await invoke<StoredDmMessage>("send_staged_file", { peerId, name: file.name || "file", bytesBase64 });
 }
 
-async function dial(nodeId: string) {
-  // Already connected, or a connect is already in flight — don't double-dial.
-  if (connectedPeers.has(nodeId) || connectingPeers.has(nodeId)) return;
-  connectingPeers.add(nodeId);
+// ── Public API ───────────────────────────────────────────────────────
+
+async function dial(peerId: string) {
+  if (connectedPeers.has(peerId) || connectingPeers.has(peerId)) return;
+  connectingPeers.add(peerId);
   try {
-    await invoke("connect_dm", { nodeId });
-    // Intentionally do NOT add to connectedPeers here — the "dm-connected"
-    // event is the source of truth. If Rust rejected the stream, no event
-    // fires and a later dial correctly re-dials.
-    // Rust may already have been connected (no new dm-connected, e.g. after
-    // a frontend reload): retry anything still failed now. Deduped by
-    // queuedTexts if dm-connected also fires.
-    void retryFailedMessages(nodeId);
+    // "dm-connected" is the source of truth for connectedPeers; the backend
+    // flushes queued texts itself once the connection is up.
+    await invoke("connect_dm", { nodeId: peerId });
+    delete connectErrors.value[peerId];
   } catch (error) {
     console.warn("[dm] connect_dm failed:", error);
-    connectErrors.value[nodeId] = true;
+    connectErrors.value[peerId] = true;
   } finally {
-    connectingPeers.delete(nodeId);
+    connectingPeers.delete(peerId);
   }
-}
-
-// Failed messages otherwise only retry on dm-connected, which needs someone to
-// dial. When presence sees a peer with undelivered messages come online, dial
-// it (debounced per peer, since presence can flap) so the retry happens.
-const PRESENCE_RETRY_DELAY_MS = 1500;
-const presenceRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
-let stopPresenceWatch: (() => void) | null = null;
-
-function schedulePresenceRetry(nodeId: string) {
-  clearTimeout(presenceRetryTimers.get(nodeId));
-  presenceRetryTimers.set(nodeId, setTimeout(() => {
-    presenceRetryTimers.delete(nodeId);
-    if (failedTexts(nodeId).length === 0) return;
-    if (connectedPeers.has(nodeId)) void retryFailedMessages(nodeId);
-    else void dial(nodeId);
-  }, PRESENCE_RETRY_DELAY_MS));
-}
-
-function watchPresenceForRetries() {
-  const { onlineStatus } = usePresence();
-  // Detached scope: the first useDM() caller is usually a component, and the
-  // watcher must outlive it.
-  const scope = effectScope(true);
-  scope.run(() => {
-    watch(onlineStatus, (now, before) => {
-      for (const [peerId, online] of Object.entries(now)) {
-        if (online && !before?.[peerId] && failedTexts(peerId).length > 0) {
-          schedulePresenceRetry(peerId);
-        }
-      }
-    });
-  });
-  stopPresenceWatch = () => scope.stop();
-}
-
-async function initDmListeners() {
-  if (dmListenerInitialized) return;
-  dmListenerInitialized = true;
-  watchPresenceForRetries();
-
-  dmUnlisteners.push(await listen<any>("dm-file-saved", (event) => {
-    const { peer_id, file_id, local_path } = event.payload;
-    if (!peer_id || !file_id) return;
-    const fileMsg = findFileMsg(peer_id, file_id);
-    if (fileMsg) {
-      fileMsg.localPath = local_path;
-      fileMsg.failed = false;
-    }
-  }));
-
-  dmUnlisteners.push(await listen<any>("dm-file-transfer-failed", (event) => {
-    const { peer_id, file_id, reason } = event.payload;
-    if (!peer_id || !file_id) return;
-    const fileMsg = findFileMsg(peer_id, file_id);
-    if (fileMsg && fileMsg.localPath === null) {
-      fileMsg.failed = true;
-      fileMsg.failReason = typeof reason === "string" ? reason : undefined;
-    }
-  }));
-
-  dmUnlisteners.push(await listen<any>("dm-received", (event) => {
-    const { peer_id, message } = event.payload;
-    if (!peer_id || !message) return;
-    if (message.type === "text") {
-      pushMessage(peer_id, {
-        type: "text",
-        content: message.content,
-        timestamp: message.timestamp,
-        from: "peer",
-        status: "sent",
-      });
-    } else if (message.type === "file_start") {
-      pushMessage(peer_id, {
-        type: "file",
-        name: message.name,
-        size: message.size,
-        id: message.id,
-        progress: 0,
-        localPath: null,
-        from: "peer",
-        timestamp: Date.now(),
-      });
-    } else if (message.type === "file_end") {
-      const fileMsg = findFileMsg(peer_id, message.id);
-      if (fileMsg) fileMsg.progress = 1;
-    }
-  }));
-
-  // Lightweight per-chunk progress for the receiver. Raw chunk payloads are no
-  // longer streamed over IPC (they're written to disk in Rust), so this tiny
-  // event keeps the receive-side progress bar moving without flooding the bridge.
-  dmUnlisteners.push(await listen<any>("dm-file-progress", (event) => {
-    const { peer_id, file_id, received } = event.payload;
-    if (!peer_id || !file_id) return;
-    const fileMsg = findFileMsg(peer_id, file_id);
-    if (fileMsg && fileMsg.size > 0) {
-      fileMsg.progress = Math.min(1, received / fileMsg.size);
-    }
-  }));
-
-  dmUnlisteners.push(await listen<{ peer_id?: string }>("dm-connected", (event) => {
-    const pid = event.payload?.peer_id;
-    if (!pid) return;
-    connectedPeers.add(pid);
-    delete connectErrors.value[pid];
-    // A reconnect just landed — flush anything that failed while we were down.
-    void retryFailedMessages(pid);
-  }));
-
-  dmUnlisteners.push(await listen<{ peer_id?: string }>("dm-disconnected", (event) => {
-    const pid = event.payload?.peer_id;
-    if (pid) connectedPeers.delete(pid);
-  }));
-
-  // Delivery ack for a Text message we sent — resolves to "delivered".
-  // Backward compatible: an older peer never sends this, so our messages to
-  // it simply stay at "sent" forever (no regression from today's behavior).
-  dmUnlisteners.push(await listen<any>("dm-ack-received", (event) => {
-    const { peer_id, id } = event.payload;
-    if (peer_id && id) setDmTextStatus(peer_id, id, "delivered");
-  }));
 }
 
 export function useDM() {
-  // Auto-initialize listeners so passive consumers (TabBar, messages page)
-  // receive DM events without needing to call connect() first
+  // Auto-initialize so passive consumers (TabBar, messages page) see events.
   void initDmListeners();
 
-  async function connect(nodeId: string) {
-    activeConversation = nodeId;
-    await dial(nodeId);
+  /** Marks `peerId` as the open conversation and dials it. */
+  async function connect(peerId: string) {
+    activeConversation = peerId;
+    await dial(peerId);
   }
 
-  async function sendText(nodeId: string, content: string) {
-    const timestamp = Date.now();
-    const pendingMessage: DmTextMessage = {
-      type: "text",
-      content,
-      timestamp,
-      from: "self",
-      status: "sending",
-      clientId: `${timestamp}-${Math.random().toString(36).slice(2)}`,
-    };
-    pushMessage(nodeId, pendingMessage);
-    await deliverText(nodeId, pendingMessage);
+  /** Re-dial after a failure (the "retry connection" action). */
+  async function reconnect(peerId: string) {
+    delete connectErrors.value[peerId];
+    connectedPeers.delete(peerId);
+    await dial(peerId);
   }
 
-  // Manually retry a single failed message (e.g. tapping the FAILED label).
-  async function resend(nodeId: string, message: DmTextMessage) {
-    if (message.status === "sending") return;
-    await deliverText(nodeId, message);
+  /** Open a conversation: load its history, mark it read, then dial. */
+  async function openConversation(peerId: string) {
+    activeConversation = peerId;
+    markRead(peerId);
+    await Promise.all([loadMessages(peerId), dial(peerId)]);
   }
 
-  async function sendFile(nodeId: string, filePath: string) {
-    const name = filePath.split(/[/\\]/).pop() || "file";
-    // Create the card BEFORE the transfer invoke resolves — send_file only
-    // returns once the whole file has streamed, so waiting for it to create
-    // the card means a failed (or merely slow) outgoing transfer is
-    // invisible until it either finishes or throws. A locally-unique
-    // placeholder id lets the card render immediately in a pending state;
-    // it's swapped for the backend's real transfer id on success.
-    const pendingId = `pending-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    pushMessage(nodeId, {
-      type: "file", name, size: 0, id: pendingId, progress: 0,
-      localPath: null, from: "self", timestamp: Date.now(),
-    });
-    try {
-      const result = await invoke<{ id: string; size: number }>("send_file", { peerId: nodeId, filePath });
-      const card = findFileMsg(nodeId, pendingId);
-      if (card) {
-        Object.assign(card, { id: result.id, size: result.size, progress: 1, localPath: filePath, failed: false });
-      }
-    } catch (error) {
-      console.warn("[dm] send_file failed:", error);
-      const card = findFileMsg(nodeId, pendingId);
-      if (card) card.failed = true;
-      throw error;
+  // Persisted first and returned straight away (status sending/queued);
+  // delivery progress arrives as dm-status-changed. Throws if the backend
+  // refused to store it (invalid length, node not running).
+  async function sendText(peerId: string, content: string): Promise<DmMessage> {
+    const row = await invoke<StoredDmMessage>("send_dm_text", { peerId, content });
+    upsertMessage(row);
+    return findMessage(peerId, row.id)!;
+  }
+
+  async function retryMessage(id: string): Promise<void> {
+    const row = await invoke<StoredDmMessage>("retry_dm_message", { id });
+    upsertMessage({ ...row, status: "sending", failReason: null });
+  }
+
+  /**
+   * Pick a file and offer it to `peerId`. Resolves null when the user
+   * cancelled the picker; throws (for the caller to toast) on failure.
+   */
+  async function sendFile(peerId: string): Promise<DmMessage | null> {
+    let row: StoredDmMessage | null;
+    if (await isMobilePlatform()) {
+      const file = await pickFileInWebview();
+      if (!file) return null;
+      row = await stageFile(peerId, file);
+    } else {
+      row = await invoke<StoredDmMessage | null>("pick_and_send_file", { peerId });
+    }
+    if (!row) return null;
+    upsertMessage(row);
+    return findMessage(peerId, row.id) ?? null;
+  }
+
+  async function acceptFileOffer(peerId: string, fileId: string): Promise<void> {
+    const row = await invoke<StoredDmMessage>("accept_file_offer", { peerId, fileId });
+    upsertMessage(row);
+  }
+
+  async function rejectFileOffer(peerId: string, fileId: string, reason?: string): Promise<void> {
+    const row = await invoke<StoredDmMessage>("reject_file_offer", { peerId, fileId, reason });
+    upsertMessage(row);
+  }
+
+  function markRead(peerId: string) {
+    const hadUnread = (unreadCounts.value[peerId] ?? 0) > 0;
+    unreadCounts.value[peerId] = 0;
+    if (hadUnread || activeConversation === peerId) {
+      invoke("mark_dm_read", { peerId }).catch((error) => {
+        console.warn("[dm] mark_dm_read failed:", error);
+      });
     }
   }
 
-  function markRead(nodeId: string) {
-    unreadCounts.value[nodeId] = 0;
+  async function deleteConversation(peerId: string): Promise<void> {
+    await invoke("delete_conversation", { peerId });
+    delete conversations.value[peerId];
+    delete lastMessages.value[peerId];
+    delete unreadCounts.value[peerId];
+    delete requestPeers.value[peerId];
   }
 
-  // Only clear if it's still ours: on /dm/A → /dm/B the new page may have
-  // set B before A's unmount runs.
-  function clearActiveConversation(nodeId: string) {
-    if (activeConversation === nodeId) activeConversation = null;
+  // Accepting a request (adding the sender as a contact) moves the
+  // conversation to Chats.
+  function clearRequest(peerId: string) {
+    delete requestPeers.value[peerId];
+  }
+
+  // Only clear if it's still ours: on /dm/A → /dm/B the new conversation may
+  // already be active.
+  function clearActiveConversation(peerId: string) {
+    if (activeConversation === peerId) activeConversation = null;
   }
 
   return {
-    conversations, unreadCounts, totalUnread, connectErrors,
-    connect, clearActiveConversation,
-    sendText, resend, sendFile, markRead,
+    conversations, lastMessages, unreadCounts, requestPeers, totalUnread, conversationList, connectErrors,
+    connect, reconnect, openConversation, clearActiveConversation, loadMessages,
+    sendText, retryMessage, sendFile, acceptFileOffer, rejectFileOffer,
+    markRead, deleteConversation, clearRequest,
   };
 }
 
-// On HMR, tear down listeners and drop cached connection state so a reloaded
-// module starts clean instead of leaking duplicate listeners or trusting a
-// stale "connected" set.
+// HMR: drop listeners and cached state so a reloaded module starts clean.
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
-    for (const un of dmUnlisteners) un();
-    dmUnlisteners = [];
-    dmListenerInitialized = false;
-    stopPresenceWatch?.();
-    stopPresenceWatch = null;
-    for (const timer of presenceRetryTimers.values()) clearTimeout(timer);
-    presenceRetryTimers.clear();
-    connectedPeers.clear();
-    connectingPeers.clear();
-    connectErrors.value = {};
+    destroyListeners();
+    hydratePromise = null;
+    resetStore();
   });
 }

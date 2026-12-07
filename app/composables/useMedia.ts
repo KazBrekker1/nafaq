@@ -1,9 +1,29 @@
+import { readonly, ref, watch, type Ref } from "vue";
+import {
+  captureMicLevel,
+  setCaptureAudioMuted,
+  setCaptureVideoMuted,
+} from "./media/capture";
+import { micLevelFromRms } from "./media/shared";
+
 export interface MediaDevice {
   deviceId: string;
   label: string;
 }
 
+export type AndroidAudioRoute = "speaker" | "earpiece" | "bluetooth";
+
+/** Native bridge injected by MainActivity into the Android WebView. */
+interface NafaqAndroidBridge {
+  startCallMode: (title: string, body: string, hasCamera: boolean) => void;
+  stopCallMode: () => void;
+  setAudioRoute: (route: AndroidAudioRoute) => boolean;
+  getAudioRoute: () => AndroidAudioRoute;
+  hasBluetoothAudio: () => boolean;
+}
+
 const MEDIA_API_UNAVAILABLE = "Camera/mic API unavailable in this webview. On macOS, ensure the app has camera & microphone permissions.";
+const MIC_LEVEL_INTERVAL_MS = 66;
 
 // Singleton state — shared across lobby and call pages
 const localStream = ref<MediaStream | null>(null);
@@ -16,25 +36,124 @@ const audioMuted = ref(false);
 const videoMuted = ref(false);
 const error = ref<string | null>(null);
 
-const IS_ANDROID = /android/i.test(navigator.userAgent);
+const IS_ANDROID = typeof navigator !== "undefined" && /android/i.test(navigator.userAgent);
+const IS_MOBILE = IS_ANDROID || (typeof navigator !== "undefined" && /iphone|ipad|ipod/i.test(navigator.userAgent));
+const isAndroidPlatformRef = ref(IS_ANDROID);
+const isAndroidPlatform: Readonly<Ref<boolean>> = readonly(isAndroidPlatformRef);
+const androidAudioRoute = ref<AndroidAudioRoute>("earpiece");
+const hasBluetoothAudio = ref(false);
+
 let micLevelTimer: ReturnType<typeof setInterval> | null = null;
 let audioContext: AudioContext | null = null;
 
-// Invalidates in-flight getUserMedia attempts: a startPreview that resolves
-// after a newer startPreview/stopPreview must discard (and stop) its stream,
-// not leak a live camera/mic capture.
-let previewGeneration = 0;
+// Monotonic token for preview attempts: startPreview checks it after every
+// await, so a stopPreview (or newer startPreview) landing mid-getUserMedia /
+// mid-enumerateDevices makes the stale attempt stop its stream and bail
+// before it can install a stream, a level timer or an AudioContext.
+let previewToken = 0;
 
-let prefsLoaded = false;
+// Facing mode requested by flipCamera when no device id is known for it.
+let preferredFacing: "user" | "environment" | null = null;
+
+let prefsSeeded = false;
+let prefsPromise: Promise<void> | null = null;
+let captureLevelWatchStarted = false;
+
+function androidBridge(): NafaqAndroidBridge | null {
+  if (typeof window === "undefined") return null;
+  return (window as unknown as { __NAFAQ_ANDROID__?: NafaqAndroidBridge }).__NAFAQ_ANDROID__ ?? null;
+}
+
+function seedPrefsFromSettings() {
+  const { settings } = useSettings();
+  if (!selectedCamera.value && settings.value.preferredCamera) selectedCamera.value = settings.value.preferredCamera;
+  if (!selectedMic.value && settings.value.preferredMic) selectedMic.value = settings.value.preferredMic;
+}
+
+// Persisted device preferences load asynchronously; wait for them once so
+// the first preview doesn't open the default camera/mic instead.
+function ensurePrefsLoaded(): Promise<void> {
+  prefsPromise ??= (async () => {
+    const settingsStore = useSettings();
+    try {
+      await (settingsStore as unknown as { ensureLoaded?: () => Promise<void> }).ensureLoaded?.();
+    } catch (e) {
+      console.warn("[media] settings load failed:", e);
+    }
+    seedPrefsFromSettings();
+  })();
+  return prefsPromise;
+}
+
+function isConstraintFailure(e: unknown) {
+  const name = e instanceof DOMException || e instanceof Error ? e.name : "";
+  return name === "OverconstrainedError" || name === "NotFoundError";
+}
+
+function stopMicLevelMonitor() {
+  if (micLevelTimer !== null) {
+    clearInterval(micLevelTimer);
+    micLevelTimer = null;
+  }
+  if (audioContext) {
+    audioContext.close().catch(() => {});
+    audioContext = null;
+  }
+}
+
+// Lobby / pre-capture meter. During a call the capture worklet reports the
+// level itself (captureMicLevel), and this analyser context is closed.
+function startMicLevelMonitor(stream: MediaStream) {
+  stopMicLevelMonitor();
+  if (captureMicLevel.value !== null || stream.getAudioTracks().length === 0) return;
+  try {
+    const ctx = new AudioContext();
+    audioContext = ctx;
+    const source = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 512;
+    source.connect(analyser);
+    const samples = new Float32Array(analyser.fftSize);
+    // ~15 Hz is plenty for a level meter.
+    const update = () => {
+      analyser.getFloatTimeDomainData(samples);
+      let sum = 0;
+      for (let i = 0; i < samples.length; i++) sum += samples[i]! * samples[i]!;
+      const level = audioMuted.value ? 0 : micLevelFromRms(Math.sqrt(sum / samples.length));
+      if (level !== micLevel.value) micLevel.value = level;
+    };
+    update();
+    micLevelTimer = setInterval(update, MIC_LEVEL_INTERVAL_MS);
+  } catch (e) {
+    console.warn("[media] Mic level monitor failed:", e);
+    stopMicLevelMonitor();
+  }
+}
+
+function startCaptureLevelWatch() {
+  if (captureLevelWatchStarted) return;
+  captureLevelWatchStarted = true;
+  watch(captureMicLevel, (level) => {
+    if (level !== null) {
+      // Capture is running: one mic pipeline is enough.
+      if (audioContext) stopMicLevelMonitor();
+      micLevel.value = level;
+    } else if (localStream.value && !audioContext) {
+      startMicLevelMonitor(localStream.value);
+    } else if (!localStream.value) {
+      micLevel.value = 0;
+    }
+  });
+}
 
 export function useMedia() {
-  // Seed device selections from persisted settings on first use
-  if (!prefsLoaded) {
-    prefsLoaded = true;
-    const { settings } = useSettings();
-    if (settings.value.preferredCamera) selectedCamera.value = settings.value.preferredCamera;
-    if (settings.value.preferredMic) selectedMic.value = settings.value.preferredMic;
+  // Seed from whatever is loaded already; startPreview waits for the rest.
+  if (!prefsSeeded) {
+    prefsSeeded = true;
+    seedPrefsFromSettings();
+    void ensurePrefsLoaded();
   }
+  startCaptureLevelWatch();
 
   async function enumerateDevices() {
     if (!navigator.mediaDevices?.enumerateDevices) {
@@ -58,6 +177,15 @@ export function useMedia() {
     }
   }
 
+  // Stops the current stream and meter without touching mute state (a
+  // device switch must not unmute the user).
+  function releasePreview() {
+    localStream.value?.getTracks().forEach((t) => t.stop());
+    localStream.value = null;
+    stopMicLevelMonitor();
+    micLevel.value = 0;
+  }
+
   /** Returns whether a stream with video was acquired. `releaseCamera` stops
    *  the current camera first — Android's camera HAL won't open a second one
    *  while it's held (NotReadableError). */
@@ -69,71 +197,108 @@ export function useMedia() {
       return false;
     }
 
-    const generation = ++previewGeneration;
+    const token = ++previewToken;
+    const stale = () => token !== previewToken;
+    await ensurePrefsLoaded();
+    if (stale()) return false;
     if (releaseCamera) localStream.value?.getVideoTracks().forEach((t) => t.stop());
 
     // Capture is downscaled to at most 640x360 @ 12 fps before encoding;
     // asking for more only burns camera/CPU (notably on Android).
-    const videoConstraint: MediaTrackConstraints = {
+    const videoBase: MediaTrackConstraints = {
       width: { ideal: 640 },
       height: { ideal: 360 },
       frameRate: { ideal: 15, max: 30 },
-      ...(selectedCamera.value ? { deviceId: { exact: selectedCamera.value } } : {}),
     };
-    // Remote audio plays through Web Audio, so ask for the platform's voice
-    // processing explicitly rather than relying on per-WebView defaults.
-    const audioConstraint: MediaTrackConstraints = {
+    // Remote audio plays through a media element (echo reference), so ask
+    // for the platform's voice processing explicitly.
+    const audioBase: MediaTrackConstraints = {
       echoCancellation: true,
       noiseSuppression: true,
       autoGainControl: true,
       channelCount: 1,
+    };
+    const facing = selectedCamera.value ? null : preferredFacing;
+    const videoWithDevice: MediaTrackConstraints = {
+      ...videoBase,
+      ...(selectedCamera.value
+        ? { deviceId: { exact: selectedCamera.value } }
+        : facing ? { facingMode: { ideal: facing } } : {}),
+    };
+    const audioWithDevice: MediaTrackConstraints = {
+      ...audioBase,
       ...(selectedMic.value ? { deviceId: { exact: selectedMic.value } } : {}),
     };
+
+    // A remembered device can be gone (unplugged USB/BT) or have a rotated
+    // id (WebKit, Android): retry without the device id instead of dropping
+    // the call to audio-only or failing capture.
+    async function getUserMediaWithFallback(video: boolean) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          video: video ? videoWithDevice : false,
+          audio: audioWithDevice,
+        });
+      } catch (e) {
+        if (!isConstraintFailure(e)) throw e;
+        console.warn("[media] Preferred device unavailable; using the default", e);
+        return await navigator.mediaDevices.getUserMedia({
+          video: video ? { ...videoBase, ...(facing ? { facingMode: { ideal: facing } } : {}) } : false,
+          audio: audioBase,
+        });
+      }
+    }
 
     // Android WebView holds the camera HAL for ~500ms after release;
     // retry with backoff to avoid "NotReadableError" during handoff.
     let stream: MediaStream | null = null;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: videoConstraint,
-          audio: audioConstraint,
-        });
+        stream = await getUserMediaWithFallback(true);
         break;
       } catch (e: unknown) {
-        const name = e instanceof DOMException ? e.name : "";
+        if (stale()) return false;
+        const name = e instanceof DOMException || e instanceof Error ? e.name : "";
         if (name === "NotReadableError" && attempt < 2) {
           await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+          if (stale()) return false;
           continue;
         }
-        if (attempt === 2 || name !== "NotReadableError") {
-          try {
-            stream = await navigator.mediaDevices.getUserMedia({ video: false, audio: audioConstraint });
-            error.value = "Camera unavailable — audio only.";
-          } catch {
-            error.value = `Camera/mic access failed: ${e instanceof Error ? e.message : String(e)}`;
-            return false;
-          }
-          break;
+        try {
+          stream = await getUserMediaWithFallback(false);
+          error.value = "Camera unavailable — audio only.";
+        } catch {
+          if (!stale()) error.value = `Camera/mic access failed: ${e instanceof Error ? e.message : String(e)}`;
+          return false;
         }
+        break;
       }
     }
 
-    if (stream) {
-      if (generation !== previewGeneration) {
-        // A newer startPreview/stopPreview superseded this attempt while
-        // getUserMedia was in flight — release the orphaned capture.
-        stream.getTracks().forEach((t) => t.stop());
-        return false;
-      }
-      stopPreview();
-      localStream.value = stream;
-      await enumerateDevices();
-      applyMuteState();
-      startMicLevelMonitor(stream);
-      return stream.getVideoTracks().length > 0;
+    if (!stream) return false;
+    if (stale()) {
+      // Superseded while getUserMedia was in flight — release the capture.
+      stream.getTracks().forEach((t) => t.stop());
+      return false;
     }
-    return false;
+
+    releasePreview();
+    localStream.value = stream;
+    // Remember what was actually opened (fallbacks may differ from the pick).
+    const videoId = stream.getVideoTracks()[0]?.getSettings().deviceId;
+    const audioId = stream.getAudioTracks()[0]?.getSettings().deviceId;
+    if (videoId) selectedCamera.value = videoId;
+    if (audioId) selectedMic.value = audioId;
+    applyMuteState();
+
+    await enumerateDevices();
+    if (stale() || localStream.value !== stream) {
+      // stopPreview ran during enumeration: it already stopped this stream.
+      stream.getTracks().forEach((t) => t.stop());
+      return false;
+    }
+    startMicLevelMonitor(stream);
+    return stream.getVideoTracks().length > 0;
   }
 
   // Mid-call device switch. Desktop keeps the old stream until the new one
@@ -144,6 +309,7 @@ export function useMedia() {
     const selected = kind === "camera" ? selectedCamera : selectedMic;
     const previous = selected.value;
     selected.value = deviceId;
+    if (kind === "camera") preferredFacing = null;
     if (!localStream.value) return;
     const releaseCamera = kind === "camera" || IS_ANDROID;
     const hadVideo = localStream.value.getVideoTracks().length > 0;
@@ -156,49 +322,21 @@ export function useMedia() {
     }
   }
 
-  function startMicLevelMonitor(stream: MediaStream) {
-    try {
-      audioContext = new AudioContext();
-      const source = audioContext.createMediaStreamSource(stream);
-      const analyser = audioContext.createAnalyser();
-      analyser.fftSize = 256;
-      source.connect(analyser);
-      const dataArray = new Uint8Array(analyser.frequencyBinCount);
-      // ~15 Hz is plenty for a level meter; rAF drove a reactive update
-      // (and re-render) every display frame for the whole call.
-      function update() {
-        analyser.getByteFrequencyData(dataArray);
-        let sum = 0;
-        for (let i = 0; i < dataArray.length; i++) sum += dataArray[i]!;
-        const level = Math.round((sum / (dataArray.length * 255)) * 50) / 50;
-        if (level !== micLevel.value) micLevel.value = level;
-      }
-      update();
-      micLevelTimer = setInterval(update, 66);
-    } catch (e) {
-      console.warn("[media] Mic level monitor failed:", e);
-    }
-  }
-
-  function stopMicLevelMonitor() {
-    if (micLevelTimer !== null) {
-      clearInterval(micLevelTimer);
-      micLevelTimer = null;
-    }
-    micLevel.value = 0;
-  }
-
   function stopPreview() {
-    previewGeneration++;
-    localStream.value?.getTracks().forEach((t) => t.stop());
-    localStream.value = null;
-    stopMicLevelMonitor();
-    if (audioContext) { audioContext.close(); audioContext = null; }
+    previewToken++;
+    releasePreview();
+    // A new preview/call starts unmuted; keep capture gating in step.
+    audioMuted.value = false;
+    videoMuted.value = false;
+    setCaptureAudioMuted(false);
+    setCaptureVideoMuted(false);
   }
 
   function applyMuteState() {
     localStream.value?.getAudioTracks().forEach((t) => { t.enabled = !audioMuted.value; });
     localStream.value?.getVideoTracks().forEach((t) => { t.enabled = !videoMuted.value; });
+    setCaptureAudioMuted(audioMuted.value);
+    setCaptureVideoMuted(videoMuted.value);
   }
 
   // Tell connected call peers about a local mute / camera-off change so their
@@ -236,10 +374,110 @@ export function useMedia() {
     await switchDevice("mic", deviceId);
   }
 
+  // Front/rear on phones (by facing mode, or the camera labelled with the
+  // opposite facing); next camera in the list on desktop.
+  async function flipCamera() {
+    if (cameras.value.length < 2) await enumerateDevices();
+    const track = localStream.value?.getVideoTracks()[0];
+    const settings = track?.getSettings();
+    const currentId = settings?.deviceId || selectedCamera.value;
+    const currentFacing = settings?.facingMode === "environment" || settings?.facingMode === "user"
+      ? settings.facingMode
+      : null;
+
+    if (IS_MOBILE || currentFacing) {
+      // Unknown facing: phones open the front camera for calls by default.
+      const facingNow = currentFacing ?? preferredFacing ?? "user";
+      const target: "user" | "environment" = facingNow === "user" ? "environment" : "user";
+      const pattern = target === "environment" ? /back|rear|environment/i : /front|user|face/i;
+      const match = cameras.value.find((c) => c.deviceId !== currentId && pattern.test(c.label));
+      if (match) {
+        await switchDevice("camera", match.deviceId);
+        preferredFacing = target;
+        return;
+      }
+      // Labels unknown (no permission yet / generic names): ask by facing.
+      const previousCamera = selectedCamera.value;
+      const previousFacing = preferredFacing;
+      selectedCamera.value = "";
+      preferredFacing = target;
+      if (!localStream.value) return;
+      const hadVideo = localStream.value.getVideoTracks().length > 0;
+      const gotVideo = await startPreview({ releaseCamera: true });
+      if (hadVideo && !gotVideo) {
+        const failure = error.value;
+        selectedCamera.value = previousCamera;
+        preferredFacing = previousFacing;
+        await startPreview({ releaseCamera: true });
+        error.value = failure ?? "Couldn't flip the camera; kept the current one.";
+      }
+      return;
+    }
+
+    if (cameras.value.length < 2) return;
+    const index = cameras.value.findIndex((c) => c.deviceId === currentId);
+    const next = cameras.value[(index + 1) % cameras.value.length]!;
+    if (next.deviceId !== currentId) await switchDevice("camera", next.deviceId);
+  }
+
+  // ── Android native call mode / audio routing ─────────────────────
+
+  function refreshAndroidAudioState() {
+    const bridge = androidBridge();
+    if (!bridge) return;
+    try {
+      const route = bridge.getAudioRoute();
+      if (route === "speaker" || route === "earpiece" || route === "bluetooth") androidAudioRoute.value = route;
+      hasBluetoothAudio.value = !!bridge.hasBluetoothAudio();
+    } catch (e) {
+      console.warn("[media] Android audio state unavailable:", e);
+    }
+  }
+
+  /** Foreground service + communication audio mode. Call after
+   *  getUserMedia succeeded (RECORD_AUDIO must already be granted). */
+  function startAndroidCallMode(title: string, body: string, hasCamera: boolean) {
+    const bridge = androidBridge();
+    if (!bridge) return;
+    try {
+      bridge.startCallMode(title, body, hasCamera);
+    } catch (e) {
+      console.warn("[media] startCallMode failed:", e);
+    }
+    refreshAndroidAudioState();
+  }
+
+  function stopAndroidCallMode() {
+    const bridge = androidBridge();
+    if (!bridge) return;
+    try {
+      bridge.stopCallMode();
+    } catch (e) {
+      console.warn("[media] stopCallMode failed:", e);
+    }
+  }
+
+  function setAndroidAudioRoute(route: AndroidAudioRoute): boolean {
+    const bridge = androidBridge();
+    if (!bridge) return false;
+    let ok = false;
+    try {
+      ok = !!bridge.setAudioRoute(route);
+    } catch (e) {
+      console.warn("[media] setAudioRoute failed:", e);
+    }
+    if (ok) androidAudioRoute.value = route;
+    refreshAndroidAudioState();
+    return ok;
+  }
+
   return {
     localStream, cameras, microphones, selectedCamera, selectedMic,
     micLevel, audioMuted, videoMuted, error,
     enumerateDevices, startPreview, stopPreview,
     toggleAudio, toggleVideo, switchCamera, switchMic,
+    isAndroidPlatform, androidAudioRoute, hasBluetoothAudio,
+    flipCamera, startAndroidCallMode, stopAndroidCallMode,
+    setAndroidAudioRoute, refreshAndroidAudioState,
   };
 }

@@ -59,3 +59,41 @@ export function capProfileForPreference(
     maxHeight: Math.min(profile.maxHeight, cap.maxHeight),
   };
 }
+
+export interface CaptureDimensions {
+  width: number;
+  height: number;
+}
+
+function evenDimension(value: number, fallback: number) {
+  const normalized = Number.isFinite(value) ? Math.max(2, Math.round(value)) : fallback;
+  return normalized % 2 === 0 ? normalized : normalized - 1;
+}
+
+// Capture size for a source of `sourceWidth`×`sourceHeight` within the
+// profile's pixel box, orientation-aware: a portrait source (e.g. an Android
+// phone held upright) gets the box rotated, so it keeps the same resolution
+// instead of being squeezed into a landscape frame with black side bars.
+// Never upscales; both dimensions are even (encoder requirement).
+export function fitCaptureDimensions(
+  sourceWidth: number,
+  sourceHeight: number,
+  bounds: Pick<VideoProfile, "maxWidth" | "maxHeight">,
+): CaptureDimensions {
+  const longEdge = Math.max(bounds.maxWidth, bounds.maxHeight);
+  const shortEdge = Math.min(bounds.maxWidth, bounds.maxHeight);
+  if (!(sourceWidth > 0 && sourceHeight > 0)) {
+    return {
+      width: evenDimension(bounds.maxWidth, bounds.maxWidth),
+      height: evenDimension(bounds.maxHeight, bounds.maxHeight),
+    };
+  }
+  const portrait = sourceHeight > sourceWidth;
+  const boxWidth = portrait ? shortEdge : longEdge;
+  const boxHeight = portrait ? longEdge : shortEdge;
+  const scale = Math.min(boxWidth / sourceWidth, boxHeight / sourceHeight, 1);
+  return {
+    width: evenDimension(sourceWidth * scale, boxWidth),
+    height: evenDimension(sourceHeight * scale, boxHeight),
+  };
+}

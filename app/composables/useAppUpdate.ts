@@ -28,6 +28,9 @@ let pendingUpdate: Update | null = null;
 let inFlightCheck: Promise<void> | null = null;
 let inFlightInstall: Promise<void> | null = null;
 let sessionCheck: Promise<void> | null = null;
+// Whether the running check may swallow its error. A manual check that joins
+// an in-flight automatic one flips this, so its failure still surfaces.
+let currentCheckSilent = true;
 
 const isUpdateAvailable = computed(() => status.value === "available");
 
@@ -38,7 +41,8 @@ function updatesSupported(): boolean {
 }
 
 function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  const text = error instanceof Error ? error.message : String(error);
+  return text.trim() || "Unknown error while checking for updates.";
 }
 
 // Swap the held Update resource, releasing the previous one on the Rust side.
@@ -52,7 +56,7 @@ function replacePendingUpdate(next: Update | null) {
 
 // `silent` checks (the automatic one) never surface an error: a failed
 // background check leaves the status idle instead of flagging the UI.
-async function runCheck(silent: boolean): Promise<void> {
+async function runCheck(): Promise<void> {
   if (!updatesSupported()) {
     status.value = "unsupported";
     return;
@@ -68,7 +72,7 @@ async function runCheck(silent: boolean): Promise<void> {
     releaseNotes.value = update?.body ?? null;
     status.value = update ? "available" : "uptodate";
   } catch (error) {
-    if (silent) {
+    if (currentCheckSilent) {
       console.warn("[update] automatic update check failed:", error);
       status.value = "idle";
       return;
@@ -79,9 +83,13 @@ async function runCheck(silent: boolean): Promise<void> {
 }
 
 function startCheck(silent: boolean): Promise<void> {
-  if (inFlightCheck) return inFlightCheck;
+  if (inFlightCheck) {
+    if (!silent) currentCheckSilent = false;
+    return inFlightCheck;
+  }
   if (status.value === "downloading" || status.value === "installing") return Promise.resolve();
-  inFlightCheck = runCheck(silent).finally(() => {
+  currentCheckSilent = silent;
+  inFlightCheck = runCheck().finally(() => {
     inFlightCheck = null;
   });
   return inFlightCheck;

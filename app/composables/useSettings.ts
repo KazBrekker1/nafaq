@@ -25,23 +25,30 @@ const savedBeforeLoad = new Set<keyof AppSettings>();
 let loadDone = false;
 
 function load(): Promise<void> {
-  // Shared by every useSettings() caller at startup.
+  // Shared by every useSettings() caller at startup. A failed load is not
+  // cached: the next caller (or ensureLoaded) retries instead of the app
+  // running on defaults for the rest of the session.
   loadPromise ??= (async () => {
     try {
       const stored = await invoke<Partial<AppSettings>>("get_settings");
-      for (const key of Object.keys(stored) as Array<keyof AppSettings>) {
+      for (const key of Object.keys(stored ?? {}) as Array<keyof AppSettings>) {
         if (key in settings.value && !savedBeforeLoad.has(key)) {
           (settings.value as Record<string, unknown>)[key] = stored[key];
         }
       }
-    } catch (e) {
-      console.warn("[settings] get_settings failed:", e);
-    } finally {
       loadDone = true;
       savedBeforeLoad.clear();
+    } catch (e) {
+      console.warn("[settings] get_settings failed:", e);
+      loadPromise = null;
     }
   })();
   return loadPromise;
+}
+
+/** Resolves once stored settings are applied (or the attempt failed). */
+export function ensureLoaded(): Promise<void> {
+  return load();
 }
 
 export function useSettings() {
@@ -70,5 +77,5 @@ export function useSettings() {
 
   void load();
 
-  return { settings, save };
+  return { settings, save, ensureLoaded };
 }

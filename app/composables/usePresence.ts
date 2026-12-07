@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ref } from "vue";
-import { useNodeRuntime } from "./useNodeRuntime";
+import { onIdentityChanged, useNodeRuntime } from "./useNodeRuntime";
 
 const onlineStatus = ref<Record<string, boolean>>({});
 let bootstrap: Promise<void> | null = null;
@@ -38,6 +38,13 @@ function ensureBootstrap(): Promise<void> {
   })();
   return bootstrap;
 }
+
+// A new identity tracks a different contact set: drop the old snapshot.
+onIdentityChanged(() => {
+  onlineStatus.value = {};
+  bootstrap = null;
+  void ensureBootstrap();
+});
 
 export function usePresence() {
   void ensureBootstrap();

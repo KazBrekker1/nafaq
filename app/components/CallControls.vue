@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import type { MediaDevice } from "~/composables/useMedia";
 
-const { unreadCount = 0 } = defineProps<{
+import type { DropdownMenuItem } from "@nuxt/ui";
+
+const {
+  unreadCount = 0, isMobile = false, isAndroid = false, audioRoute = null, hasBluetooth = false, canInvite = false,
+  cameras,
+} = defineProps<{
   audioMuted: boolean;
   videoMuted: boolean;
   chatOpen: boolean;
@@ -11,6 +16,13 @@ const { unreadCount = 0 } = defineProps<{
   selectedMic: string;
   selectedCamera: string;
   unreadCount?: number;
+  /** Phone/tablet: the camera picker becomes a flip button. */
+  isMobile?: boolean;
+  /** Android: the mic picker becomes an audio-route (speaker/earpiece/BT) button. */
+  isAndroid?: boolean;
+  audioRoute?: string | null;
+  hasBluetooth?: boolean;
+  canInvite?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -18,10 +30,34 @@ const emit = defineEmits<{
   toggleVideo: [];
   toggleChat: [];
   showConnection: [];
+  invite: [];
   endCall: [];
   switchMic: [deviceId: string];
   switchCamera: [deviceId: string];
+  flipCamera: [];
+  setAudioRoute: [route: string];
 }>();
+
+const canFlip = computed(() => isMobile || cameras.length >= 2);
+
+const ROUTE_META: Record<string, { label: string; icon: string }> = {
+  speaker: { label: "Speaker", icon: "i-heroicons-speaker-wave" },
+  earpiece: { label: "Earpiece", icon: "i-heroicons-device-phone-mobile" },
+  bluetooth: { label: "Bluetooth", icon: "i-lucide-bluetooth" },
+};
+
+const routeIcon = computed(() => ROUTE_META[audioRoute ?? ""]?.icon ?? "i-heroicons-speaker-wave");
+const routeLabel = computed(() => ROUTE_META[audioRoute ?? ""]?.label ?? "Audio output");
+
+const routeItems = computed<DropdownMenuItem[]>(() =>
+  (["speaker", "earpiece", ...(hasBluetooth ? ["bluetooth"] : [])] as const).map(route => ({
+    label: ROUTE_META[route]!.label,
+    icon: ROUTE_META[route]!.icon,
+    type: "checkbox" as const,
+    checked: audioRoute === route,
+    onSelect: () => emit("setAudioRoute", route),
+  })),
+);
 </script>
 
 <template>
@@ -40,9 +76,10 @@ const emit = defineEmits<{
         />
       </UTooltip>
 
-      <!-- Mic device picker (desktop only) -->
+      <!-- Mic device picker; on Android the audio-route button replaces it on
+           small screens. -->
       <CallDeviceDropdown
-        class="hidden sm:flex"
+        :class="isAndroid ? 'hidden sm:flex' : ''"
         label="MICROPHONE"
         :devices="microphones"
         :selected-id="selectedMic"
@@ -64,15 +101,37 @@ const emit = defineEmits<{
         />
       </UTooltip>
 
-      <!-- Cam device picker (desktop only) -->
+      <!-- Cam device picker on wider screens; a flip button on phones -->
       <CallDeviceDropdown
-        class="hidden sm:flex"
+        :class="canFlip ? 'hidden sm:flex' : ''"
         label="CAMERA"
         :devices="cameras"
         :selected-id="selectedCamera"
         @select="emit('switchCamera', $event)"
       />
+      <UButton
+        v-if="canFlip"
+        icon="i-heroicons-arrow-path-rounded-square"
+        color="neutral"
+        variant="subtle"
+        size="xl"
+        class="size-[48px] sm:hidden"
+        aria-label="Flip camera"
+        @click="emit('flipCamera')"
+      />
     </UFieldGroup>
+
+    <!-- Audio route (Android) -->
+    <UDropdownMenu v-if="isAndroid" :items="routeItems" :content="{ side: 'top' }">
+      <UButton
+        :icon="routeIcon"
+        color="neutral"
+        variant="subtle"
+        size="xl"
+        class="size-[48px]"
+        :aria-label="`Audio output: ${routeLabel}`"
+      />
+    </UDropdownMenu>
 
     <!-- Chat toggle -->
     <UTooltip text="Toggle chat" :kbds="['C']">
@@ -101,6 +160,19 @@ const emit = defineEmits<{
         aria-label="Show QR / connection string"
         :disabled="!canShareConnection"
         @click="emit('showConnection')"
+      />
+    </UTooltip>
+
+    <!-- Invite a contact -->
+    <UTooltip v-if="canInvite" text="Invite a contact">
+      <UButton
+        icon="i-heroicons-user-plus"
+        color="neutral"
+        variant="subtle"
+        size="xl"
+        class="size-[48px]"
+        aria-label="Invite a contact"
+        @click="emit('invite')"
       />
     </UTooltip>
 

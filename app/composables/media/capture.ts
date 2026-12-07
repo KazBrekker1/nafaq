@@ -1,4 +1,15 @@
 import { ref } from "vue";
+import { fitCaptureDimensions } from "~/utils/sendQuality";
+import { CAPTURE_PROCESSOR_NAME, captureWorkletSource, type CaptureFrameMessage } from "./captureWorklet";
+import {
+  acquireMediaWs,
+  onMediaWsOpen,
+  releaseMediaWs,
+  sendAudioPacket,
+  sendVideoPacket,
+  setKeyframeRequestHandler,
+  videoBackpressured,
+} from "./mediaWs";
 import {
   DEFAULT_PROFILE,
   baseProfile,
@@ -8,103 +19,198 @@ import {
 } from "./profile";
 import {
   bumpCaptureRun,
+  createAudioContext,
   currentCaptureRun,
+  currentPeerCount,
   ensureCaptureRun,
   invokePromise,
-  isAndroid,
   keepContextRunning,
+  micLevelFromRms,
   resumeWithTimeout,
-  toBase64,
 } from "./shared";
+import { encodeRgbaFrame, H264_HEADER_BYTES, nowUs, writeAudioHeader, writeH264Header } from "./wsFraming";
 
-// Local capture: mic PCM through an AudioWorklet, camera frames drawn to a
-// canvas on a rAF loop, uploaded to the backend encoders (or encoded to H.264
-// in the WebView on Android).
+// Local capture → localhost media WebSocket (mediaWs.ts):
+// - Mic: an AudioWorklet packs 20 ms Int16 frames (resampled to 48 kHz when
+//   needed) and reports the RMS for the level meter; sent as 0x01.
+// - Camera: frames drawn to a canvas on a Web Worker timer (not rAF, which
+//   stops when the window is minimized/occluded), encoded to H.264 in the
+//   WebView with WebCodecs (0x02) on every platform that supports it, else
+//   uploaded as RGBA for Rust's OpenH264 encoder (0x03).
+// Nothing is drawn, encoded or sent while muted or alone in the call.
 
 export const encoding = ref(false);
+/** Mic level (0..1) from the capture worklet; null while no mic capture runs. */
+export const captureMicLevel = ref<number | null>(null);
 
-interface MediaUploader {
-  sendAudio: (pcmBytes: Uint8Array, timestamp: number) => Promise<void>;
-  sendVideo: (
-    rgba: Uint8Array,
-    width: number,
-    height: number,
-    keyframe: boolean,
-    timestamp: number,
-  ) => Promise<void>;
-  /** Returns whether the next frame must be a keyframe. */
-  sendEncodedVideo: (h264: Uint8Array, timestamp: number) => Promise<boolean>;
+const KEYFRAME_INTERVAL_MS = 4000;
+const MIC_LEVEL_INTERVAL_MS = 66;
+// A tick slightly early (timer jitter) still counts as a frame slot.
+const FRAME_INTERVAL_TOLERANCE = 0.85;
+// Placeholder Rust video encoder while WebCodecs encodes: init_codecs always
+// builds one alongside the audio encoder, so keep it as small as allowed.
+const PLACEHOLDER_ENCODER = { width: 160, height: 96, bitrateBps: 50_000, fps: 1 };
+// Constrained Baseline 3.1 (decodable by openh264 and every WebCodecs
+// decoder); the lowercase variant is what some Android encoders advertise.
+const WEB_ENCODER_CODECS = ["avc1.42E01F", "avc1.42001f"];
+
+// ── Gating (mute / alone in the call) ──────────────────────────────
+
+let audioMuted = false;
+let videoMuted = false;
+let hasPeersOverride: boolean | null = null;
+let forceKeyframe = false;
+
+function hasPeers() {
+  if (hasPeersOverride !== null) return hasPeersOverride;
+  const count = currentPeerCount();
+  return count === null || count > 0;
 }
 
-const OPUS_FRAME_SAMPLES = 960;
-const MAX_PENDING_AUDIO_SENDS = 5;
+export function setCaptureAudioMuted(muted: boolean) {
+  audioMuted = muted;
+}
+
+export function setCaptureVideoMuted(muted: boolean) {
+  // Resume with an IDR: receivers may have dropped their decoder meanwhile.
+  if (videoMuted && !muted) forceKeyframe = true;
+  videoMuted = muted;
+}
+
+export function setCaptureHasPeers(has: boolean) {
+  const before = hasPeers();
+  hasPeersOverride = has;
+  if (!before && has) forceKeyframe = true;
+}
+
+/** Make the next captured frame an IDR (0x14 from Rust, reconnects, …). */
+export function requestLocalKeyframe() {
+  forceKeyframe = true;
+}
+
+// ── Capture state ───────────────────────────────────────────────────
 
 let captureCtx: AudioContext | null = null;
-let captureVideoEl: HTMLVideoElement | null = null;
-let captureRafId: number | null = null;
-let captureCanvas: OffscreenCanvas | HTMLCanvasElement | null = null;
-let captureCanvasCtx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null = null;
-let activeCaptureStream: MediaStream | null = null;
+let disposeCaptureKeepAlive: (() => void) | null = null;
 let workletNode: AudioWorkletNode | null = null;
 let sourceNode: MediaStreamAudioSourceNode | null = null;
 let captureSinkNode: GainNode | null = null;
+let captureVideoEl: HTMLVideoElement | null = null;
+let captureTimer: CaptureTimer | null = null;
+let captureCanvas: OffscreenCanvas | HTMLCanvasElement | null = null;
+let captureCanvasCtx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null = null;
+let captureCanvasReadback = false;
+let activeCaptureStream: MediaStream | null = null;
+let unsubscribeWsOpen: (() => void) | null = null;
 let currentWidth = 640;
 let currentHeight = 360;
 let targetFps = DEFAULT_PROFILE.fps;
-let videoSendInFlight = false;
-let audioSendChain: Promise<void> = Promise.resolve();
-let audioSendsPending = 0;
-let mediaUploader: MediaUploader | null = null;
-let preferJsonAudioInvoke = isAndroid;
-let preferJsonVideoInvoke = isAndroid;
-let loggedAudioInvokeFallback = false;
-let loggedVideoInvokeFallback = false;
+let lastSourceWidth = 0;
+let lastSourceHeight = 0;
+let lastCaptureTime = 0;
+let lastKeyframeAt = Number.NEGATIVE_INFINITY;
+let micLevelPeak = 0;
+let micLevelAt = 0;
+let loggedTickError = false;
+// Whether Rust's OpenH264 encoder is sized/rated for real capture (RGBA
+// path) or is just the placeholder created while WebCodecs encodes.
+let rustVideoEncoderSized = false;
 
-function packAudioPayloadAll(timestamp: number, pcm: Uint8Array): Uint8Array {
-  const payload = new Uint8Array(8 + pcm.length);
-  const view = new DataView(payload.buffer);
-  view.setBigUint64(0, BigInt(timestamp), true);
-  payload.set(pcm, 8);
-  return payload;
+function frameIntervalMs() {
+  return 1000 / Math.max(1, targetFps);
 }
 
-function packVideoPayloadAll(
-  width: number,
-  height: number,
-  keyframe: boolean,
-  timestamp: number,
-  rgba: Uint8Array,
-): Uint8Array {
-  const headerSize = 4 + 4 + 1 + 8;
-  const payload = new Uint8Array(headerSize + rgba.length);
-  const view = new DataView(payload.buffer);
-  let offset = 0;
-  view.setUint32(offset, width, true); offset += 4;
-  view.setUint32(offset, height, true); offset += 4;
-  payload[offset] = keyframe ? 1 : 0; offset += 1;
-  view.setBigUint64(offset, BigInt(timestamp), true); offset += 8;
-  payload.set(rgba, offset);
-  return payload;
+// ── Capture timer (Web Worker) ──────────────────────────────────────
+// Timers inside a dedicated worker keep firing while the window is
+// minimized or occluded, where rAF drops to 0 fps and main-thread timers are
+// throttled. Falls back to a main-thread interval if workers are blocked.
+
+interface CaptureTimer {
+  setInterval: (ms: number) => void;
+  stop: () => void;
 }
 
-function ensureCaptureSurface(width: number, height: number) {
-  if (typeof OffscreenCanvas !== "undefined") {
-    if (!(captureCanvas instanceof OffscreenCanvas)) {
-      captureCanvas = new OffscreenCanvas(width, height);
-      captureCanvasCtx = captureCanvas.getContext("2d");
-    } else if (captureCanvas.width !== width || captureCanvas.height !== height) {
-      captureCanvas.width = width;
-      captureCanvas.height = height;
+const TIMER_WORKER_SOURCE = `
+let id = null;
+onmessage = (event) => {
+  if (id !== null) clearInterval(id);
+  id = null;
+  const ms = event.data;
+  if (ms > 0) id = setInterval(() => postMessage(0), ms);
+};
+`;
+
+function createCaptureTimer(onTick: () => void): CaptureTimer {
+  let intervalMs = 0;
+  let worker: Worker | null = null;
+  let workerUrl: string | null = null;
+  let fallbackId: ReturnType<typeof setInterval> | null = null;
+
+  const startFallback = () => {
+    if (fallbackId !== null) clearInterval(fallbackId);
+    fallbackId = intervalMs > 0 ? setInterval(onTick, intervalMs) : null;
+  };
+  const dropWorker = () => {
+    worker?.terminate();
+    worker = null;
+    if (workerUrl) URL.revokeObjectURL(workerUrl);
+    workerUrl = null;
+  };
+
+  if (typeof Worker !== "undefined") {
+    try {
+      workerUrl = URL.createObjectURL(new Blob([TIMER_WORKER_SOURCE], { type: "application/javascript" }));
+      worker = new Worker(workerUrl);
+      worker.onmessage = () => onTick();
+      worker.onerror = (event) => {
+        console.warn("[transport] Capture timer worker failed; using a main-thread timer", event);
+        dropWorker();
+        startFallback();
+      };
+    } catch (e) {
+      console.warn("[transport] Capture timer worker unavailable; using a main-thread timer", e);
+      dropWorker();
     }
-  } else {
-    if (!(captureCanvas instanceof HTMLCanvasElement)) {
-      captureCanvas = document.createElement("canvas");
-      captureCanvasCtx = captureCanvas.getContext("2d");
-    }
-    if (captureCanvas.width !== width) captureCanvas.width = width;
-    if (captureCanvas.height !== height) captureCanvas.height = height;
   }
 
+  return {
+    setInterval(ms: number) {
+      const next = Math.max(10, Math.round(ms));
+      if (next === intervalMs) return;
+      intervalMs = next;
+      if (worker) worker.postMessage(intervalMs);
+      else startFallback();
+    },
+    stop() {
+      intervalMs = 0;
+      dropWorker();
+      if (fallbackId !== null) clearInterval(fallbackId);
+      fallbackId = null;
+    },
+  };
+}
+
+// ── Capture surface ─────────────────────────────────────────────────
+
+function ensureCaptureSurface(width: number, height: number, readback: boolean) {
+  // willReadFrequently keeps the canvas in CPU memory: right for the RGBA
+  // path (getImageData every frame), wrong for WebCodecs (GPU → VideoFrame).
+  if (captureCanvas && captureCanvasReadback !== readback) clearCaptureSurface();
+  const options: CanvasRenderingContext2DSettings = { willReadFrequently: readback, alpha: false };
+  if (!captureCanvas) {
+    if (typeof OffscreenCanvas !== "undefined") {
+      captureCanvas = new OffscreenCanvas(width, height);
+      captureCanvasCtx = captureCanvas.getContext("2d", options);
+    } else {
+      captureCanvas = document.createElement("canvas");
+      captureCanvas.width = width;
+      captureCanvas.height = height;
+      captureCanvasCtx = captureCanvas.getContext("2d", options);
+    }
+    captureCanvasReadback = readback;
+  }
+  if (captureCanvas.width !== width) captureCanvas.width = width;
+  if (captureCanvas.height !== height) captureCanvas.height = height;
   return captureCanvasCtx;
 }
 
@@ -115,14 +221,12 @@ function clearCaptureSurface() {
 
 function drawContainedVideoFrame(
   ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
+  videoEl: HTMLVideoElement,
   targetWidth: number,
   targetHeight: number,
 ) {
-  if (!captureVideoEl) return false;
-  if (captureVideoEl.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return false;
-
-  const sourceWidth = captureVideoEl.videoWidth;
-  const sourceHeight = captureVideoEl.videoHeight;
+  const sourceWidth = videoEl.videoWidth;
+  const sourceHeight = videoEl.videoHeight;
   if (!sourceWidth || !sourceHeight) return false;
 
   const scale = Math.min(targetWidth / sourceWidth, targetHeight / sourceHeight);
@@ -131,98 +235,61 @@ function drawContainedVideoFrame(
   const offsetX = (targetWidth - drawWidth) / 2;
   const offsetY = (targetHeight - drawHeight) / 2;
 
-  ctx.fillStyle = "#000";
-  ctx.fillRect(0, 0, targetWidth, targetHeight);
+  // The canvas follows the source aspect, so bars are at most a pixel or two
+  // of even-dimension rounding; only paint them when they exist.
+  if (offsetX >= 0.5 || offsetY >= 0.5) {
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, targetWidth, targetHeight);
+  }
   try {
-    ctx.drawImage(captureVideoEl, offsetX, offsetY, drawWidth, drawHeight);
+    ctx.drawImage(videoEl, offsetX, offsetY, drawWidth, drawHeight);
     return true;
   } catch {
     return false;
   }
 }
 
-function createMediaUploader(
-  invoke: typeof import("@tauri-apps/api/core").invoke,
-): MediaUploader {
-  return {
-    sendAudio: async (pcmBytes, timestamp) => {
-      if (preferJsonAudioInvoke) {
-        await invoke("send_audio_all", { data: toBase64(pcmBytes), timestamp });
-        return;
-      }
+// ── WebCodecs encoder ───────────────────────────────────────────────
 
-      await invoke("send_audio_all", packAudioPayloadAll(timestamp, pcmBytes), {
-        headers: { "Content-Type": "application/octet-stream" },
-      }).catch(async (error) => {
-        if (!loggedAudioInvokeFallback) {
-          loggedAudioInvokeFallback = true;
-          console.warn("[transport] Raw audio invoke failed, falling back to JSON payloads.", error);
-        }
-        preferJsonAudioInvoke = true;
-        await invoke("send_audio_all", { data: toBase64(pcmBytes), timestamp });
-      });
-    },
-    sendVideo: async (rgba, width, height, keyframe, timestamp) => {
-      if (preferJsonVideoInvoke) {
-        await invoke("send_video_all", {
-          data: toBase64(rgba),
-          width,
-          height,
-          keyframe,
-          timestamp,
-        });
-        return;
-      }
+// Probed once per app session (support doesn't change at runtime).
+let webEncoderCodecProbe: Promise<string | null> | null = null;
+let webEncoder: VideoEncoder | null = null;
+let webEncoderCodec: string | null = null;
+let webEncoderConfigKey = "";
+// Failed at runtime in this call: fall back to RGBA until the next call.
+let webEncoderFailed = false;
 
-      await invoke(
-        "send_video_all",
-        packVideoPayloadAll(width, height, keyframe, timestamp, rgba),
-        { headers: { "Content-Type": "application/octet-stream" } },
-      ).catch(async (error) => {
-        if (!loggedVideoInvokeFallback) {
-          loggedVideoInvokeFallback = true;
-          console.warn("[transport] Raw video invoke failed, falling back to JSON payloads.", error);
-        }
-        preferJsonVideoInvoke = true;
-        await invoke("send_video_all", {
-          data: toBase64(rgba),
-          width,
-          height,
-          keyframe,
-          timestamp,
+function probeWebEncoderCodec(): Promise<string | null> {
+  if (typeof VideoEncoder === "undefined" || typeof VideoFrame === "undefined") return Promise.resolve(null);
+  webEncoderCodecProbe ??= (async () => {
+    for (const codec of WEB_ENCODER_CODECS) {
+      try {
+        const support = await VideoEncoder.isConfigSupported({
+          codec,
+          width: 640,
+          height: 360,
+          bitrate: DEFAULT_PROFILE.bitrateBps,
+          framerate: DEFAULT_PROFILE.fps,
+          latencyMode: "realtime",
+          avc: { format: "annexb" },
         });
-      });
-    },
-    sendEncodedVideo: async (h264, timestamp) => {
-      if (preferJsonVideoInvoke) {
-        return await invoke<boolean>("send_encoded_video_all", { data: toBase64(h264), timestamp });
+        if (support.supported) return codec;
+      } catch {
+        // Try the next codec string.
       }
-      const payload = new Uint8Array(8 + h264.length);
-      new DataView(payload.buffer).setBigUint64(0, BigInt(timestamp), true);
-      payload.set(h264, 8);
-      return await invoke<boolean>("send_encoded_video_all", payload, {
-        headers: { "Content-Type": "application/octet-stream" },
-      });
-    },
-  };
+    }
+    return null;
+  })();
+  return webEncoderCodecProbe;
 }
 
-// ── In-webview H.264 encoding (Android) ─────────────────────────────
-// Android's IPC bridge can only carry JSON, so the RGBA path ships ~1.2 MB of
-// base64 per frame. Where the WebView can encode H.264 itself, only the
-// encoded frame (a few KB) crosses IPC and the capture canvas is never read
-// back. Falls back to the RGBA path if unsupported or the encoder fails.
+async function webEncoderUsable() {
+  return !webEncoderFailed && (await probeWebEncoderCodec()) !== null;
+}
 
-const WEB_ENCODER_CODEC = "avc1.42001f"; // Constrained Baseline 3.1: decodable by openh264 too
-let webEncoder: VideoEncoder | null = null;
-let webEncoderFailed = false;
-let webEncoderForceKeyframe = false;
-let webEncoderSendInFlight = false;
-let webEncoderConfigKey = "";
-
-function webEncoderConfig(): VideoEncoderConfig {
+function webEncoderConfig(codec: string): VideoEncoderConfig {
   return {
-    codec: WEB_ENCODER_CODEC,
+    codec,
     width: currentWidth,
     height: currentHeight,
     bitrate: effectiveProfile().bitrateBps,
@@ -232,68 +299,185 @@ function webEncoderConfig(): VideoEncoderConfig {
   };
 }
 
+function onEncodedChunk(encoder: VideoEncoder, chunk: EncodedVideoChunk) {
+  if (encoder !== webEncoder) return;
+  const keyframe = chunk.type === "key";
+  const packet = new Uint8Array(H264_HEADER_BYTES + chunk.byteLength);
+  // chunk.timestamp is the VideoFrame timestamp: monotonic µs.
+  writeH264Header(packet, chunk.timestamp, keyframe);
+  chunk.copyTo(packet.subarray(H264_HEADER_BYTES));
+  if (!sendVideoPacket(packet.buffer, keyframe)) {
+    // A dropped delta breaks every receiver's reference chain.
+    forceKeyframe = true;
+    return;
+  }
+  if (keyframe) lastKeyframeAt = performance.now();
+}
+
+function onWebEncoderError(encoder: VideoEncoder, error: DOMException) {
+  if (encoder !== webEncoder) return;
+  console.warn("[transport] WebCodecs encoder failed; falling back to RGBA uploads", error);
+  webEncoderFailed = true;
+  closeWebEncoder();
+  forceKeyframe = true;
+  void ensureRustVideoEncoder();
+}
+
 async function setupWebEncoder(token: number): Promise<boolean> {
-  if (!isAndroid || webEncoderFailed || typeof VideoEncoder === "undefined") return false;
   if (webEncoder) return true;
+  if (webEncoderFailed) return false;
+  const codec = await probeWebEncoderCodec();
+  // Capture was torn down meanwhile — don't install an orphan encoder.
+  if (token !== currentCaptureRun() || !codec) return false;
   try {
-    const config = webEncoderConfig();
-    const support = await VideoEncoder.isConfigSupported(config);
-    // Capture was torn down meanwhile — don't install an orphan encoder.
-    if (token !== currentCaptureRun()) return false;
-    if (!support.supported) {
-      webEncoderFailed = true;
-      return false;
-    }
-    const encoder = new VideoEncoder({
-      output(chunk) {
-        const data = new Uint8Array(chunk.byteLength);
-        chunk.copyTo(data);
-        if (!mediaUploader) return;
-        webEncoderSendInFlight = true;
-        mediaUploader.sendEncodedVideo(data, Date.now())
-          .then((forceKeyframe) => { if (forceKeyframe) webEncoderForceKeyframe = true; })
-          .catch(() => {})
-          .finally(() => { webEncoderSendInFlight = false; });
-      },
-      error(e) {
-        console.warn("[transport] WebCodecs encoder failed; falling back to RGBA uploads", e);
-        webEncoderFailed = true;
-        closeWebEncoder();
-      },
+    const config = webEncoderConfig(codec);
+    const encoder: VideoEncoder = new VideoEncoder({
+      output: (chunk) => onEncodedChunk(encoder, chunk),
+      error: (e) => onWebEncoderError(encoder, e),
     });
-    encoder.configure(config);
-    webEncoderConfigKey = JSON.stringify(config);
     webEncoder = encoder;
-    webEncoderForceKeyframe = true;
+    encoder.configure(config);
+    webEncoderCodec = codec;
+    webEncoderConfigKey = JSON.stringify(config);
+    forceKeyframe = true;
     return true;
   } catch (e) {
     console.warn("[transport] WebCodecs encoder unavailable", e);
+    closeWebEncoder();
     webEncoderFailed = true;
     return false;
   }
 }
 
+// Follows capture size and profile changes (applied before the next frame).
 function reconfigureWebEncoder() {
-  if (!webEncoder || webEncoder.state !== "configured") return;
-  const config = webEncoderConfig();
+  if (!webEncoder || webEncoder.state !== "configured" || !webEncoderCodec) return;
+  const config = webEncoderConfig(webEncoderCodec);
   const key = JSON.stringify(config);
   if (key === webEncoderConfigKey) return;
   try {
     webEncoder.configure(config);
     webEncoderConfigKey = key;
-    webEncoderForceKeyframe = true;
+    forceKeyframe = true;
   } catch (e) {
     console.warn("[transport] WebCodecs encoder reconfigure failed", e);
   }
 }
 
 function closeWebEncoder() {
-  if (webEncoder && webEncoder.state !== "closed") {
-    try { webEncoder.close(); } catch {}
-  }
+  const encoder = webEncoder;
   webEncoder = null;
+  webEncoderCodec = null;
   webEncoderConfigKey = "";
-  webEncoderSendInFlight = false;
+  if (encoder && encoder.state !== "closed") {
+    try { encoder.close(); } catch {}
+  }
+}
+
+// The RGBA path needs Rust's encoder at the real size and rate (initCodecs
+// only built a placeholder if WebCodecs was expected to encode).
+async function ensureRustVideoEncoder() {
+  if (rustVideoEncoderSized) return;
+  rustVideoEncoderSized = true;
+  const invoke = await invokePromise;
+  await invoke("reinit_video_encoder_with_config", {
+    width: currentWidth,
+    height: currentHeight,
+    bitrateBps: baseProfile.bitrateBps,
+    fps: baseProfile.fps,
+  }).catch((e) => {
+    rustVideoEncoderSized = false;
+    console.warn("[transport] reinit_video_encoder_with_config failed:", e);
+  });
+}
+
+// ── Capture loop ────────────────────────────────────────────────────
+
+async function setCaptureDimensions(width: number, height: number) {
+  if (width === currentWidth && height === currentHeight) return;
+  currentWidth = width;
+  currentHeight = height;
+  forceKeyframe = true;
+  // WebCodecs reconfigures on the next frame; a placeholder Rust encoder is
+  // sized when (if ever) the RGBA path needs it.
+  if (webEncoder || !rustVideoEncoderSized) return;
+  const invoke = await invokePromise;
+  // Keeps the encoder's bitrate/fps profile; only the resolution changes.
+  await invoke("reinit_video_encoder", { width, height }).catch((e) => {
+    console.warn("[transport] reinit_video_encoder failed:", e);
+  });
+}
+
+// The camera's real frame size can change mid-call (Android rotation,
+// device switch): re-fit the capture size instead of letterboxing.
+function trackSourceDimensions(videoEl: HTMLVideoElement) {
+  const sourceWidth = videoEl.videoWidth;
+  const sourceHeight = videoEl.videoHeight;
+  if (!sourceWidth || !sourceHeight) return;
+  if (sourceWidth === lastSourceWidth && sourceHeight === lastSourceHeight) return;
+  lastSourceWidth = sourceWidth;
+  lastSourceHeight = sourceHeight;
+  const { width, height } = fitCaptureDimensions(sourceWidth, sourceHeight, effectiveProfile());
+  void setCaptureDimensions(width, height);
+}
+
+function captureTick(token: number) {
+  if (token !== currentCaptureRun() || !encoding.value) return;
+  const videoEl = captureVideoEl;
+  if (!videoEl) return;
+  // Muted or alone: no draw, no readback, no encode, no send.
+  if (videoMuted || !hasPeers()) return;
+  // Socket down or backlogged: a new frame would only add latency.
+  if (videoBackpressured()) return;
+  const now = performance.now();
+  if (now - lastCaptureTime < frameIntervalMs() * FRAME_INTERVAL_TOLERANCE) return;
+  if (videoEl.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+  const encoder = webEncoder && webEncoder.state === "configured" ? webEncoder : null;
+  // One frame in flight: skip rather than queue behind a slow encoder.
+  if (encoder && encoder.encodeQueueSize > 1) return;
+
+  trackSourceDimensions(videoEl);
+  if (encoder) reconfigureWebEncoder();
+  const width = currentWidth;
+  const height = currentHeight;
+  const ctx = ensureCaptureSurface(width, height, !encoder);
+  if (!ctx || !captureCanvas || !drawContainedVideoFrame(ctx, videoEl, width, height)) return;
+  lastCaptureTime = now;
+
+  const keyframe = forceKeyframe || now - lastKeyframeAt >= KEYFRAME_INTERVAL_MS;
+  const tsUs = Math.round(now * 1000);
+  if (encoder) {
+    const frame = new VideoFrame(captureCanvas, { timestamp: tsUs });
+    try {
+      encoder.encode(frame, { keyFrame: keyframe });
+    } finally {
+      frame.close();
+    }
+  } else {
+    if (!rustVideoEncoderSized) void ensureRustVideoEncoder();
+    const { data } = ctx.getImageData(0, 0, width, height);
+    // Dropped before encoding: no chain broken, keep any keyframe request.
+    if (!sendVideoPacket(encodeRgbaFrame(width, height, keyframe, tsUs, data), keyframe)) return;
+  }
+  if (keyframe) {
+    forceKeyframe = false;
+    lastKeyframeAt = now;
+  }
+}
+
+function onCaptureFrame(token: number, message: CaptureFrameMessage) {
+  if (token !== currentCaptureRun()) return;
+  const now = performance.now();
+  micLevelPeak = Math.max(micLevelPeak, message.rms);
+  if (now - micLevelAt >= MIC_LEVEL_INTERVAL_MS) {
+    const level = audioMuted ? 0 : micLevelFromRms(micLevelPeak);
+    if (captureMicLevel.value !== level) captureMicLevel.value = level;
+    micLevelPeak = 0;
+    micLevelAt = now;
+  }
+  if (audioMuted || !hasPeers()) return;
+  writeAudioHeader(message.packet, nowUs());
+  sendAudioPacket(message.packet);
 }
 
 // ── Capture lifecycle ───────────────────────────────────────────────
@@ -305,6 +489,18 @@ export async function initCodecs(stream?: MediaStream | null) {
   currentWidth = width;
   currentHeight = height;
   targetFps = effectiveProfile().fps;
+  const hasVideo = (stream?.getVideoTracks().length ?? 0) > 0;
+  // WebCodecs will encode (or there's no camera): Rust only needs its Opus
+  // encoder, so its (unused) OpenH264 encoder stays a tiny placeholder.
+  if (!hasVideo || await webEncoderUsable()) {
+    try {
+      await invoke("init_codecs", PLACEHOLDER_ENCODER);
+      rustVideoEncoderSized = false;
+      return;
+    } catch (e) {
+      console.warn("[transport] init_codecs (placeholder video encoder) failed; using full size:", e);
+    }
+  }
   // Encoder runs at the (user-capped) call-size profile; the backend's
   // quality controller lowers bitrate/fps from there at runtime.
   await invoke("init_codecs", {
@@ -313,6 +509,7 @@ export async function initCodecs(stream?: MediaStream | null) {
     bitrateBps: baseProfile.bitrateBps,
     fps: baseProfile.fps,
   });
+  rustVideoEncoderSized = true;
 }
 
 export async function startSending(stream: MediaStream) {
@@ -320,6 +517,16 @@ export async function startSending(stream: MediaStream) {
   encoding.value = true;
   activeCaptureStream = stream;
   const token = currentCaptureRun();
+
+  setKeyframeRequestHandler(() => {
+    forceKeyframe = true;
+  });
+  // Frames sent while the socket was down never arrived: restart the
+  // receivers' chains with an IDR.
+  unsubscribeWsOpen = onMediaWsOpen(() => {
+    forceKeyframe = true;
+  });
+  acquireMediaWs("encode");
 
   try {
     await startSendingInner(stream, token);
@@ -336,89 +543,49 @@ export async function startSending(stream: MediaStream) {
 }
 
 async function startSendingInner(stream: MediaStream, token: number) {
-  const invoke = await invokePromise;
-  ensureCaptureRun(token);
-  mediaUploader = createMediaUploader(invoke);
-
   const audioTrack = stream.getAudioTracks()[0];
   if (audioTrack) {
-    captureCtx = new AudioContext({ sampleRate: 48000 });
-    const resumeCaptureOnGesture = keepContextRunning(captureCtx, "capture");
-    const resumed = await resumeWithTimeout(captureCtx);
+    const ctx = createAudioContext(48_000);
+    captureCtx = ctx;
+    const keepAlive = keepContextRunning(ctx, "capture");
+    disposeCaptureKeepAlive = keepAlive.dispose;
+    const resumed = await resumeWithTimeout(ctx);
     ensureCaptureRun(token);
     if (!resumed) {
       // Don't fail (or hang) the call: capture starts on the next gesture.
       console.warn("[transport] Microphone capture is waiting for user interaction");
-      resumeCaptureOnGesture();
+      keepAlive.resumeOnGesture();
     }
-    const WORKLET_CODE = `
-      class CaptureProcessor extends AudioWorkletProcessor {
-        process(inputs) {
-          const ch = inputs[0]?.[0];
-          if (ch && ch.length > 0) {
-            this.port.postMessage({ samples: new Float32Array(ch) });
-          }
-          return true;
-        }
-      }
-      registerProcessor("capture", CaptureProcessor);
-    `;
     const blobUrl = URL.createObjectURL(
-      new Blob([WORKLET_CODE], { type: "application/javascript" }),
+      new Blob([captureWorkletSource()], { type: "application/javascript" }),
     );
     try {
-      await captureCtx.audioWorklet.addModule(blobUrl);
+      await ctx.audioWorklet.addModule(blobUrl);
     } finally {
       URL.revokeObjectURL(blobUrl);
     }
     ensureCaptureRun(token);
 
-    sourceNode = captureCtx.createMediaStreamSource(new MediaStream([audioTrack]));
-    workletNode = new AudioWorkletNode(captureCtx, "capture");
-    captureSinkNode = captureCtx.createGain();
+    sourceNode = ctx.createMediaStreamSource(new MediaStream([audioTrack]));
+    // Explicit mono: a stereo mic is downmixed rather than losing a channel.
+    workletNode = new AudioWorkletNode(ctx, CAPTURE_PROCESSOR_NAME, {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [1],
+      channelCount: 1,
+      channelCountMode: "explicit",
+      channelInterpretation: "speakers",
+    });
+    // Silent sink so every engine keeps pulling the worklet.
+    captureSinkNode = ctx.createGain();
     captureSinkNode.gain.value = 0;
-
-    const sampleBuffer = new Float32Array(OPUS_FRAME_SAMPLES);
-    let bufferOffset = 0;
-
-    workletNode.port.onmessage = (event) => {
-      const { samples } = event.data as { samples: Float32Array };
-      let srcOffset = 0;
-
-      while (srcOffset < samples.length) {
-        const remaining = OPUS_FRAME_SAMPLES - bufferOffset;
-        const toCopy = Math.min(remaining, samples.length - srcOffset);
-        sampleBuffer.set(samples.subarray(srcOffset, srcOffset + toCopy), bufferOffset);
-        bufferOffset += toCopy;
-        srcOffset += toCopy;
-
-        if (bufferOffset === OPUS_FRAME_SAMPLES) {
-          // Uploads are chained so frames reach the encoder in capture
-          // order; if IPC falls behind, shed the newest instead of queueing
-          // unbounded latency.
-          const uploader = mediaUploader;
-          if (uploader && audioSendsPending < MAX_PENDING_AUDIO_SENDS) {
-            const pcm = new Int16Array(OPUS_FRAME_SAMPLES);
-            for (let i = 0; i < OPUS_FRAME_SAMPLES; i++) {
-              pcm[i] = Math.max(-32768, Math.min(32767, Math.round(sampleBuffer[i]! * 32767)));
-            }
-            const timestamp = Date.now();
-            audioSendsPending++;
-            audioSendChain = audioSendChain
-              .then(() => uploader.sendAudio(new Uint8Array(pcm.buffer), timestamp))
-              .catch(() => {})
-              .finally(() => {
-                audioSendsPending--;
-              });
-          }
-          bufferOffset = 0;
-        }
-      }
-    };
-
+    workletNode.port.onmessage = (event: MessageEvent<CaptureFrameMessage>) => onCaptureFrame(token, event.data);
     sourceNode.connect(workletNode);
     workletNode.connect(captureSinkNode);
-    captureSinkNode.connect(captureCtx.destination);
+    captureSinkNode.connect(ctx.destination);
+    micLevelPeak = 0;
+    micLevelAt = 0;
+    captureMicLevel.value = 0;
   }
 
   const videoTrack = stream.getVideoTracks()[0];
@@ -429,105 +596,39 @@ async function startSendingInner(stream: MediaStream, token: number) {
       // Detach the old element too, or it stays orphaned in the DOM forever.
       captureVideoEl.remove();
     }
-    captureVideoEl = document.createElement("video");
-    captureVideoEl.srcObject = stream;
-    captureVideoEl.muted = true;
-    captureVideoEl.playsInline = true;
-    captureVideoEl.preload = "auto";
-    // Position off-screen but keep a real render size so WebKit fires
-    // requestVideoFrameCallback and updates readyState properly.
-    captureVideoEl.style.cssText = "position:fixed;left:-9999px;top:-9999px;width:640px;height:360px;pointer-events:none;z-index:-1";
-    document.body.appendChild(captureVideoEl);
+    const videoEl = document.createElement("video");
+    captureVideoEl = videoEl;
+    videoEl.srcObject = stream;
+    videoEl.muted = true;
+    videoEl.playsInline = true;
+    videoEl.preload = "auto";
+    // Off-screen but with a real render size so WebKit keeps decoding and
+    // updates readyState properly.
+    videoEl.style.cssText = "position:fixed;left:-9999px;top:-9999px;width:640px;height:360px;pointer-events:none;z-index:-1";
+    document.body.appendChild(videoEl);
 
-    let lastCaptureTime = 0;
-    let frameCount = 0;
-    let captureLoopStarted = false;
-
-    // Always use requestAnimationFrame for the capture loop.
-    // requestVideoFrameCallback exists in WKWebView but never fires for
-    // programmatically-created video elements, so RAF is more reliable.
-    const rafCaptureLoop = () => {
-      // A stale loop must not touch captureRafId — it belongs to the new run.
-      if (token !== currentCaptureRun()) return;
-      captureRafId = null;
-      if (!encoding.value || !captureVideoEl) return;
-      // Schedule first: a throw below (drawImage, VideoFrame, encode) must
-      // not silently end capture for the rest of the call.
-      captureRafId = requestAnimationFrame(rafCaptureLoop);
-
-      const now = performance.now();
-      const elapsed = now - lastCaptureTime;
-      // One frame in flight: while the previous upload/encode is still
-      // running, skip capture instead of queueing frames (and memory)
-      // behind a slow encoder or IPC bridge.
-      const busy = webEncoder
-        ? webEncoderSendInFlight || webEncoder.encodeQueueSize > 0
-        : videoSendInFlight;
-      if (elapsed >= 1000 / targetFps && !busy) {
-        lastCaptureTime = now;
-        const ctx = ensureCaptureSurface(currentWidth, currentHeight);
-        if (ctx && captureCanvas && drawContainedVideoFrame(ctx, currentWidth, currentHeight)) {
-          const keyframe = frameCount % 48 === 0;
-          frameCount += 1;
-          if (webEncoder && webEncoder.state === "configured") {
-            reconfigureWebEncoder();
-            const frame = new VideoFrame(captureCanvas, { timestamp: Math.round(now * 1000) });
-            try {
-              webEncoder.encode(frame, { keyFrame: keyframe || webEncoderForceKeyframe });
-              webEncoderForceKeyframe = false;
-            } finally {
-              frame.close();
-            }
-          } else if (mediaUploader) {
-            // getImageData returns a fresh buffer each call — send it as is.
-            const { data } = ctx.getImageData(0, 0, currentWidth, currentHeight);
-            const rgba = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-            videoSendInFlight = true;
-            mediaUploader
-              .sendVideo(rgba, currentWidth, currentHeight, keyframe, Date.now())
-              .catch(() => {})
-              .finally(() => {
-                videoSendInFlight = false;
-              });
-          }
-        }
-      }
-    };
-
-    await setupWebEncoder(token);
+    if (!(await setupWebEncoder(token))) {
+      ensureCaptureRun(token);
+      await ensureRustVideoEncoder();
+    }
     ensureCaptureRun(token);
 
-    const startCaptureLoop = () => {
-      if (token !== currentCaptureRun() || captureLoopStarted || !captureVideoEl) return;
-      captureLoopStarted = true;
-      captureRafId = requestAnimationFrame(rafCaptureLoop);
-    };
+    captureTimer = createCaptureTimer(() => {
+      try {
+        captureTick(token);
+      } catch (e) {
+        if (!loggedTickError) {
+          loggedTickError = true;
+          console.warn("[transport] Capture frame failed:", e);
+        }
+      }
+    });
+    captureTimer.setInterval(frameIntervalMs());
 
-    if (captureVideoEl.readyState >= HTMLMediaElement.HAVE_METADATA) {
-      startCaptureLoop();
-    } else {
-      captureVideoEl.addEventListener("loadedmetadata", startCaptureLoop, { once: true });
-    }
-
-    captureVideoEl.play()
-      .then(() => startCaptureLoop())
-      .catch((error) => {
-        console.warn("[transport] Failed to start capture video element.", error);
-      });
+    videoEl.play().catch((error) => {
+      console.warn("[transport] Failed to start capture video element.", error);
+    });
   }
-}
-
-async function updateCaptureDimensions(width: number, height: number) {
-  if (width === currentWidth && height === currentHeight) return;
-  currentWidth = width;
-  currentHeight = height;
-  clearCaptureSurface();
-  if (webEncoder) return; // reconfigured on the next captured frame
-  const invoke = await invokePromise;
-  // Keeps the encoder's bitrate/fps profile; only the resolution changes.
-  await invoke("reinit_video_encoder", { width, height }).catch((e) => {
-    console.warn("[transport] reinit_video_encoder failed:", e);
-  });
 }
 
 // Point capture (and the encoder, when the base profile changed) at
@@ -535,14 +636,18 @@ async function updateCaptureDimensions(width: number, height: number) {
 export async function applyCaptureProfile({ rebuildEncoder }: { rebuildEncoder: boolean }) {
   const profile = effectiveProfile();
   targetFps = profile.fps;
-  const { width, height } = resolveCaptureDimensions(activeCaptureStream, profile);
-  if (!rebuildEncoder || webEncoder) {
-    await updateCaptureDimensions(width, height);
+  captureTimer?.setInterval(frameIntervalMs());
+  const { width, height } = lastSourceWidth > 0
+    ? fitCaptureDimensions(lastSourceWidth, lastSourceHeight, profile)
+    : resolveCaptureDimensions(activeCaptureStream, profile);
+  // WebCodecs picks up size, bitrate and fps on the next frame.
+  if (!rebuildEncoder || webEncoder || !rustVideoEncoderSized) {
+    await setCaptureDimensions(width, height);
     return;
   }
   currentWidth = width;
   currentHeight = height;
-  clearCaptureSurface();
+  forceKeyframe = true;
   const invoke = await invokePromise;
   await invoke("reinit_video_encoder_with_config", {
     width,
@@ -558,15 +663,13 @@ export function teardownCapture() {
   bumpCaptureRun();
   encoding.value = false;
   closeWebEncoder();
-  videoSendInFlight = false;
-  audioSendsPending = 0;
-  audioSendChain = Promise.resolve();
-  if (captureRafId !== null) {
-    cancelAnimationFrame(captureRafId);
-    captureRafId = null;
-  }
+  captureTimer?.stop();
+  captureTimer = null;
+  setKeyframeRequestHandler(null);
+  unsubscribeWsOpen?.();
+  unsubscribeWsOpen = null;
+  releaseMediaWs("encode");
   activeCaptureStream = null;
-  mediaUploader = null;
   if (workletNode) {
     workletNode.port.onmessage = null;
     workletNode.disconnect();
@@ -580,8 +683,10 @@ export function teardownCapture() {
     captureSinkNode.disconnect();
     captureSinkNode = null;
   }
+  disposeCaptureKeepAlive?.();
+  disposeCaptureKeepAlive = null;
   if (captureCtx) {
-    captureCtx.close();
+    captureCtx.close().catch(() => {});
     captureCtx = null;
   }
   if (captureVideoEl) {
@@ -591,6 +696,13 @@ export function teardownCapture() {
     captureVideoEl = null;
   }
   clearCaptureSurface();
+  captureMicLevel.value = null;
+  lastSourceWidth = 0;
+  lastSourceHeight = 0;
+  lastCaptureTime = 0;
+  lastKeyframeAt = Number.NEGATIVE_INFINITY;
+  forceKeyframe = false;
+  loggedTickError = false;
 }
 
 export async function restartSending(getStream: () => MediaStream) {
@@ -601,8 +713,11 @@ export async function restartSending(getStream: () => MediaStream) {
   await startSending(getStream());
 }
 
-// Per-call capture settings back to defaults (after teardownCapture).
+// Per-call capture settings back to defaults (after teardownCapture). Mute
+// state belongs to useMedia and is left alone.
 export function resetCaptureState() {
   targetFps = DEFAULT_PROFILE.fps;
   webEncoderFailed = false;
+  hasPeersOverride = null;
+  rustVideoEncoderSized = false;
 }

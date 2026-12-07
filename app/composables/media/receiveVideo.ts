@@ -1,3 +1,4 @@
+import { getPeerAudioPlayoutUs } from "./audioPlayback";
 import {
   getOrCreatePeerState,
   peerMediaStates,
@@ -15,7 +16,17 @@ const DECODER_CODEC = "avc1.42E01F";
 // A VideoDecoder global doesn't guarantee H.264 support (e.g. Linux WebKitGTK
 // without the codec plugins); probe once and reuse the answer.
 let webCodecsDecodeSupport: Promise<boolean> | null = null;
+// Once real decoding proved unusable this stays set for the rest of the app
+// session: every new call goes straight to JPEG instead of sitting through
+// another 10–20 s of black video while the error storms repeat.
 let webCodecsDisabled = false;
+/** Drop deltas once this many chunks are waiting in a decoder. */
+const MAX_DECODE_QUEUE = 3;
+// A/V sync: a decoded frame this far ahead of the peer's audio playout waits
+// (bounded); outside the window it's drawn immediately.
+const SYNC_MIN_AHEAD_US = 35_000;
+const SYNC_MAX_AHEAD_US = 400_000;
+const MAX_SCHEDULED_FRAMES = 6;
 export function supportsWebCodecsDecode(): Promise<boolean> {
   if (webCodecsDisabled) return Promise.resolve(false);
   if (!webCodecsDecodeSupport) {
@@ -126,11 +137,7 @@ function getOrCreateVideoDecoder(peerId: string, canvas: HTMLCanvasElement): Vid
   const ctx = canvas.getContext("2d")!;
   decoder = new VideoDecoder({
     output(frame: VideoFrame) {
-      // Assigning width/height reallocates the canvas even when unchanged.
-      if (canvas.width !== frame.displayWidth) canvas.width = frame.displayWidth;
-      if (canvas.height !== frame.displayHeight) canvas.height = frame.displayHeight;
-      ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
-      frame.close();
+      presentFrame(peerId, canvas, ctx, frame);
     },
     error(e: DOMException) {
       recoverVideoDecoder(peerId, `VideoDecoder error: ${e.message}`, e.name === "NotSupportedError");
@@ -144,7 +151,106 @@ function getOrCreateVideoDecoder(peerId: string, canvas: HTMLCanvasElement): Vid
   return decoder;
 }
 
+// ── Presentation (A/V sync) ─────────────────────────────────────────
+
+interface ScheduledFrame {
+  frame: VideoFrame;
+  dueAt: number;
+}
+
+interface PeerFrameQueue {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  frames: ScheduledFrame[];
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+const scheduledFrames = new Map<string, PeerFrameQueue>();
+
+function drawFrame(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, frame: VideoFrame) {
+  try {
+    // Assigning width/height reallocates the canvas even when unchanged.
+    if (canvas.width !== frame.displayWidth) canvas.width = frame.displayWidth;
+    if (canvas.height !== frame.displayHeight) canvas.height = frame.displayHeight;
+    ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+  } finally {
+    frame.close();
+  }
+}
+
+/** How long (ms) to hold a frame so it lines up with the peer's audio. */
+function syncDelayMs(peerId: string, tsUs: number): number {
+  const playoutUs = getPeerAudioPlayoutUs(peerId);
+  if (playoutUs === null) return 0;
+  const aheadUs = tsUs - playoutUs;
+  return aheadUs > SYNC_MIN_AHEAD_US && aheadUs < SYNC_MAX_AHEAD_US ? aheadUs / 1000 : 0;
+}
+
+function clearScheduledFrames(peerId: string) {
+  const queue = scheduledFrames.get(peerId);
+  if (!queue) return;
+  if (queue.timer !== null) clearTimeout(queue.timer);
+  for (const { frame } of queue.frames) frame.close();
+  scheduledFrames.delete(peerId);
+}
+
+function armFrameTimer(peerId: string, queue: PeerFrameQueue) {
+  if (queue.timer !== null) clearTimeout(queue.timer);
+  queue.timer = null;
+  const head = queue.frames[0];
+  if (!head) {
+    scheduledFrames.delete(peerId);
+    return;
+  }
+  queue.timer = setTimeout(() => {
+    queue.timer = null;
+    flushDueFrames(peerId, queue);
+  }, Math.max(0, head.dueAt - performance.now()));
+}
+
+// Draws the newest frame that is due; older due frames are superseded and
+// closed immediately (never leak GPU memory), later ones keep waiting.
+function flushDueFrames(peerId: string, queue: PeerFrameQueue) {
+  if (scheduledFrames.get(peerId) !== queue) return;
+  const now = performance.now() + 2;
+  let due = -1;
+  for (let i = 0; i < queue.frames.length; i++) {
+    if (queue.frames[i]!.dueAt <= now) due = i;
+    else break;
+  }
+  if (due >= 0) {
+    const ready = queue.frames.splice(0, due + 1);
+    const latest = ready.pop()!;
+    for (const { frame } of ready) frame.close();
+    drawFrame(queue.canvas, queue.ctx, latest.frame);
+  }
+  armFrameTimer(peerId, queue);
+}
+
+function presentFrame(peerId: string, canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, frame: VideoFrame) {
+  const delayMs = syncDelayMs(peerId, frame.timestamp);
+  if (delayMs <= 0) {
+    // Anything still waiting is older than this frame: drop it.
+    clearScheduledFrames(peerId);
+    drawFrame(canvas, ctx, frame);
+    return;
+  }
+  let queue = scheduledFrames.get(peerId);
+  if (queue && queue.canvas !== canvas) {
+    clearScheduledFrames(peerId);
+    queue = undefined;
+  }
+  if (!queue) {
+    queue = { canvas, ctx, frames: [], timer: null };
+    scheduledFrames.set(peerId, queue);
+  }
+  queue.frames.push({ frame, dueAt: performance.now() + delayMs });
+  while (queue.frames.length > MAX_SCHEDULED_FRAMES) queue.frames.shift()!.frame.close();
+  if (queue.frames.length === 1 || queue.timer === null) armFrameTimer(peerId, queue);
+}
+
 function destroyVideoDecoder(peerId: string) {
+  clearScheduledFrames(peerId);
   const decoder = peerVideoDecoders.get(peerId);
   if (decoder && decoder.state !== "closed") {
     decoder.close();
@@ -166,20 +272,29 @@ export function resyncPeerVideo(peerId: string) {
   requestKeyframe(peerId, true).catch(() => {});
 }
 
+/** Per-call reset. Deliberately keeps webCodecsDisabled (app-session wide). */
 export function resetWebCodecsFallback() {
-  webCodecsDisabled = false;
   errorStorms = 0;
 }
 
+export function webCodecsDecodeDisabled() {
+  return webCodecsDisabled;
+}
+
 export function destroyAllVideoDecoders() {
-  for (const peerId of peerVideoDecoders.keys()) {
+  for (const peerId of [...peerVideoDecoders.keys()]) {
     destroyVideoDecoder(peerId);
   }
+  for (const peerId of [...scheduledFrames.keys()]) clearScheduledFrames(peerId);
   peerDecoderErrorTimestamps.clear();
   peerDecoderCooldownUntil.clear();
 }
 
-export function handleRawNalu(peerId: string, timestamp: number, isKeyframe: boolean, h264Data: Uint8Array) {
+/** `tsUs` is the sender's timestamp in microseconds (EncodedVideoChunk's unit). */
+export function handleRawNalu(peerId: string, tsUs: number, isKeyframe: boolean, h264Data: Uint8Array) {
+  // A raw frame can still arrive between the JPEG fallback and Rust
+  // applying the mode switch.
+  if (webCodecsDisabled) return;
   const peerState = peerMediaStates.get(peerId);
   if (!peerState || peerState.videoPaused) return;
   if (!peerState.canvas) return;
@@ -202,11 +317,17 @@ export function handleRawNalu(peerId: string, timestamp: number, isKeyframe: boo
     // mounted may have arrived before this bridge was registered.
     requestKeyframe(peerId).catch(() => {});
     return;
+  } else if (decoder.decodeQueueSize >= MAX_DECODE_QUEUE) {
+    // The decoder can't keep up: shed this delta rather than queueing
+    // latency. The chain is broken now, so resume from the next keyframe.
+    peersAwaitingKeyframe.add(peerId);
+    requestKeyframe(peerId).catch(() => {});
+    return;
   }
   try {
     decoder.decode(new EncodedVideoChunk({
       type: isKeyframe ? "key" : "delta",
-      timestamp,
+      timestamp: tsUs,
       data: h264Data,
     }));
   } catch (e) {

@@ -1,9 +1,38 @@
 let audioCtx: AudioContext | null = null;
+// An open AudioContext holds an OS audio session (on Android/iOS that can
+// keep the media route claimed and the device awake), so the context is
+// closed shortly after the last scheduled tone ends and recreated on demand.
+let closeTimer: ReturnType<typeof setTimeout> | null = null;
+let lastToneEnd = 0; // in ctx.currentTime seconds
+const IDLE_CLOSE_MS = 1500;
 
 function getCtx(): AudioContext {
-  if (!audioCtx) audioCtx = new AudioContext({ sampleRate: 48000 });
+  if (!audioCtx) {
+    audioCtx = new AudioContext({ sampleRate: 48000 });
+    lastToneEnd = 0;
+  }
   if (audioCtx.state !== "running") audioCtx.resume().catch(() => {});
   return audioCtx;
+}
+
+function closeCtx() {
+  if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+  const ctx = audioCtx;
+  audioCtx = null;
+  ctx?.close().catch(() => {});
+}
+
+function scheduleClose() {
+  const ctx = audioCtx;
+  if (!ctx) return;
+  if (closeTimer) clearTimeout(closeTimer);
+  const remainingMs = Math.max(0, (lastToneEnd - ctx.currentTime) * 1000);
+  closeTimer = setTimeout(() => {
+    closeTimer = null;
+    // A tone scheduled meanwhile pushed lastToneEnd out: wait for it.
+    if (audioCtx === ctx && ctx.currentTime < lastToneEnd) scheduleClose();
+    else if (audioCtx === ctx) closeCtx();
+  }, remainingMs + IDLE_CLOSE_MS);
 }
 
 function playTone(frequency: number, durationMs: number, volume: number, startOffset = 0) {
@@ -21,6 +50,8 @@ function playTone(frequency: number, durationMs: number, volume: number, startOf
   gain.connect(ctx.destination);
   osc.start(start);
   osc.stop(end + 0.05);
+  lastToneEnd = Math.max(lastToneEnd, end + 0.05);
+  scheduleClose();
 }
 
 export function useNotificationSounds() {
@@ -57,8 +88,5 @@ export function useNotificationSounds() {
 // Browsers cap concurrent AudioContexts (~6 in Chromium); a reloaded module
 // would otherwise strand the old context until GC and eventually starve the app.
 if (import.meta.hot) {
-  import.meta.hot.dispose(() => {
-    audioCtx?.close().catch(() => {});
-    audioCtx = null;
-  });
+  import.meta.hot.dispose(closeCtx);
 }

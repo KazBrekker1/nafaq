@@ -129,6 +129,24 @@ describe("useAppUpdate", () => {
     warn.mockRestore();
   });
 
+  it("surfaces the failure of an automatic check a manual check joined", async () => {
+    let fail!: (error: Error) => void;
+    tauriMocks.check.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { useAppUpdate } = await freshUpdater();
+    const updater = useAppUpdate();
+
+    const automatic = updater.checkForUpdateOnce();
+    const manual = updater.checkForUpdate();
+    fail(new Error("rate limited"));
+    await Promise.all([automatic, manual]);
+
+    expect(tauriMocks.check).toHaveBeenCalledOnce();
+    expect(updater.status.value).toBe("error");
+    expect(updater.errorMessage.value).toBe("rate limited");
+    warn.mockRestore();
+  });
+
   it("remembers the dismissed version", async () => {
     tauriMocks.check.mockResolvedValue(fakeUpdate("0.9.0"));
     const { useAppUpdate } = await freshUpdater();

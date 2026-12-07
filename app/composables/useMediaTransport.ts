@@ -16,6 +16,9 @@ import {
   initCodecs,
   resetCaptureState,
   restartSending,
+  setCaptureAudioMuted,
+  setCaptureHasPeers,
+  setCaptureVideoMuted,
   startSending,
   teardownCapture,
 } from "./media/capture";
@@ -28,7 +31,7 @@ import {
   setSendLevel,
   type QualityProfilePayload,
 } from "./media/profile";
-import { resetBridgeFallback, setupReceiveBridge, teardownReceiveBridge } from "./media/receiveBridge";
+import { fallBackToJpegReceive, setupReceiveBridge, teardownReceiveBridge } from "./media/receiveBridge";
 import {
   destroyAllVideoDecoders,
   forgetPeerVideoDecoderState,
@@ -50,7 +53,8 @@ import {
 
 // Media transport orchestrator: owns the receive/capture lifecycle (start,
 // stop, run tokens) and the backend quality signals. The pipeline pieces live
-// in ./media/*.
+// in ./media/*; all media flows over one localhost binary WebSocket
+// (./media/mediaWs.ts), never per-frame Tauri IPC.
 
 const connectionQuality = ref<"good" | "degraded" | "poor">("good");
 
@@ -95,7 +99,7 @@ export function useMediaTransport() {
       if (token !== currentReceiveRun()) return;
       // Leave nothing half-registered so a later retry starts clean.
       disposeReceiveListeners();
-      await teardownReceiveBridge(true).catch(() => {});
+      teardownReceiveBridge();
       receiveState = "idle";
       throw error;
     }
@@ -148,24 +152,18 @@ export function useMediaTransport() {
     };
 
     await ensurePlaybackContext(token);
-    resetBridgeFallback();
     resetWebCodecsFallback();
-    await teardownReceiveBridge(false);
-    ensureReceiveRun(token);
-    await setupReceiveBridge(token, false);
+    await setupReceiveBridge(token);
     requestKeyframesForMountedTiles();
 
-    // WebCodecs turned out unusable on this device: re-register the bridge so
-    // the backend decodes to JPEG instead (it reads the registration per
-    // frame), then ask for keyframes — its decoder starts from scratch.
+    // WebCodecs turned out unusable on this device (remembered for the rest
+    // of the app session): switch the socket to JPEG frames. Rust requests
+    // keyframes from every peer on the mode change; ask too, in case the
+    // tiles' decoders were mid-recovery.
     setWebCodecsFallbackHandler(() => {
       if (token !== currentReceiveRun()) return;
-      void (async () => {
-        await teardownReceiveBridge(true);
-        if (token !== currentReceiveRun()) return;
-        await setupReceiveBridge(token, false);
-        requestKeyframesForMountedTiles();
-      })().catch((e) => console.warn("[transport] JPEG fallback failed:", e));
+      fallBackToJpegReceive();
+      requestKeyframesForMountedTiles();
     });
 
     unlistenDisconnect = await listenForRun<{ peer_id: string }>(token, "peer-disconnected", (event) => {
@@ -194,7 +192,7 @@ export function useMediaTransport() {
     setWebCodecsFallbackHandler(null);
 
     teardownCapture();
-    await teardownReceiveBridge(true);
+    teardownReceiveBridge();
 
     await closePlayback();
     disposeReceiveListeners();
@@ -237,6 +235,22 @@ export function useMediaTransport() {
     }).catch(() => {});
   }
 
+  /** Local mic mute: no audio packets are sent while muted. */
+  function setAudioMuted(muted: boolean) {
+    setCaptureAudioMuted(muted);
+  }
+
+  /** Local camera off: nothing is drawn, encoded or sent while off. */
+  function setVideoMuted(muted: boolean) {
+    setCaptureVideoMuted(muted);
+  }
+
+  /** Alone in the call: capture stops sending until a peer is back. Without
+   *  a call, the receive side's peer list decides. */
+  function setHasPeers(hasPeers: boolean) {
+    setCaptureHasPeers(hasPeers);
+  }
+
   return {
     encoding,
     peerSpeakingMap,
@@ -249,5 +263,8 @@ export function useMediaTransport() {
     startReceiving,
     stop,
     setPeerVideoPaused,
+    setAudioMuted,
+    setVideoMuted,
+    setHasPeers,
   };
 }

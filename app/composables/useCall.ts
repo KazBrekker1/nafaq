@@ -33,6 +33,9 @@ const peerVideoOff = ref<Record<string, boolean>>({});
 // The peer we invited while state is "waiting" (caller side) — needed so a
 // cancel/no-answer timeout knows who to send CallCancel to.
 const invitedPeerId = ref<string | null>(null);
+// The ticket we joined with (null when we created the call), so a lost
+// connection can be re-dialed.
+const joinedTicket = ref<string | null>(null);
 
 let ringingTimer: ReturnType<typeof setTimeout> | null = null;
 let answerTimer: ReturnType<typeof setTimeout> | null = null;
@@ -40,7 +43,9 @@ let initialized = false;
 let pinnedNameRequested = false;
 let callUnlisteners: Array<() => void> = [];
 
-const RING_TIMEOUT_MS = 45_000;
+// Shared by the caller's no-answer timeout and the callee's auto-decline, so
+// neither side gives up while the other is still ringing.
+export const RING_TIMEOUT_MS = 30_000;
 
 // A fresh object per event so app.vue's toast watcher fires even for
 // repeated misses from the same caller; the toast owns its own dismissal.
@@ -97,6 +102,7 @@ async function joinCall(t: string) {
     const { invoke } = await import("@tauri-apps/api/core");
     callConnectionProgress.value = "securing";
     await invoke("join_call", { ticket: t });
+    joinedTicket.value = t;
     callConnectionProgress.value = "connected";
   } catch (e) {
     error.value = `Failed to join: ${e}`;
@@ -170,6 +176,7 @@ async function terminateCall({ navigate = true }: { navigate?: boolean } = {}) {
   clearRingingTimer();
   clearAnswerTimer();
   invitedPeerId.value = null;
+  joinedTicket.value = null;
   state.value = "idle";
   peerId.value = null;
   peers.value = [];
@@ -201,8 +208,47 @@ async function acceptInvite() {
   clearRingingTimer();
   const t = incomingInvite.value.ticket;
   incomingInvite.value = null;
+  // "joining" must be set before /call mounts: its onMounted redirects to /
+  // while the state is still "ringing".
+  state.value = "joining";
+  ticket.value = t;
   navigateTo("/call");
   await joinCall(t);
+}
+
+// Re-dial the call we joined after its connection failed. The call state is
+// left alone: peer-connected moves things along when the dial lands.
+async function retryConnection(): Promise<void> {
+  const t = joinedTicket.value;
+  if (!t) throw new Error("Nothing to re-dial: you started this call");
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("join_call", { ticket: t });
+}
+
+// A ticket for bringing someone else into the current call. create_call
+// reuses the open session's room secret, so the result carries our own
+// address plus the same secret; falls back to the ticket we hold.
+async function getInviteTicket(): Promise<string | null> {
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const t = await invoke<string>("create_call");
+    if (t) return t;
+  } catch (e) {
+    console.warn("[call] create_call for invite failed:", e);
+  }
+  return ticket.value;
+}
+
+// Invite a contact into the call we're already in, over DM, without leaving
+// /call. Throws when the invite couldn't be delivered.
+async function inviteToCall(targetPeerId: string): Promise<void> {
+  if (state.value === "idle" || state.value === "ringing") {
+    throw new Error("Not in a call");
+  }
+  const t = await getInviteTicket();
+  if (!t) throw new Error("Call ticket unavailable");
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("send_dm", { peerId: targetPeerId, message: { type: "call_invite", ticket: t } });
 }
 
 async function declineInvite() {
@@ -277,7 +323,8 @@ export function useCall() {
       if (!t) {
         throw new Error("ticket unavailable");
       }
-      nodeRuntime.ticket.value = t;
+      // The call ticket stays here; nodeRuntime.ticket is the node's raw
+      // endpoint ticket, which ticket-refreshed may overwrite at any time.
       ticket.value = t;
       state.value = "waiting";
       return t;
@@ -304,6 +351,7 @@ export function useCall() {
     peerNames,
     peerMuted,
     peerVideoOff,
+    invitedPeerId,
     connectionProgress,
     incomingInvite,
     missedCall,
@@ -316,15 +364,18 @@ export function useCall() {
     acceptInvite,
     declineInvite,
     startWaitingForAnswer,
+    inviteToCall,
+    getInviteTicket,
+    joinedTicket,
+    retryConnection,
   };
 }
 
 async function initCallListeners() {
   if (!import.meta.client) return;
 
-  const nodeRuntime = useNodeRuntime();
-  await nodeRuntime.init();
-
+  // Listeners first, node snapshot after: an invite or peer-connected emitted
+  // during startup must not be dropped while get_node_info is in flight.
   try {
     const { invoke } = await import("@tauri-apps/api/core");
     const { listen } = await import("@tauri-apps/api/event");
@@ -380,10 +431,18 @@ async function initCallListeners() {
 
     callUnlisteners.push(await listen<any>("peer-disconnected", (event) => {
       const data = event.payload;
-      const pid = typeof data === "string" ? data : data?.peer_id;
-      const peerName = peerNames.value[pid] || pid?.slice(0, 12) || "Peer";
+      const pid: string | undefined = typeof data === "string" ? data : data?.peer_id;
+      if (!pid) return;
       const idx = peers.value.indexOf(pid);
-      if (idx >= 0) peers.value.splice(idx, 1);
+      // DM-only disconnects and ghost peers we already rejected also land
+      // here: only a real call participant ends anything.
+      if (idx < 0) return;
+      const peerName = peerNames.value[pid] || useContacts().displayName(pid) || "Peer";
+      peers.value.splice(idx, 1);
+      if (pid in peerNames.value) {
+        const { [pid]: _n, ...restNames } = peerNames.value;
+        peerNames.value = restNames;
+      }
       // Drop the departed peer's media state.
       if (pid && (pid in peerMuted.value || pid in peerVideoOff.value)) {
         const { [pid]: _m, ...restMuted } = peerMuted.value;
@@ -395,7 +454,7 @@ async function initCallListeners() {
       // A fresh object each time so watchers fire even for the same peer.
       lastDisconnectedPeer.value = { id: pid, name: peerName };
 
-      if (peers.value.length === 0) {
+      if (peers.value.length === 0 && state.value === "connected") {
         allPeersLeft.value = true;
       }
     }));
@@ -426,7 +485,7 @@ async function initCallListeners() {
         ticket.value = inviteTicket;
         peerId.value = pid;
         incomingInvite.value = { peerId: pid, ticket: inviteTicket };
-        // Auto-decline after 30 seconds
+        clearRingingTimer();
         ringingTimer = setTimeout(() => {
           if (state.value === "ringing") {
             ringingTimer = null;
@@ -439,7 +498,7 @@ async function initCallListeners() {
               console.warn(`[call] failed to send auto-decline to ${pid}:`, e);
             });
           }
-        }, 30_000);
+        }, RING_TIMEOUT_MS);
       } else {
         // Already busy. A duplicate invite from someone already part of this
         // call (the caller we're ringing for or just accepted, the person we
@@ -488,6 +547,7 @@ async function initCallListeners() {
       }
     }));
 
+    void useNodeRuntime().init();
   } catch (e) {
     console.warn("[call] listener init failed:", e);
     // Surface on the call error ref — nodeError belongs to useNodeRuntime and

@@ -1,24 +1,35 @@
 <script setup lang="ts">
+import { platform } from "@tauri-apps/plugin-os";
+import type { DmMessage } from "~/composables/useDM";
 import { formatSize } from "~/utils/format";
 
-const { name, progress, localPath, failed } = defineProps<{
-  name: string;
-  size: number;
-  progress: number;
-  localPath: string | null;
-  from: "self" | "peer";
-  failed?: boolean;
-  failReason?: string;
-}>();
-
-const isComplete = computed(() => progress >= 1);
-const progressPct = computed(() => Math.round(progress * 100));
+const { message } = defineProps<{ message: DmMessage }>();
+const emit = defineEmits<{ accept: []; decline: [] }>();
 
 const toast = useToast();
+const incoming = computed(() => message.direction === "in");
+const name = computed(() => message.fileName || "file");
+const size = computed(() => message.fileSize ?? 0);
 
-// Android's opener can't hand a private path to another app, so there's
-// nothing useful to offer there.
-const canOpen = !/android/i.test(navigator.userAgent);
+const progressPct = computed(() => {
+  const total = message.total || size.value;
+  if (!total) return 0;
+  return Math.min(100, Math.round(((message.received ?? 0) / total) * 100));
+});
+
+// Opening/revealing needs a real filesystem path and an opener the OS lets
+// hand files to other apps: desktop only. Android/iOS keep files in private
+// storage the opener can't share.
+function isDesktop(): boolean {
+  try {
+    const os = platform();
+    return os !== "android" && os !== "ios";
+  } catch {
+    // Outside Tauri (plain browser dev): fall back to the user agent.
+    return !/android|iphone|ipad|ipod/i.test(navigator.userAgent);
+  }
+}
+const canOpen = isDesktop();
 
 // Files we write carry no "downloaded from the internet" mark, so opening an
 // executable a peer sent would run it without any OS prompt. Show those in
@@ -30,18 +41,20 @@ const EXECUTABLE_EXTENSIONS = new Set([
   "run", "bin", "appimage", "deb", "rpm", "desktop",
 ]);
 const isExecutable = computed(() => {
-  const ext = name.split(".").pop()?.toLowerCase() ?? "";
-  return name.includes(".") && EXECUTABLE_EXTENSIONS.has(ext);
+  const ext = name.value.split(".").pop()?.toLowerCase() ?? "";
+  return name.value.includes(".") && EXECUTABLE_EXTENSIONS.has(ext);
 });
 
-// Received files land in ~/Downloads (see dm_files.rs); the opener
-// capability is scoped to that directory.
+// Received files land in Downloads; the opener capability is scoped there.
+const showOpen = computed(() =>
+  canOpen && incoming.value && message.status === "completed" && Boolean(message.localPath));
+
 async function openFile() {
-  if (!localPath) return;
+  if (!message.localPath) return;
   try {
     const { openPath, revealItemInDir } = await import("@tauri-apps/plugin-opener");
-    if (isExecutable.value) await revealItemInDir(localPath);
-    else await openPath(localPath);
+    if (isExecutable.value) await revealItemInDir(message.localPath);
+    else await openPath(message.localPath);
   } catch (e) {
     toast.add({ title: "Could not open file", description: String(e), color: "error" });
   }
@@ -50,8 +63,11 @@ async function openFile() {
 
 <template>
   <div
-    class="max-w-[240px] border-2 border-primary bg-elevated"
-    :class="from === 'self' ? 'ml-auto' : ''"
+    class="w-[260px] max-w-full border-2 bg-elevated"
+    :class="[
+      incoming ? '' : 'ml-auto',
+      message.status === 'failed' || message.status === 'rejected' ? 'border-error/60' : 'border-primary',
+    ]"
   >
     <!-- File info row -->
     <div class="flex items-center gap-2 px-3 py-2">
@@ -62,35 +78,54 @@ async function openFile() {
       </div>
     </div>
 
-    <!-- Failed transfer -->
-    <!-- Checked before completion: a transfer can fail after the last byte
-         (size mismatch, save error). -->
-    <div
-      v-if="failed"
-      class="border-t border-error/60 px-3 py-2"
-    >
-      <p class="text-[10px] font-bold tracking-widest text-error">
-        TRANSFER FAILED
+    <!-- Offered -->
+    <div v-if="message.status === 'offered' && incoming" class="border-t border-primary/40">
+      <div class="grid grid-cols-2">
+        <UButton label="ACCEPT" icon="i-heroicons-arrow-down-tray" variant="ghost" color="primary" size="xs" block class="tracking-widest" @click="emit('accept')" />
+        <UButton label="DECLINE" variant="ghost" color="neutral" size="xs" block class="tracking-widest" @click="emit('decline')" />
+      </div>
+    </div>
+    <div v-else-if="message.status === 'offered' || message.status === 'sending'" class="border-t border-primary/40 px-3 py-2">
+      <p class="text-[10px] tracking-widest text-dimmed">WAITING FOR RECIPIENT…</p>
+    </div>
+
+    <!-- Receiving -->
+    <div v-else-if="message.status === 'receiving'" class="border-t border-primary/40 px-3 py-2">
+      <UProgress
+        :model-value="incoming ? progressPct : null"
+        :max="100"
+        color="primary"
+        size="xs"
+      />
+      <p class="mt-1 text-[9px] text-dimmed">
+        <template v-if="incoming">
+          {{ progressPct }}% · {{ formatSize(message.received ?? 0) }} / {{ formatSize(message.total || size) }}
+        </template>
+        <template v-else>RECIPIENT IS DOWNLOADING…</template>
       </p>
-      <p v-if="failReason" class="mt-0.5 text-[10px] text-dimmed">{{ failReason }}</p>
     </div>
 
-    <!-- Progress bar -->
-    <div
-      v-else-if="!isComplete"
-      class="border-t border-primary/40 px-3 py-2"
-    >
-      <UProgress :model-value="progressPct" :max="100" color="primary" size="xs" />
-      <p class="mt-1 text-[9px] text-dimmed">{{ progressPct }}%</p>
-    </div>
-
-    <!-- Completion: OPEN button for received files (the only paths the
-         opener scope allows), otherwise status badge -->
-    <div
-      v-if="canOpen && isComplete && !failed && localPath && from === 'peer'"
-      class="border-t border-primary/40"
-    >
+    <!-- Failed / rejected -->
+    <div v-else-if="message.status === 'failed' || message.status === 'rejected'" class="border-t border-error/60 px-3 py-2">
+      <p class="text-[10px] font-bold tracking-widest text-error">
+        {{ message.status === 'rejected' ? (incoming ? 'DECLINED' : 'DECLINED BY RECIPIENT') : 'TRANSFER FAILED' }}
+      </p>
+      <p v-if="message.failReason" class="mt-0.5 text-[10px] text-dimmed">{{ message.failReason }}</p>
       <UButton
+        v-if="message.status === 'failed' && incoming"
+        class="mt-1 tracking-widest"
+        label="TRY AGAIN"
+        variant="link"
+        color="primary"
+        size="xs"
+        @click="emit('accept')"
+      />
+    </div>
+
+    <!-- Completed -->
+    <div v-else-if="message.status === 'completed'" class="border-t border-primary/40">
+      <UButton
+        v-if="showOpen"
         :label="isExecutable ? 'SHOW IN FOLDER' : 'OPEN'"
         variant="ghost"
         color="primary"
@@ -99,13 +134,8 @@ async function openFile() {
         class="tracking-widest"
         @click="openFile"
       />
-    </div>
-    <div
-      v-else-if="isComplete && !failed"
-      class="border-t border-primary/40 px-3 py-2"
-    >
-      <p class="text-[10px] font-bold tracking-widest text-primary">
-        {{ from === 'self' ? 'SENT' : 'RECEIVED' }}
+      <p v-else class="px-3 py-2 text-[10px] font-bold tracking-widest text-primary">
+        {{ incoming ? 'SAVED TO DOWNLOADS' : 'DELIVERED' }}
       </p>
     </div>
   </div>

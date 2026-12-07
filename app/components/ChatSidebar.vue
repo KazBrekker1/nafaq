@@ -25,7 +25,7 @@ watch([() => messages.length, messagesEl], () => {
   if (messagesEl.value) messagesEl.value.scrollTop = messagesEl.value.scrollHeight;
 }, { immediate: true, flush: "post" });
 
-const viewportHeight = useVisualViewportHeight("100dvh");
+const { height: viewportHeight, keyboardOpen } = useVisualViewport("100dvh");
 </script>
 
 <template>
@@ -36,7 +36,8 @@ const viewportHeight = useVisualViewportHeight("100dvh");
     of app color mode.
   -->
   <div
-    class="fixed inset-0 z-30 flex w-full flex-col border-l-0 border-neutral-800 bg-neutral-950 safe-area-inset sm:static sm:inset-auto sm:w-[260px] sm:border-l-2"
+    class="fixed inset-x-0 top-0 z-40 flex w-full flex-col border-l-0 border-neutral-800 bg-neutral-950 safe-area-top safe-area-x sm:static sm:inset-auto sm:w-[280px] sm:border-l-2"
+    :class="{ 'safe-area-bottom': !keyboardOpen }"
     :style="{ height: viewportHeight }"
   >
     <div class="flex items-center justify-between border-b-2 border-neutral-800 px-4 py-4">
@@ -45,9 +46,9 @@ const viewportHeight = useVisualViewportHeight("100dvh");
         icon="i-heroicons-x-mark"
         variant="ghost"
         color="neutral"
-        size="xs"
-        class="sm:hidden text-neutral-400 hover:text-neutral-100"
-        aria-label="Close"
+        size="sm"
+        class="text-neutral-400 hover:text-neutral-100"
+        aria-label="Close chat"
         @click="emit('close')"
       />
     </div>
@@ -64,14 +65,23 @@ const viewportHeight = useVisualViewportHeight("100dvh");
       <div v-if="messages.length === 0" class="p-6 text-center text-xs text-neutral-500">No messages yet</div>
     </div>
 
-    <div class="border-t-2 border-neutral-800 p-2">
+    <form class="flex items-center gap-2 border-t-2 border-neutral-800 p-2" @submit.prevent="submit">
       <UInput
         v-model="input"
         placeholder="Type a message..."
         variant="none"
-        class="text-xs text-neutral-100 placeholder:text-neutral-500"
-        @keyup.enter="submit"
+        enterkeyhint="send"
+        class="min-w-0 flex-1 text-xs text-neutral-100 placeholder:text-neutral-500"
       />
-    </div>
+      <UButton
+        type="submit"
+        icon="i-heroicons-paper-airplane"
+        color="primary"
+        size="sm"
+        class="shrink-0"
+        :disabled="!input.trim()"
+        aria-label="Send message"
+      />
+    </form>
   </div>
 </template>

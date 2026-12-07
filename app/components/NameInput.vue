@@ -1,43 +1,33 @@
 <script setup lang="ts">
+// Display name, saved persistently by default: debounced while typing and
+// flushed on blur / unmount. useCall loads it at startup (get_pinned_name).
 const model = defineModel<string>({ required: true });
+const { placeholder = "Your name" } = defineProps<{ placeholder?: string }>();
 
-// useCall loads the pinned name at startup; this component only pins/persists.
 const { namePinned } = useCall();
-const pinned = computed(() => namePinned.value === true);
-const loaded = computed(() => namePinned.value !== null);
+const toast = useToast();
+const saved = ref(false);
 
-// Debounced persist — avoids an IPC call on every keystroke
 let persistTimer: ReturnType<typeof setTimeout> | undefined;
 let pendingName: string | null = null;
 
-async function setPinnedName(name: string | null, pin: boolean) {
-  const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("set_pinned_name", { name, pinned: pin });
-}
-
-async function togglePin() {
-  const next = !pinned.value;
-  // Unpinning must win over a debounced save still waiting to run (which
-  // would re-pin the name).
-  if (!next) {
-    clearTimeout(persistTimer);
-    pendingName = null;
-  }
-  namePinned.value = next;
+async function persist(name: string) {
   try {
-    await setPinnedName(next ? model.value : null, next);
-  } catch {
-    namePinned.value = !next;
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("set_pinned_name", { name: name.trim(), pinned: true });
+    namePinned.value = true;
+    saved.value = true;
+  } catch (e) {
+    toast.add({ title: "Could not save your name", description: String(e), color: "error" });
   }
 }
-
 
 function flushPersist() {
   clearTimeout(persistTimer);
   if (pendingName === null) return;
   const name = pendingName;
   pendingName = null;
-  setPinnedName(name, true).catch(() => {});
+  void persist(name);
 }
 
 // The backend caps names at 64 UTF-8 bytes (not characters): an Arabic name
@@ -56,42 +46,44 @@ function clampToBytes(name: string) {
   return out;
 }
 
+// Programmatic updates (the startup load) mustn't write the name back.
+let userEdited = false;
+
+function onInput() {
+  userEdited = true;
+}
+
 watch(() => model.value, (name) => {
   const clamped = clampToBytes(name);
   if (clamped !== name) {
     model.value = clamped;
     return;
   }
-  if (!pinned.value) return;
+  if (!userEdited) return;
+  saved.value = false;
   pendingName = name;
   clearTimeout(persistTimer);
-  persistTimer = setTimeout(flushPersist, 400);
+  persistTimer = setTimeout(flushPersist, 600);
 });
 
-// Flush rather than drop: leaving Settings within the debounce window must
+// Flush rather than drop: leaving the page within the debounce window must
 // still persist the last edit.
 onUnmounted(flushPersist);
 </script>
 
 <template>
-  <div class="flex items-center gap-2">
-    <UInput
-      v-model="model"
-      placeholder="Your name"
-      class="flex-1"
-      :maxlength="64"
-      :ui="{ base: 'text-center' }"
-    />
-    <UTooltip :text="pinned ? 'Name pinned — persists across sessions' : 'Pin name to remember it'">
-      <UButton
-        v-if="loaded"
-        :icon="pinned ? 'i-heroicons-lock-closed' : 'i-heroicons-lock-open'"
-        variant="ghost"
-        :color="pinned ? 'primary' : 'neutral'"
-        square
-        :aria-label="pinned ? 'Name pinned — persists across sessions' : 'Pin name to remember it'"
-        @click="togglePin"
-      />
-    </UTooltip>
-  </div>
+  <UInput
+    v-model="model"
+    :placeholder="placeholder"
+    class="w-full"
+    :maxlength="64"
+    :ui="{ base: 'text-center', trailing: 'pe-2' }"
+    @input="onInput"
+    @blur="flushPersist"
+    @keydown.enter="flushPersist"
+  >
+    <template #trailing>
+      <UIcon v-if="saved" name="i-heroicons-check" class="text-primary" aria-label="Saved" />
+    </template>
+  </UInput>
 </template>

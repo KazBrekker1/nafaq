@@ -74,7 +74,16 @@ input, textarea, [contenteditable],
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-.safe-area-inset-min {
-  padding-top: max(env(safe-area-inset-top, 0px), 16px);
-  padding-bottom: max(env(safe-area-inset-bottom, 0px), 16px);
+/* Landscape notches: full-screen pages keep content clear of the sides. */
+.safe-area-x {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+.safe-area-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-area-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }

@@ -4,11 +4,16 @@
       <header v-if="showNav" class="shrink-0 flex items-center px-8 pb-6 border-b-2 border-(--ui-border-accented) bg-default" style="padding-top: calc(env(safe-area-inset-top, 0px) + 0.75rem);">
         <span class="font-black tracking-[6px] text-lg text-highlighted">NAFAQ</span>
       </header>
-      <main class="flex-1 min-h-0 overflow-y-auto" :class="{ 'pb-20': showNav }">
+      <!-- Insets live here, once: the header takes the top one, the tab bar
+           the bottom one. Pages under the nav add none of their own; the
+           full-screen pages (/call, /dm) handle both themselves. -->
+      <main class="flex-1 min-h-0 overflow-y-auto">
         <NuxtPage />
       </main>
       <TabBar v-if="showNav" />
     </div>
+
+    <IdentityRecoveryModal v-if="identityStatus === 'needs_recovery'" />
 
     <!-- The Transition must wrap the v-if for enter/leave to run. -->
     <Transition name="slide-down">
@@ -31,7 +36,18 @@ const showNav = computed(() => {
 
 const { state, incomingInvite, missedCall, acceptInvite, declineInvite } = useCall();
 const { displayName: contactName } = useContacts();
+const { identityStatus, setAppForeground } = useNodeRuntime();
 const toast = useToast();
+
+// Mobile backgrounding pauses presence gossip in the backend.
+function onVisibilityChange() {
+  void setAppForeground(!document.hidden);
+}
+onMounted(() => {
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  if (document.hidden) onVisibilityChange();
+});
+onBeforeUnmount(() => document.removeEventListener("visibilitychange", onVisibilityChange));
 
 watch(missedCall, (missed) => {
   if (missed) {

@@ -37,13 +37,18 @@ export default defineNuxtConfig({
     },
   },
 
+  devServer: {
+    host: process.env.TAURI_DEV_HOST || "localhost",
+    port: 3001,
+  },
+
   vite: {
     envPrefix: ["VITE_", "TAURI_"],
     server: {
       strictPort: true,
       hmr: {
         protocol: "ws",
-        host: "localhost",
+        host: process.env.TAURI_DEV_HOST || "localhost",
         port: 3001,
       },
       watch: {

@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { useWakeLock } from "@vueuse/core";
+import { useMediaQuery, useWakeLock } from "@vueuse/core";
+import { platform } from "@tauri-apps/plugin-os";
 import { useNodeRuntime } from "~/composables/useNodeRuntime";
+import type { AndroidAudioRoute } from "~/composables/useMedia";
+import { avatarLetter } from "~/utils/format";
 
 const call = useCall();
 const media = useMedia();
@@ -8,7 +11,7 @@ const chat = useChat();
 const transport = useMediaTransport();
 const { peerConnectionStatuses } = useNodeRuntime();
 const { playPeerConnected, playPeerLeft, playMessageReceived } = useNotificationSounds();
-const { starFromCall, contacts } = useContacts();
+const { starFromCall, contacts, displayName: contactName } = useContacts();
 const { request: requestWakeLock, release: releaseWakeLock } = useWakeLock();
 const toast = useToast();
 
@@ -16,59 +19,98 @@ watch(call.lastDisconnectedPeer, (left) => {
   if (left) toast.add({ title: `${left.name} left the call`, icon: "i-heroicons-arrow-right-start-on-rectangle", duration: 3000 });
 });
 
+// What a peer said their name is, else our contact name, else a short id.
+function peerLabel(peerId: string): string {
+  return call.peerNames.value[peerId] || contactName(peerId);
+}
+
 const starredPeers = ref<Set<string>>(new Set());
 
 async function handleStar(peerId: string) {
-  const name = call.peerNames.value[peerId] || peerId.slice(0, 12);
-  await starFromCall(peerId, name);
-  starredPeers.value = new Set([...starredPeers.value, peerId]);
+  try {
+    await starFromCall(peerId, peerLabel(peerId));
+    starredPeers.value = new Set([...starredPeers.value, peerId]);
+  } catch (e) {
+    toast.add({ title: "Could not save contact", description: String(e), color: "error" });
+  }
 }
 
 function isPeerStarred(peerId: string): boolean {
-  return starredPeers.value.has(peerId) || contacts.value.some(c => c.node_id === peerId);
+  return starredPeers.value.has(peerId) || contacts.value.some(c => c.node_id === peerId && !c.blocked);
 }
 
 // Brief connectivity blips ("suspect") get a subtle tint so they don't alarm;
-// a sustained "reconnecting" state gets the unmistakable full-tile overlay.
+// "reconnecting" gets a full-tile overlay, and "failed"/"disconnected" one
+// with Retry / Hang up.
 function isPeerSuspect(peerId: string): boolean {
   return peerConnectionStatuses.value[peerId] === "suspect";
 }
 
-function isPeerReconnecting(peerId: string): boolean {
-  return peerConnectionStatuses.value[peerId] === "reconnecting";
+function isPeerTroubled(peerId: string): boolean {
+  const status = peerConnectionStatuses.value[peerId];
+  return status === "suspect" || status === "reconnecting" || status === "failed" || status === "disconnected";
+}
+
+async function retryPeer() {
+  try {
+    await call.retryConnection();
+  } catch (e) {
+    toast.add({ title: "Couldn't reconnect", description: String(e), color: "error" });
+  }
 }
 
 const chatOpen = ref(false);
 const shareModalOpen = ref(false);
+const inviteModalOpen = ref(false);
 const unreadCount = ref(0);
 const callDuration = ref("0:00");
 const localVideoEl = ref<HTMLVideoElement | null>(null);
 const lobbyVideoEl = ref<HTMLVideoElement | null>(null);
-const videoContainer = ref<HTMLElement | null>(null);
+const fullscreenTarget = ref<HTMLElement | null>(null);
 const isFullscreen = ref(false);
+const selfViewCollapsed = ref(false);
 let durationInterval: ReturnType<typeof setInterval> | null = null;
 let cleaned = false;
 
 const isLobby = computed(() => call.state.value !== "connected");
 
-const shareConnectionTicket = computed(() => call.shareTicket.value);
-const remoteGridClass = computed(() => {
+// 1:1 ring (we invited one contact over DM) vs. an open group call whose
+// ticket is shared by hand.
+const directCallee = computed(() => call.invitedPeerId.value);
+
+// The call ticket (from create_call or the one we joined with), never the
+// node's raw endpoint ticket, which join_call can't use.
+const callTicket = computed(() => call.ticket.value);
+
+const isMobile = (() => {
+  try {
+    const os = platform();
+    return os === "android" || os === "ios";
+  } catch {
+    return /android|iphone|ipad|ipod/i.test(navigator.userAgent);
+  }
+})();
+
+// Portrait phones stack two tiles instead of squeezing them side by side.
+const isWide = useMediaQuery("(min-width: 640px)");
+const gridLayout = computed(() => {
   const count = call.peers.value.length;
-  if (count <= 1) return "grid-cols-1";
-  if (count <= 4) return "grid-cols-2";
-  return "grid-cols-3";
+  if (count <= 1) return { cols: 1, rows: 1 };
+  if (count === 2) return isWide.value ? { cols: 2, rows: 1 } : { cols: 1, rows: 2 };
+  if (count <= 4) return { cols: 2, rows: 2 };
+  const cols = isWide.value ? 3 : 2;
+  return { cols, rows: Math.ceil(count / cols) };
 });
-const remoteGridRows = computed(() => {
-  const count = call.peers.value.length;
-  if (count <= 2) return "1fr";
-  if (count <= 4) return "repeat(2, minmax(0, 1fr))";
-  return `repeat(${Math.ceil(count / 3)}, minmax(0, 1fr))`;
-});
+const gridStyle = computed(() => ({
+  gridTemplateColumns: `repeat(${gridLayout.value.cols}, minmax(0, 1fr))`,
+  gridTemplateRows: `repeat(${gridLayout.value.rows}, minmax(0, 1fr))`,
+}));
 
 async function cleanup() {
   if (cleaned) return;
   cleaned = true;
   if (durationInterval) { clearInterval(durationInterval); durationInterval = null; }
+  media.stopAndroidCallMode();
   await transport.stop();
   media.stopPreview();
 }
@@ -81,12 +123,13 @@ function isCallActive() {
   return s !== "idle" && s !== "ringing";
 }
 
+// The whole call surface (top bar, tiles, controls) goes fullscreen, so
+// mute / exit fullscreen / hang up stay reachable.
 function toggleFullscreen() {
-  if (!videoContainer.value) return;
   if (document.fullscreenElement) {
-    document.exitFullscreen();
+    document.exitFullscreen().catch(() => {});
   } else {
-    videoContainer.value.requestFullscreen();
+    fullscreenTarget.value?.requestFullscreen?.().catch(() => {});
   }
 }
 
@@ -127,7 +170,10 @@ function registerPeerCanvasRef(peerId: string) {
   let cached = peerCanvasRefs.get(peerId);
   if (!cached) {
     cached = (el: any) => {
-      transport.registerPeerCanvas(peerId, el instanceof HTMLCanvasElement ? el : null);
+      const canvas = el instanceof HTMLCanvasElement ? el : null;
+      transport.registerPeerCanvas(peerId, canvas);
+      // Tile gone (peer left): drop the cached callback too.
+      if (!canvas) peerCanvasRefs.delete(peerId);
     };
     peerCanvasRefs.set(peerId, cached);
   }
@@ -217,12 +263,21 @@ onMounted(async () => {
     return;
   }
 
-  requestWakeLock("screen");
+  requestWakeLock("screen").catch(() => {});
+  document.addEventListener("fullscreenchange", onFullscreenChange);
+  document.addEventListener("visibilitychange", onVisibilityChange);
 
   // Start camera preview for lobby (or active call)
   if (!media.localStream.value) await media.startPreview();
+  if (cleaned || !isCallActive()) return;
 
-  document.addEventListener("fullscreenchange", onFullscreenChange);
+  // Android: foreground service + communication audio mode, once
+  // getUserMedia has the mic permission it needs.
+  media.startAndroidCallMode(
+    "Nafaq Call",
+    directCallee.value ? `Calling ${contactName(directCallee.value)}` : "Call in progress",
+    !media.videoMuted.value,
+  );
 
   // Defense-in-depth: the transition watcher below never fires if we
   // mounted already-connected, so start the pipeline directly here.
@@ -230,6 +285,15 @@ onMounted(async () => {
     await startConnectedPipeline();
   }
 });
+
+// The OS drops screen wake locks when the app is backgrounded: take it again
+// on return while the call is still on.
+function onVisibilityChange() {
+  if (!document.hidden && !cleaned && isCallActive()) {
+    requestWakeLock("screen").catch(() => {});
+    media.refreshAndroidAudioState();
+  }
+}
 
 // ── Leaving /call always means leaving the call — no confirmation prompt,
 // the decision is unambiguous. Torn down before navigation resolves so the
@@ -282,12 +346,27 @@ watch(() => [...call.peers.value], async (peerIds, oldPeerIds) => {
   }
 });
 
-// Restart transport when device is switched mid-call. startPreview swaps the
-// stream synchronously (old → new, the intermediate null is never observed),
-// so compare the two streams directly.
+// Local mute / camera-off / alone-in-call gate what capture sends.
+watch(() => media.audioMuted.value, muted => transport.setAudioMuted(muted), { immediate: true });
+watch(() => media.videoMuted.value, muted => transport.setVideoMuted(muted), { immediate: true });
+watch(() => call.peers.value.length > 0, hasPeers => transport.setHasPeers(hasPeers), { immediate: true });
+
+// The local stream changed. null → stream: the camera/mic came up after the
+// call connected (slow permission prompt) — start sending now, or the call
+// stays silent. stream → stream: a device switch mid-call; startPreview
+// swaps synchronously, so compare the two directly and restart.
 watch(() => media.localStream.value, async (newStream, oldStream) => {
-  if (cleaned) return;
-  if (!newStream || !oldStream || newStream === oldStream) return;
+  if (cleaned || !newStream || newStream === oldStream) return;
+  if (!oldStream) {
+    if (call.state.value === "connected" && codecsReady && !transport.encoding.value && call.peers.value.length > 0) {
+      try {
+        await transport.startSending(newStream);
+      } catch (e) {
+        console.warn("[call] startSending after late stream failed:", e);
+      }
+    }
+    return;
+  }
   if (!transport.encoding.value || call.peers.value.length === 0) return;
   try {
     // Read the stream again after the restart's awaits: a second switch in
@@ -320,6 +399,8 @@ onUnmounted(async () => {
   videoVisibilityObserver?.disconnect();
   videoVisibilityObserver = null;
   document.removeEventListener("fullscreenchange", onFullscreenChange);
+  document.removeEventListener("visibilitychange", onVisibilityChange);
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 
   await cleanup();
 
@@ -346,95 +427,148 @@ function handleSendChat(text: string) {
     chat.sendMessageToAll(text);
   }
 }
+
+function setAudioRoute(route: string) {
+  if (!media.setAndroidAudioRoute(route as AndroidAudioRoute)) {
+    toast.add({ title: "Couldn't switch audio output", color: "warning" });
+  }
+}
+
+async function flipCamera() {
+  try {
+    await media.flipCamera();
+  } catch (e) {
+    toast.add({ title: "Couldn't flip the camera", description: String(e), color: "error" });
+  }
+}
 </script>
 
 <template>
-  <div class="dark h-full flex relative bg-black safe-area-inset overflow-hidden">
+  <div class="dark h-full flex relative bg-black safe-area-top safe-area-bottom safe-area-x overflow-hidden">
 
     <!-- ═══════════════════════ LOBBY VIEW ═══════════════════════ -->
     <template v-if="isLobby">
-      <div class="flex-1 flex flex-col items-center justify-center p-8 gap-8">
+      <div class="flex-1 min-h-0 overflow-y-auto">
+        <div class="min-h-full flex flex-col items-center justify-center p-6 sm:p-8 gap-6 sm:gap-8">
 
-        <!-- Camera preview -->
-        <div class="relative w-full max-w-md aspect-video bg-black border-2 border-(--ui-border-accented) overflow-hidden">
-          <video ref="lobbyVideoEl" autoplay muted playsinline class="w-full h-full object-contain bg-black" />
-          <div v-if="!media.localStream.value" class="absolute inset-0 flex flex-col items-center justify-center bg-black gap-2">
-            <UIcon name="i-heroicons-video-camera" class="text-2xl text-dimmed" />
-            <p class="text-muted text-xs">
-              {{ media.error.value || "Starting camera..." }}
+          <!-- 1:1 ringing: who we're calling -->
+          <div v-if="directCallee" class="flex flex-col items-center gap-3 text-center">
+            <div class="ring-pulse">
+              <UAvatar :text="avatarLetter(contactName(directCallee))" size="3xl" color="primary" />
+            </div>
+            <p class="text-sm font-black tracking-widest text-highlighted">{{ contactName(directCallee) }}</p>
+            <p class="text-xs text-muted tracking-widest uppercase">
+              {{ call.state.value === 'joining' ? 'Connecting…' : 'Calling…' }}
             </p>
           </div>
-        </div>
 
-        <!-- Mic / camera toggles + VU meter -->
-        <div class="flex items-center gap-5">
-          <UButton
-            :icon="media.audioMuted.value ? 'i-lucide-mic-off' : 'i-heroicons-microphone'"
-            :color="media.audioMuted.value ? 'error' : 'neutral'"
-            :variant="media.audioMuted.value ? 'solid' : 'subtle'"
-            size="xl"
-            class="size-[48px]"
-            :aria-label="media.audioMuted.value ? 'Unmute microphone' : 'Mute microphone'"
-            @click="media.toggleAudio()"
-          />
-          <div class="h-2 w-32 bg-accented">
-            <div class="h-full bg-primary transition-all duration-75" :style="{ width: `${media.micLevel.value * 100}%` }" />
+          <!-- Camera preview -->
+          <div class="relative w-full max-w-md aspect-video bg-black border-2 border-(--ui-border-accented) overflow-hidden">
+            <video ref="lobbyVideoEl" autoplay muted playsinline class="w-full h-full object-contain bg-black" />
+            <div v-if="!media.localStream.value" class="absolute inset-0 flex flex-col items-center justify-center bg-black gap-2">
+              <UIcon name="i-heroicons-video-camera" class="text-2xl text-dimmed" />
+              <p class="text-muted text-xs">
+                {{ media.error.value || "Starting camera..." }}
+              </p>
+            </div>
+            <CallSelfVideoOverlay :audio-muted="media.audioMuted.value" :video-muted="media.videoMuted.value" />
           </div>
+
+          <!-- Mic / camera toggles + VU meter -->
+          <div class="flex items-center gap-4">
+            <UButton
+              :icon="media.audioMuted.value ? 'i-lucide-mic-off' : 'i-heroicons-microphone'"
+              :color="media.audioMuted.value ? 'error' : 'neutral'"
+              :variant="media.audioMuted.value ? 'solid' : 'subtle'"
+              size="xl"
+              class="size-[48px]"
+              :aria-label="media.audioMuted.value ? 'Unmute microphone' : 'Mute microphone'"
+              @click="media.toggleAudio()"
+            />
+            <div class="h-2 w-24 sm:w-32 bg-accented">
+              <div class="h-full bg-primary transition-all duration-75" :style="{ width: `${media.micLevel.value * 100}%` }" />
+            </div>
+            <UButton
+              :icon="media.videoMuted.value ? 'i-heroicons-video-camera-slash' : 'i-heroicons-video-camera'"
+              :color="media.videoMuted.value ? 'error' : 'neutral'"
+              :variant="media.videoMuted.value ? 'solid' : 'subtle'"
+              size="xl"
+              class="size-[48px]"
+              :aria-label="media.videoMuted.value ? 'Turn camera on' : 'Turn camera off'"
+              @click="media.toggleVideo()"
+            />
+            <UButton
+              v-if="isMobile || media.cameras.value.length >= 2"
+              icon="i-heroicons-arrow-path-rounded-square"
+              color="neutral"
+              variant="subtle"
+              size="xl"
+              class="size-[48px]"
+              aria-label="Flip camera"
+              @click="flipCamera"
+            />
+          </div>
+
+          <!-- Group call: share the ticket, or invite contacts -->
+          <template v-if="!directCallee">
+            <div v-if="call.state.value === 'joining'" class="text-xs text-muted tracking-widest text-center uppercase">
+              Connecting...
+            </div>
+            <div v-else class="w-full max-w-md space-y-3">
+              <TicketCreate :ticket="callTicket" :state="call.state.value" />
+              <UButton
+                block
+                variant="outline"
+                icon="i-heroicons-user-plus"
+                label="Invite a contact"
+                :disabled="call.state.value !== 'waiting'"
+                @click="inviteModalOpen = true"
+              />
+            </div>
+          </template>
+
           <UButton
-            :icon="media.videoMuted.value ? 'i-heroicons-video-camera-slash' : 'i-heroicons-video-camera'"
-            :color="media.videoMuted.value ? 'error' : 'neutral'"
-            :variant="media.videoMuted.value ? 'solid' : 'subtle'"
-            size="xl"
-            class="size-[48px]"
-            :aria-label="media.videoMuted.value ? 'Turn camera on' : 'Turn camera off'"
-            @click="media.toggleVideo()"
+            :label="directCallee ? 'Cancel call' : 'Cancel'"
+            :icon="directCallee ? 'i-heroicons-phone-x-mark' : undefined"
+            :color="directCallee ? 'error' : 'neutral'"
+            :variant="directCallee ? 'solid' : 'subtle'"
+            size="lg"
+            @click="handleEndCall"
           />
         </div>
-
-        <!-- State indicator + ticket display (reuse TicketCreate) -->
-        <div v-if="call.state.value === 'joining'" class="text-xs text-muted tracking-widest text-center uppercase">
-          Connecting...
-        </div>
-        <div v-else class="w-full max-w-md">
-          <TicketCreate :ticket="shareConnectionTicket" :state="call.state.value" />
-        </div>
-
-        <!-- Cancel -->
-        <UButton
-          label="Cancel"
-          color="neutral"
-          variant="subtle"
-          size="lg"
-          @click="handleEndCall"
-        />
       </div>
     </template>
 
     <!-- ═══════════════════ ACTIVE CALL VIEW ═══════════════════ -->
     <template v-else>
-      <!-- Last peer left prompt -->
-      <div
-        v-if="call.allPeersLeft.value"
-        class="absolute inset-0 z-30 flex items-center justify-center bg-black/80"
-      >
-        <div class="text-center space-y-5">
-          <p class="text-sm text-dimmed tracking-wider">Everyone has left</p>
-          <UButton label="Leave Call" color="primary" variant="solid" size="lg" @click="handleEndCall" />
+      <!-- Fullscreen target: top bar, tiles and controls together. -->
+      <div ref="fullscreenTarget" class="flex-1 min-w-0 bg-black relative flex flex-col">
+        <!-- Last peer left prompt -->
+        <div
+          v-if="call.allPeersLeft.value"
+          class="absolute inset-0 z-30 flex items-center justify-center bg-black/80"
+        >
+          <div class="text-center space-y-5">
+            <p class="text-sm text-dimmed tracking-wider">Everyone has left</p>
+            <div class="flex flex-wrap justify-center gap-3">
+              <UButton label="Invite someone" variant="subtle" icon="i-heroicons-user-plus" @click="inviteModalOpen = true" />
+              <UButton label="Leave Call" color="primary" variant="solid" size="lg" @click="handleEndCall" />
+            </div>
+          </div>
         </div>
-      </div>
 
-      <div class="flex-1 min-w-0 bg-black relative flex flex-col">
         <!-- Top bar -->
         <div class="absolute top-0 left-0 right-0 flex justify-between px-4 sm:px-5 py-3 sm:py-4 z-20 bg-gradient-to-b from-black/80 to-transparent">
-          <div class="flex items-center gap-4 sm:gap-5">
+          <div class="flex min-w-0 items-center gap-4 sm:gap-5">
             <span class="text-xs sm:text-sm font-black tracking-widest text-highlighted">{{ callDuration }}</span>
-            <span class="text-[9px] sm:text-[10px] text-dimmed tracking-wider">
-              {{ call.peers.value.length }} peer{{ call.peers.value.length !== 1 ? "s" : "" }}
+            <span class="truncate text-[9px] sm:text-[10px] text-dimmed tracking-wider">
+              <template v-if="call.peers.value.length === 1">{{ peerLabel(call.peers.value[0]!) }}</template>
+              <template v-else>{{ call.peers.value.length }} peer{{ call.peers.value.length !== 1 ? "s" : "" }}</template>
             </span>
           </div>
           <div class="flex items-center gap-3 sm:gap-4">
             <CallConnectionQuality :quality="transport.connectionQuality.value" />
-            <span class="text-[9px] sm:text-[10px] text-primary tracking-widest font-bold">P2P</span>
+            <span class="hidden sm:inline text-[10px] text-primary tracking-widest font-bold">P2P</span>
             <UButton
               :icon="isFullscreen ? 'i-heroicons-arrows-pointing-in' : 'i-heroicons-arrows-pointing-out'"
               color="neutral"
@@ -448,20 +582,16 @@ function handleSendChat(text: string) {
         </div>
 
         <!-- Video area -->
-        <div ref="videoContainer" class="flex-1 min-h-0 relative px-2 pb-2 pt-16 sm:px-3 sm:pb-3 sm:pt-[4.5rem]">
+        <div class="flex-1 min-h-0 relative px-2 pb-2 pt-16 sm:px-3 sm:pb-3 sm:pt-[4.5rem]">
           <!-- Per-peer video grid -->
-          <div
-            class="w-full h-full grid auto-rows-fr gap-2 sm:gap-3"
-            :class="remoteGridClass"
-            :style="{ gridTemplateRows: remoteGridRows }"
-          >
+          <div class="w-full h-full grid gap-2 sm:gap-3" :style="gridStyle">
             <div
               v-for="peer in call.peers.value"
               :key="peer"
               :ref="registerPeerContainerRef(peer)"
               :data-peer-id="peer"
               class="relative min-h-0 bg-black overflow-hidden border-2 flex items-center justify-center"
-              :style="{ borderColor: isPeerSuspect(peer) || isPeerReconnecting(peer) ? 'var(--ui-warning)' : 'var(--ui-border-accented)' }"
+              :style="{ borderColor: isPeerTroubled(peer) ? 'var(--ui-warning)' : 'var(--ui-border-accented)' }"
             >
               <canvas
                 :ref="registerPeerCanvasRef(peer)"
@@ -469,12 +599,19 @@ function handleSendChat(text: string) {
                 :class="{ 'speaking-glow': transport.peerSpeakingMap.value[peer] }"
                 @dblclick="toggleFullscreen"
               />
+              <!-- Camera off: show who it is instead of a black tile -->
+              <div
+                v-if="call.peerVideoOff.value[peer]"
+                class="absolute inset-0 flex items-center justify-center bg-black pointer-events-none"
+              >
+                <UAvatar :text="avatarLetter(peerLabel(peer))" size="2xl" />
+              </div>
               <span
-                class="absolute bottom-1.5 left-2 flex items-center gap-1.5 text-[9px] bg-black/70 px-2 py-0.5 transition-colors"
-                :class="isPeerSuspect(peer) ? 'text-warning' : 'text-dimmed'"
+                class="absolute bottom-1.5 left-2 flex max-w-[70%] items-center gap-1.5 text-[10px] bg-black/70 px-2 py-0.5 transition-colors"
+                :class="isPeerSuspect(peer) ? 'text-warning' : 'text-default'"
               >
                 <span v-if="isPeerSuspect(peer)" class="suspect-dot" aria-hidden="true" />
-                {{ peer.slice(0, 12) }}...
+                <span class="truncate">{{ peerLabel(peer) }}</span>
               </span>
               <!-- Remote mute / camera-off state (from the peer's control messages) -->
               <div
@@ -510,30 +647,55 @@ function handleSendChat(text: string) {
                   <UIcon :name="isPeerStarred(peer) ? 'i-heroicons-star-solid' : 'i-heroicons-star'" class="text-base" />
                 </button>
               </div>
-              <CallPeerReconnectingOverlay :reconnecting="isPeerReconnecting(peer)" />
+              <CallPeerReconnectingOverlay
+                :status="peerConnectionStatuses[peer]"
+                :can-retry="!!call.joinedTicket.value"
+                @retry="retryPeer"
+                @hang-up="handleEndCall"
+              />
             </div>
           </div>
 
           <!-- Fallback when no peers -->
-          <div v-if="call.peers.value.length === 0" class="text-center z-10">
+          <div v-if="call.peers.value.length === 0" class="absolute inset-0 flex items-center justify-center">
             <span class="text-[10px] text-dimmed">Waiting for peers...</span>
           </div>
 
-          <!-- Self PiP -->
-          <div class="absolute bottom-4 right-4 sm:bottom-5 sm:right-5 w-[128px] aspect-video sm:w-[208px] bg-black border-2 border-(--ui-border-accented) overflow-hidden z-10">
+          <!-- Self view: compact on phones, collapsible to a pill so it never
+               hides the remote video. -->
+          <button
+            v-if="selfViewCollapsed"
+            class="absolute bottom-4 right-4 sm:bottom-5 sm:right-5 z-10 flex items-center gap-1.5 border-2 border-(--ui-border-accented) bg-black/80 px-2 py-1 text-[9px] font-bold tracking-wider text-primary"
+            aria-label="Show self view"
+            @click="selfViewCollapsed = false"
+          >
+            <UIcon :name="media.audioMuted.value ? 'i-lucide-mic-off' : 'i-heroicons-video-camera'" :class="media.audioMuted.value ? 'text-error' : ''" />
+            YOU
+          </button>
+          <div
+            v-show="!selfViewCollapsed"
+            class="absolute bottom-4 right-4 sm:bottom-5 sm:right-5 w-[96px] aspect-[3/4] sm:w-[208px] sm:aspect-video bg-black border-2 border-(--ui-border-accented) overflow-hidden z-10"
+          >
             <div v-if="!media.localStream.value" class="absolute inset-0 flex items-center justify-center bg-black">
               <UIcon name="i-heroicons-video-camera" class="text-lg text-dimmed" />
             </div>
-            <video ref="localVideoEl" autoplay muted playsinline class="w-full h-full object-contain bg-black" />
+            <video ref="localVideoEl" autoplay muted playsinline class="w-full h-full object-cover sm:object-contain bg-black" />
             <CallSelfVideoOverlay :audio-muted="media.audioMuted.value" :video-muted="media.videoMuted.value" />
-            <span class="absolute bottom-1 left-2 sm:bottom-1.5 sm:left-2.5 text-[8px] sm:text-[9px] text-primary bg-black/70 px-1.5 sm:px-2 py-0.5 font-bold tracking-wider">You</span>
+            <span class="absolute bottom-1 left-1.5 sm:bottom-1.5 sm:left-2.5 text-[8px] sm:text-[9px] text-primary bg-black/70 px-1.5 sm:px-2 py-0.5 font-bold tracking-wider">You</span>
+            <button
+              class="absolute top-1 left-1 flex items-center justify-center bg-black/70 p-1 text-dimmed hover:text-highlighted z-30"
+              aria-label="Hide self view"
+              @click="selfViewCollapsed = true"
+            >
+              <UIcon name="i-heroicons-chevron-double-down" class="text-xs" />
+            </button>
           </div>
         </div>
 
         <!-- Controls -->
-        <div class="shrink-0 border-t-2 border-(--ui-border-accented) bg-black/95 px-4 py-4 sm:px-5 sm:py-5">
+        <div class="shrink-0 border-t-2 border-(--ui-border-accented) bg-black/95 px-3 py-3 sm:px-5 sm:py-5">
           <div class="flex items-center justify-between gap-3">
-            <div class="flex min-w-[42px] sm:min-w-[56px] gap-[2px] items-end">
+            <div class="hidden sm:flex min-w-[56px] gap-[2px] items-end">
               <div
                 v-for="i in 8"
                 :key="i"
@@ -549,22 +711,30 @@ function handleSendChat(text: string) {
                 :audio-muted="media.audioMuted.value"
                 :video-muted="media.videoMuted.value"
                 :chat-open="chatOpen"
-                :can-share-connection="!!shareConnectionTicket"
+                :can-share-connection="!!callTicket"
                 :microphones="media.microphones.value"
                 :cameras="media.cameras.value"
                 :selected-mic="media.selectedMic.value"
                 :selected-camera="media.selectedCamera.value"
                 :unread-count="unreadCount"
+                :is-mobile="isMobile"
+                :is-android="media.isAndroidPlatform.value"
+                :audio-route="media.androidAudioRoute.value"
+                :has-bluetooth="media.hasBluetoothAudio.value"
+                can-invite
                 @toggle-audio="media.toggleAudio()"
                 @toggle-video="media.toggleVideo()"
                 @toggle-chat="chatOpen = !chatOpen"
                 @show-connection="shareModalOpen = true"
+                @invite="inviteModalOpen = true"
                 @end-call="handleEndCall"
                 @switch-mic="media.switchMic($event)"
                 @switch-camera="media.switchCamera($event)"
+                @flip-camera="flipCamera"
+                @set-audio-route="setAudioRoute"
               />
             </div>
-            <div class="min-w-[42px] sm:min-w-[56px]" />
+            <div class="hidden sm:block min-w-[56px]" />
           </div>
         </div>
       </div>
@@ -581,11 +751,13 @@ function handleSendChat(text: string) {
 
       <ConnectionShareModal
         v-model:open="shareModalOpen"
-        :ticket="shareConnectionTicket"
-        title="SHARE CONNECTION"
-        description="Use this QR code or connection string to bring another device into the call."
+        :ticket="callTicket"
+        title="SHARE CALL TICKET"
+        description="Anyone with this ticket can join the call: scan the QR code or paste the ticket in Join Call."
       />
     </template>
+
+    <InviteContactModal v-model:open="inviteModalOpen" />
   </div>
 </template>
 
@@ -600,5 +772,15 @@ function handleSendChat(text: string) {
 @keyframes call-suspect-pulse {
   0%, 100% { opacity: 0.35; }
   50% { opacity: 1; }
+}
+
+.ring-pulse {
+  border-radius: 9999px;
+  animation: call-ring-pulse 1.6s ease-out infinite;
+}
+
+@keyframes call-ring-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--ui-primary) 60%, transparent); }
+  100% { box-shadow: 0 0 0 22px color-mix(in oklab, var(--ui-primary) 0%, transparent); }
 }
 </style>

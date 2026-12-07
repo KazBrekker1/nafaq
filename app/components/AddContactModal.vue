@@ -2,6 +2,7 @@
 const open = defineModel<boolean>('open', { required: true });
 
 const { add } = useContacts();
+const { joinCall, state: callState } = useCall();
 
 const nodeIdInput = ref("");
 const nameInput = ref("");
@@ -22,6 +23,25 @@ watch(() => open.value, (isOpen) => {
   }
 });
 
+// A call ticket pasted or scanned here by mistake: offer to join instead.
+const CALL_TICKET_PREFIX = "nafaq-call-v1:";
+const pastedCallTicket = computed(() => {
+  const value = nodeIdInput.value.trim().replace(/\s+/g, "");
+  return value.startsWith(CALL_TICKET_PREFIX) ? value : null;
+});
+
+function joinInstead() {
+  const ticket = pastedCallTicket.value;
+  if (!ticket) return;
+  if (callState.value !== "idle") {
+    error.value = "You're already in a call. Finish it first.";
+    return;
+  }
+  void joinCall(ticket);
+  close();
+  navigateTo("/call");
+}
+
 function handleScan(scanned: string) {
   nodeIdInput.value = scanned.trim();
   showScanner.value = false;
@@ -37,6 +57,10 @@ async function handleSave() {
 
   if (!nodeId) {
     error.value = "Node ID is required.";
+    return;
+  }
+  if (pastedCallTicket.value) {
+    error.value = "That's a call ticket, not a node ID.";
     return;
   }
 
@@ -80,6 +104,16 @@ async function handleSave() {
           </UFieldGroup>
         </UFormField>
 
+        <UAlert
+          v-if="pastedCallTicket"
+          color="primary"
+          variant="subtle"
+          icon="i-heroicons-phone"
+          title="This is a call ticket"
+          description="It lets you join someone's call. It isn't a contact."
+          :actions="[{ label: 'Join this call instead', color: 'primary', variant: 'solid', onClick: joinInstead }]"
+        />
+
         <!-- Display name input -->
         <UFormField label="Display Name" :ui="{ label: 'label mb-1' }">
           <UInput
@@ -108,7 +142,7 @@ async function handleSave() {
           label="Save"
           class="flex-1"
           :loading="saving"
-          :disabled="saving || !nodeIdInput.trim()"
+          :disabled="saving || !nodeIdInput.trim() || !!pastedCallTicket"
           @click="handleSave"
         />
         <UButton
