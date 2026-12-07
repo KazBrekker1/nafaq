@@ -2,6 +2,7 @@
 import { platform } from "@tauri-apps/plugin-os";
 import type { DmMessage } from "~/composables/useDM";
 import { formatSize } from "~/utils/format";
+import type { NafaqMarkState } from "~/utils/nafaqMark";
 
 const { message } = defineProps<{ message: DmMessage }>();
 const emit = defineEmits<{ accept: []; decline: [] }>();
@@ -60,16 +61,19 @@ async function openFile() {
   }
 }
 
-// Card header: what this transfer is doing, with a status LED.
-const header = computed((): { label: string; led: "primary" | "success" | "error" | "off"; blink: boolean } => {
+// Card header: what this transfer is doing, led by the mark (study G3).
+// The lining is the progress bar at seven-cell resolution, the next cell
+// blinking as a cursor; pending offers sit at 0. The sender has no byte
+// count while the recipient downloads, so that side shows loading.
+const header = computed((): { label: string; mark: NafaqMarkState } => {
   switch (message.status) {
-    case "offered": return { label: incoming.value ? "File offer" : "Offered", led: "primary", blink: true };
-    case "sending": return { label: "Sending", led: "primary", blink: true };
-    case "receiving": return { label: incoming.value ? "Receiving" : "Sending", led: "primary", blink: true };
-    case "completed": return { label: incoming.value ? "Received" : "Sent", led: "success", blink: false };
-    case "rejected": return { label: "Declined", led: "error", blink: false };
-    case "failed": return { label: "Failed", led: "error", blink: false };
-    default: return { label: "File", led: "off", blink: false };
+    case "offered": return { label: incoming.value ? "File offer" : "Offered", mark: "transfer" };
+    case "sending": return { label: "Sending", mark: "transfer" };
+    case "receiving": return { label: incoming.value ? "Receiving" : "Sending", mark: incoming.value ? "transfer" : "loading" };
+    case "completed": return { label: incoming.value ? "Received" : "Sent", mark: "success" };
+    case "rejected": return { label: "Declined", mark: "error" };
+    case "failed": return { label: "Failed", mark: "error" };
+    default: return { label: "File", mark: "idle" };
   }
 });
 
@@ -88,11 +92,17 @@ const extension = computed(() => {
       message.status === 'failed' || message.status === 'rejected' ? 'border-error/60' : 'border-(--nf-key-border)',
     ]"
   >
-    <!-- Header: status label + LED -->
+    <!-- Header: the mark + status label. History cards hold their result
+         frame instead of replaying it. -->
     <div class="flex items-center gap-2 border-b border-seam-soft px-2.5 py-2">
+      <NafaqMark
+        :state="header.mark"
+        :value="message.status === 'receiving' ? progressPct / 100 : 0"
+        :size="20"
+        decorative
+        instant-on-mount
+      />
       <span class="label text-[9px]">{{ header.label }}</span>
-      <span class="flex-1" />
-      <StatusLed :color="header.led" :blink="header.blink" />
     </div>
 
     <!-- File glyph + name + size -->
