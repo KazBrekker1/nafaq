@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { formatRelativeTime, avatarLetter, relayStatusColor } from "~/utils/format";
+import { formatRelativeTime, truncateNodeId } from "~/utils/format";
 
 const {
-  connectionProgress, relayStatus, nodeError, displayName, namePinned, state: callState, error: callError, createCall,
+  nodeId, displayName, namePinned, state: callState, error: callError, createCall,
 } = useCall();
-const { retryRelay } = useNodeRuntime();
+const { irohVersion } = useNodeRuntime();
 const { contacts, displayName: contactDisplayName, isContact } = useContacts();
 const { isOnline } = usePresence();
 const { conversationList } = useDM();
@@ -49,21 +49,13 @@ async function startCall() {
   navigateTo("/call");
 }
 
-// ── Relay ────────────────────────────────────────────────
+// ── Identity ─────────────────────────────────────────────
 
-const relayRetrying = ref(false);
-const relayTrouble = computed(() => relayStatus.value === "degraded" || relayStatus.value === "offline");
-
-async function onRetryRelay() {
-  relayRetrying.value = true;
-  try {
-    await retryRelay();
-  } catch (e) {
-    toast.add({ title: "Relay retry failed", description: String(e), color: "error" });
-  } finally {
-    relayRetrying.value = false;
-  }
+const { copy: copyToClipboard, copied: nodeIdCopied } = useClipboard();
+function copyNodeId() {
+  if (nodeId.value) copyToClipboard(nodeId.value);
 }
+const qrModalOpen = ref(false);
 
 // ── Online contacts ──────────────────────────────────────
 
@@ -128,212 +120,208 @@ const recentItems = computed<RecentItem[]>(() => conversationList.value
 </script>
 
 <template>
-  <div class="min-h-full bg-default pb-4">
+  <div class="mx-auto min-h-full max-w-2xl bg-default pb-6 md:border-x md:border-seam">
 
-    <!-- Header -->
-    <div class="sticky top-0 z-10 border-b border-default bg-default px-5 py-4">
-      <h1 class="label">HOME</h1>
-    </div>
-
-    <div class="mx-auto max-w-xl space-y-4 p-4">
-
-      <!-- ── FIRST RUN: NAME ── -->
-      <UCard v-if="showNamePrompt" :ui="{ body: 'space-y-2' }">
-        <div class="flex items-center justify-between gap-2">
-          <p class="label">WHAT SHOULD PEOPLE CALL YOU?</p>
-          <UButton
-            v-if="displayName.trim()"
-            size="xs"
-            variant="ghost"
-            label="Done"
-            @click="() => { showNamePrompt = false }"
-          />
-        </div>
-        <p class="text-[10px] text-muted">Shown to people you call or message. Saved on this device.</p>
-        <NameInput v-model="displayName" placeholder="Your display name" />
-      </UCard>
-
-      <!-- ── CALL ACTIONS ── -->
-      <div class="grid grid-cols-2 gap-3">
+    <!-- ── FIRST RUN: NAME ── -->
+    <section
+      v-if="showNamePrompt"
+      aria-labelledby="name-prompt-title"
+      class="border-b border-seam-soft bg-primary/5 px-4 py-4 shadow-[inset_2px_0_0_var(--ui-primary)]"
+    >
+      <div class="mb-1.5 flex items-center justify-between gap-2">
+        <h2 id="name-prompt-title" class="label text-primary">What should people call you?</h2>
         <UButton
-          block
-          size="lg"
-          icon="i-heroicons-video-camera"
-          :label="callBusy ? 'Back to call' : 'Start call'"
-          :loading="callState === 'creating'"
-          :disabled="callState === 'ringing'"
-          @click="startCall"
-        />
-        <UButton
-          block
-          size="lg"
-          variant="outline"
-          icon="i-heroicons-phone-arrow-down-left"
-          label="Join call"
-          :disabled="callState !== 'idle'"
-          @click="() => { joinModalOpen = true }"
+          v-if="displayName.trim()"
+          size="sm"
+          variant="ghost"
+          color="neutral"
+          label="Done"
+          @click="() => { showNamePrompt = false }"
         />
       </div>
+      <p class="mb-3 text-[13px] text-muted">Shown to people you call or message. Saved on this device.</p>
+      <NameInput v-model="displayName" placeholder="Your display name" />
+    </section>
 
-      <!-- ── IDENTITY CARD ── -->
-      <UCard>
-        <IdentityCard />
-
-        <div class="mt-4 space-y-2">
-          <ConnectionProgress :step="connectionProgress" />
-          <div class="flex items-center justify-between gap-3 text-[10px] tracking-wider">
-            <span class="text-muted">RELAY</span>
-            <UBadge :color="relayStatusColor(relayStatus)" variant="subtle">{{ relayStatus.toUpperCase() }}</UBadge>
-          </div>
-          <p v-if="nodeError" class="text-[10px] text-error">
-            {{ nodeError }}
-          </p>
+    <!-- ── 01 NODE ── -->
+    <PanelSection :index="1" label="Node" :meta="irohVersion ? `Iroh ${irohVersion}` : 'Iroh'" class="px-4 pt-4">
+      <NodeStatusLcd />
+      <div class="mt-3.5 flex items-center justify-between gap-3 px-0.5">
+        <div class="flex min-w-0 items-baseline gap-2.5">
+          <span class="label">You</span>
+          <span class="truncate text-[15px] font-bold text-highlighted">{{ displayName || "—" }}</span>
+        </div>
+        <div class="flex shrink-0 gap-2">
+          <UButton size="sm" color="neutral" icon="i-lucide-qr-code" label="QR" :disabled="!nodeId" @click="() => { qrModalOpen = true }" />
           <UButton
-            v-if="relayTrouble"
-            size="xs"
-            variant="subtle"
-            color="warning"
-            icon="i-heroicons-arrow-path"
-            label="Retry relay"
-            :loading="relayRetrying"
-            @click="onRetryRelay"
+            size="sm"
+            :color="nodeIdCopied ? 'primary' : 'neutral'"
+            :icon="nodeIdCopied ? 'i-lucide-check' : 'i-lucide-copy'"
+            :label="nodeIdCopied ? 'Copied' : 'Copy'"
+            :aria-label="nodeIdCopied ? 'Node ID copied' : 'Copy node ID'"
+            :disabled="!nodeId"
+            @click="copyNodeId"
           />
         </div>
-      </UCard>
+      </div>
+    </PanelSection>
 
-      <!-- ── ONLINE NOW ── -->
-      <UCard>
-        <template #header>
-          <p class="label">
-            ONLINE NOW
-            <span v-if="onlineContacts.length > 0" class="ml-1 text-primary">({{ onlineContacts.length }})</span>
-          </p>
-        </template>
-
-        <UEmpty
-          v-if="contacts.length === 0"
-          icon="i-heroicons-user-plus"
-          title="No contacts yet"
-          description="Add your first contact to get started."
+    <!-- ── 02 CALL ── -->
+    <PanelSection :index="2" label="Call" class="px-4 pt-6">
+      <div class="grid grid-cols-2 gap-2.5">
+        <UButton
+          size="xl"
+          color="primary"
+          variant="solid"
+          class="h-[100px] flex-col items-stretch justify-between rounded-[6px] p-3 text-left"
+          :disabled="callState === 'ringing' || callState === 'creating'"
+          :aria-busy="callState === 'creating'"
+          @click="startCall"
         >
-          <template #actions>
-            <UButton variant="solid" color="primary" @click="() => { navigateTo('/contacts') }">+ Add contact</UButton>
-          </template>
-        </UEmpty>
-
-        <UEmpty
-          v-else-if="onlineContacts.length === 0"
-          icon="i-heroicons-signal-slash"
-          description="No contacts online right now."
-        />
-
-        <div v-else class="flex gap-3 overflow-x-auto">
-          <div
-            v-for="contact in onlineContacts"
-            :key="contact.node_id"
-            class="w-28 shrink-0 border-2 border-(--ui-border-accented) p-3 transition-colors hover:bg-elevated"
-          >
-            <NuxtLink :to="`/dm/${contact.node_id}`" class="block">
-              <UAvatar
-                :text="avatarLetter(contact.display_name)"
-                color="primary"
-                size="md"
-                class="mx-auto mb-2"
-              />
-              <p class="mb-2 truncate text-center text-[10px] font-bold text-highlighted">
-                {{ contact.display_name }}
-              </p>
-            </NuxtLink>
-            <div class="flex justify-center gap-1">
-              <UTooltip text="Message">
-                <UButton
-                  icon="i-heroicons-envelope"
-                  variant="ghost"
-                  color="neutral"
-                  square
-                  aria-label="Message"
-                  :to="`/dm/${contact.node_id}`"
-                />
-              </UTooltip>
-              <UTooltip text="Call">
-                <UButton
-                  icon="i-heroicons-phone"
-                  variant="ghost"
-                  color="neutral"
-                  square
-                  aria-label="Call"
-                  :to="`/dm/${contact.node_id}?call=1`"
-                />
-              </UTooltip>
-            </div>
-          </div>
-        </div>
-      </UCard>
-
-      <!-- ── RECENT ── -->
-      <UCard>
-        <template #header>
-          <p class="label">RECENT</p>
-        </template>
-
-        <UEmpty
-          v-if="recentItems.length === 0"
-          icon="i-heroicons-chat-bubble-left-right"
-          description="No recent activity."
-        />
-
-        <div v-else class="-mx-4 -my-4 divide-y divide-default sm:-mx-6 sm:-my-6">
-          <NuxtLink
-            v-for="item in recentItems"
-            :key="item.nodeId"
-            :to="`/dm/${item.nodeId}`"
-            class="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-elevated sm:px-6"
-          >
-            <div
-              class="h-2 w-2 shrink-0 rounded-full"
-              :class="item.unread > 0 ? 'bg-primary' : 'bg-transparent'"
+          <span class="flex items-center justify-between">
+            <UIcon
+              :name="callState === 'creating' ? 'i-lucide-loader' : 'i-lucide-video'"
+              class="size-5"
+              :class="{ 'animate-spin': callState === 'creating' }"
             />
+            <span class="text-[9px] opacity-60" aria-hidden="true">A</span>
+          </span>
+          <span class="block">
+            <span class="block text-[15px] font-extrabold leading-tight tracking-[0.14em]">{{ callBusy ? "Back to call" : "Start" }}</span>
+            <span class="mt-1 block whitespace-normal text-[9px] font-semibold leading-snug tracking-[0.1em] opacity-75">
+              {{ callBusy ? "Return to the call" : "New call · share ticket" }}
+            </span>
+          </span>
+        </UButton>
+        <UButton
+          size="xl"
+          color="neutral"
+          class="h-[100px] flex-col items-stretch justify-between rounded-[6px] p-3 text-left"
+          :disabled="callState !== 'idle'"
+          @click="() => { joinModalOpen = true }"
+        >
+          <span class="flex items-center justify-between">
+            <UIcon name="i-lucide-ticket" class="size-5" />
+            <span class="text-[9px] opacity-60" aria-hidden="true">B</span>
+          </span>
+          <span class="block">
+            <span class="block text-[15px] font-extrabold leading-tight tracking-[0.14em]">Join</span>
+            <span class="mt-1 block whitespace-normal text-[9px] font-semibold leading-snug tracking-[0.1em] opacity-75">
+              Paste or scan a ticket
+            </span>
+          </span>
+        </UButton>
+      </div>
+    </PanelSection>
+
+    <!-- ── 03 ONLINE NOW ── -->
+    <PanelSection :index="3" label="Online now" :count="onlineContacts.length" class="pt-6" header-class="px-4">
+      <UEmpty
+        v-if="contacts.length === 0"
+        icon="i-lucide-user-plus"
+        title="No contacts yet"
+        description="Add your first contact to get started."
+        class="mx-4 rounded-md border border-dashed border-seam py-6"
+      >
+        <template #actions>
+          <UButton variant="solid" icon="i-lucide-plus" label="Add contact" @click="() => { navigateTo('/contacts') }" />
+        </template>
+      </UEmpty>
+
+      <p
+        v-else-if="onlineContacts.length === 0"
+        class="mx-4 rounded-md border border-dashed border-seam px-4 py-5 text-center text-[13px] text-muted"
+      >
+        No contacts online right now.
+      </p>
+
+      <ul v-else class="flex gap-2.5 overflow-x-auto px-4 pb-1" aria-label="Contacts online now">
+        <li
+          v-for="contact in onlineContacts"
+          :key="contact.node_id"
+          class="w-[112px] shrink-0 rounded-[5px] border border-(--nf-key-border) bg-module p-2.5"
+        >
+          <NuxtLink
+            :to="`/dm/${contact.node_id}`"
+            class="block rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          >
+            <MonoAvatar :name="contact.display_name" led="success" />
+            <span class="mt-2 block truncate text-[13px] font-bold text-highlighted">{{ contact.display_name }}</span>
+            <span class="mt-0.5 block truncate font-mono text-[9px] font-semibold tracking-[0.04em] text-dimmed">
+              {{ truncateNodeId(contact.node_id).replace("...", "…") }}
+            </span>
+          </NuxtLink>
+          <div class="mt-2.5 flex gap-1.5">
+            <UButton
+              size="sm"
+              color="neutral"
+              icon="i-lucide-message-square"
+              class="w-auto flex-1"
+              :aria-label="`Message ${contact.display_name}`"
+              :to="`/dm/${contact.node_id}`"
+            />
+            <UButton
+              size="sm"
+              color="neutral"
+              icon="i-lucide-phone"
+              class="w-auto flex-1"
+              :aria-label="`Call ${contact.display_name}`"
+              :to="`/dm/${contact.node_id}?call=1`"
+            />
+          </div>
+        </li>
+      </ul>
+    </PanelSection>
+
+    <!-- ── 04 RECENT ── -->
+    <PanelSection :index="4" label="Recent" class="pt-6" header-class="px-4 mb-1">
+      <p v-if="recentItems.length === 0" class="mx-4 rounded-md border border-dashed border-seam px-4 py-5 text-center text-[13px] text-muted">
+        No recent activity.
+      </p>
+
+      <ul v-else class="divide-y divide-seam-soft border-b border-seam-soft">
+        <li v-for="(item, idx) in recentItems" :key="item.nodeId">
+          <NuxtLink
+            :to="`/dm/${item.nodeId}`"
+            class="flex min-h-[68px] items-center gap-3 px-4 py-3 transition-colors hover:bg-elevated/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+          >
+            <span class="w-[14px] font-mono text-[9px] font-bold tracking-[0.04em] text-dimmed" aria-hidden="true">
+              {{ String(idx + 1).padStart(2, "0") }}
+            </span>
+            <StatusLed :color="item.unread > 0 ? 'primary' : 'off'" :class="{ invisible: item.unread === 0 }" />
             <div class="min-w-0 flex-1">
-              <div class="flex items-center justify-between gap-2">
-                <span class="truncate text-xs font-bold text-highlighted">
-                  {{ item.name }}
-                </span>
-                <span class="shrink-0 text-[10px] text-muted">
+              <div class="flex items-baseline justify-between gap-2">
+                <span class="truncate text-[15px] font-bold text-highlighted">{{ item.name }}</span>
+                <span class="shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-dimmed">
                   {{ formatRelativeTime(item.timestamp, now.getTime()) }}
                 </span>
               </div>
-              <div class="mt-0.5 flex items-center justify-between gap-2">
-                <p class="truncate text-[10px] text-muted">{{ item.preview }}</p>
-                <UBadge v-if="item.unread > 0" color="primary" class="shrink-0">
-                  {{ item.unread }}
-                </UBadge>
+              <div class="mt-1 flex items-center justify-between gap-2">
+                <p class="truncate text-[13px]" :class="item.unread > 0 ? 'text-default' : 'text-muted'">{{ item.preview }}</p>
+                <CountChip v-if="item.unread > 0" :value="item.unread" :label="`${item.unread} unread`" />
               </div>
             </div>
-            <UIcon name="i-heroicons-chevron-right" class="shrink-0 text-base text-muted" />
           </NuxtLink>
-        </div>
-      </UCard>
+        </li>
+      </ul>
+    </PanelSection>
 
-    </div>
-
-    <footer class="mx-auto max-w-xl border-t border-default px-4 py-3 text-center text-[10px] tracking-wider text-muted">
-      <span>Nafaq v{{ appVersion }}</span>
+    <footer class="mt-6 flex flex-wrap items-center justify-center gap-2 px-4 text-center">
+      <span class="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-dimmed">Nafaq v{{ appVersion }}</span>
       <UButton
         v-if="hasUpdate"
-        size="xs"
+        size="sm"
         variant="subtle"
         :color="updateStatus === 'error' ? (updateErrorKind === 'permission' ? 'warning' : 'error') : 'primary'"
-        class="ml-2"
         @click="openUpdateModal"
       >
         {{ updateFooterLabel }}
       </UButton>
       <UButton
         v-else-if="updateStatus === 'error'"
-        size="xs"
+        size="sm"
         variant="link"
         color="error"
-        class="ml-2"
         @click="openUpdateModal"
       >
         Update check failed
@@ -342,6 +330,7 @@ const recentItems = computed<RecentItem[]>(() => conversationList.value
 
     <AppUpdateModal v-model:open="showUpdateModal" />
     <JoinCallModal v-model:open="joinModalOpen" />
+    <NodeIdQrModal v-model:open="qrModalOpen" />
 
   </div>
 </template>
