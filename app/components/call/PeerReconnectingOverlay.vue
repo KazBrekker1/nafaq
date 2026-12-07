@@ -18,8 +18,9 @@ const lost = computed(() => status === "failed" || status === "disconnected");
     v-if="status === 'reconnecting'"
     class="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/80 pointer-events-none"
   >
-    <span class="flex items-center gap-2 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-warning">
-      <StatusLed color="warning" blink />
+    <!-- The lining rebuilds from the crown while the dot blinks amber. -->
+    <NafaqMark state="call-reconnecting" :size="32" decorative />
+    <span class="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-warning">
       Reconnecting&hellip;
     </span>
   </div>
@@ -30,8 +31,9 @@ const lost = computed(() => status === "failed" || status === "disconnected");
     class="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/85 p-3 text-center"
     role="alert"
   >
-    <span class="flex items-center gap-2 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-error">
-      <StatusLed color="error" />
+    <!-- Fault code once, then a dark lining around a red dot. -->
+    <NafaqMark state="error" :size="32" decorative />
+    <span class="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-error">
       Connection lost
     </span>
     <span v-if="!canRetry" class="text-[12px] text-muted">Waiting for them to rejoin&hellip;</span>

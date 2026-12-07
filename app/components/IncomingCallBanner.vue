@@ -33,9 +33,10 @@ function respond(action: "accept" | "decline") {
     aria-describedby="incoming-call-name"
   >
     <div class="mx-auto flex max-w-2xl items-center gap-3 px-4 py-3">
+      <!-- Two copies of the lining step out of the tunnel toward you. -->
+      <NafaqMark state="call-incoming" :size="40" decorative />
       <div class="min-w-0 flex-1">
-        <p id="incoming-call-title" class="label flex items-center gap-2 text-primary">
-          <StatusLed color="primary" blink />
+        <p id="incoming-call-title" class="label text-primary">
           Incoming call
         </p>
         <p id="incoming-call-name" class="mt-1.5 truncate text-[16px] font-bold text-highlighted">

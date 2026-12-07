@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { useElementSize, useEventListener, useIntervalFn, useMediaQuery, useWakeLock } from "@vueuse/core";
+import { useElementSize, useEventListener, useIntervalFn, useMediaQuery, useTimeoutFn, useWakeLock } from "@vueuse/core";
 import { platform } from "@tauri-apps/plugin-os";
 import { useNodeRuntime } from "~/composables/useNodeRuntime";
 import type { AndroidAudioRoute } from "~/composables/useMedia";
 import { avatarLetter, truncateNodeId } from "~/utils/format";
 import { waitForMediaWsOpen } from "~/composables/media/mediaWs";
+import { quantise, type NafaqMarkState } from "~/utils/nafaqMark";
 
 const MEDIA_WS_WARN_AFTER_MS = 8000;
 
@@ -109,6 +110,39 @@ const lobbyStatus = computed(() => {
 // ticket is shared by hand.
 const directCallee = computed(() => call.invitedPeerId.value);
 const calleeIsContact = computed(() => contacts.value.some(c => c.node_id === directCallee.value && !c.blocked));
+
+// The lobby's one mark (motion study G2): large in the 1:1 callee box, else
+// small in the status LCD. A group call waiting for someone to join shows
+// relay-online: it settles once ("the line is open") and then rests.
+const lobbyMark = computed((): NafaqMarkState => {
+  switch (call.state.value) {
+    case "creating": return "loading";
+    case "joining": return "call-connecting";
+    default: return directCallee.value ? "call-outgoing" : "relay-online";
+  }
+});
+
+// ── In-call header mark: you ─────────────────────────────────────────
+// Muted, speaking (the mic level as a meter) or in call (one heartbeat dip
+// every 4 s). Speaking starts at meter level 2, above room noise, and holds
+// 1.2 s past the last loud frame so word gaps don't flip it back and forth.
+const micLoud = computed(() => !media.audioMuted.value && quantise("call-speaking", media.micLevel.value) >= 2);
+const selfSpeaking = ref(false);
+const { start: holdSpeaking, stop: cancelSpeakingHold } = useTimeoutFn(() => {
+  selfSpeaking.value = false;
+}, 1200, { immediate: false });
+watch(micLoud, (loud) => {
+  if (loud) {
+    cancelSpeakingHold();
+    selfSpeaking.value = true;
+  } else if (selfSpeaking.value) {
+    holdSpeaking();
+  }
+});
+const selfMark = computed((): NafaqMarkState => {
+  if (media.audioMuted.value) return "call-muted";
+  return selfSpeaking.value ? "call-speaking" : "call-active";
+});
 
 function shortId(id: string) {
   return truncateNodeId(id).replace("...", "…").toUpperCase();
@@ -516,18 +550,20 @@ async function flipCamera() {
             <div class="contents lg:col-start-2 lg:row-start-2 lg:flex lg:flex-col lg:gap-6 lg:self-end">
               <!-- Status + ring timer -->
               <LcdReadout class="mx-1 flex items-center justify-between gap-3 px-3 py-2.5">
-                <span class="text-[11px] leading-none font-bold tracking-[0.24em]" role="status">
-                  {{ lobbyStatus }}<span class="nf-blink" aria-hidden="true">…</span>
+                <span class="flex items-center gap-2.5">
+                  <NafaqMark v-if="!directCallee" :state="lobbyMark" :size="20" decorative />
+                  <span class="text-[11px] leading-none font-bold tracking-[0.24em]" role="status">
+                    {{ lobbyStatus }}<span class="nf-blink" aria-hidden="true">…</span>
+                  </span>
                 </span>
                 <SegmentDigits :value="lobbyElapsed" :label="`Waiting ${lobbyElapsed}`" :height="20" />
               </LcdReadout>
 
               <!-- 1:1 ringing: who we're calling -->
               <div v-if="directCallee" class="flex items-center gap-4 px-0.5 py-1.5">
-                <div class="nf-ring relative shrink-0">
-                  <span aria-hidden="true" />
-                  <span aria-hidden="true" />
-                  <MonoAvatar :name="contactName(directCallee)" size="xl" class="text-lcd-ink" />
+                <!-- The mark takes the place of the avatar's ring pulse. -->
+                <div class="flex size-[96px] shrink-0 items-center justify-center rounded-[6px] bg-lcd shadow-[inset_0_0_0_1px_#262626]">
+                  <NafaqMark :state="lobbyMark" :size="76" decorative />
                 </div>
                 <div class="min-w-0">
                   <p class="overflow-hidden whitespace-nowrap">
@@ -699,8 +735,8 @@ async function flipCamera() {
           class="absolute inset-0 z-30 flex items-center justify-center bg-black/85 p-6"
         >
           <div class="space-y-5 text-center">
-            <p class="flex items-center justify-center gap-2 font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-muted">
-              <StatusLed color="hollow" />
+            <NafaqMark state="call-ended" :size="48" decorative class="mx-auto" />
+            <p class="font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-muted">
               Everyone has left
             </p>
             <div class="flex flex-wrap justify-center gap-3">
@@ -724,6 +760,12 @@ async function flipCamera() {
         <!-- Top bar: segment timer, who, quality -->
         <div class="absolute top-0 right-0 left-0 z-20 flex items-start justify-between gap-2 bg-gradient-to-b from-black/80 to-transparent px-3 pt-2.5 pb-7 sm:px-4 sm:pt-3.5">
           <LcdReadout :bezel="false" class="flex min-w-0 items-center gap-2.5 bg-[#0a0a0a]/90 py-[7px] ps-[9px] pe-2.5">
+            <NafaqMark
+              :state="selfMark"
+              :value="selfMark === 'call-speaking' ? media.micLevel.value : 0"
+              :size="20"
+              :label="media.audioMuted.value ? 'Microphone muted' : 'Microphone live'"
+            />
             <SegmentDigits :value="callDuration" :label="`Call time ${callDuration}`" :height="22" />
             <span class="min-w-0 text-[9.5px] leading-tight font-bold tracking-[0.14em] text-toned">
               <span class="block truncate uppercase">
@@ -965,29 +1007,5 @@ async function flipCamera() {
   right: 8px;
   bottom: 8px;
   border-width: 0 1px 1px 0;
-}
-
-/* Ringing callee: two thin square rings expanding from the avatar. */
-.nf-ring > span {
-  position: absolute;
-  inset: 0;
-  border-radius: 8px;
-  border: 1px solid color-mix(in oklab, var(--ui-color-primary-400) 55%, transparent);
-  animation: nf-ring 2.2s ease-out infinite;
-}
-.nf-ring > span:nth-child(2) {
-  animation-delay: 1.1s;
-}
-
-@keyframes nf-ring {
-  0% { transform: scale(1); opacity: 0.9; }
-  100% { transform: scale(1.45); opacity: 0; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .nf-ring > span {
-    animation: none;
-    opacity: 0;
-  }
 }
 </style>
