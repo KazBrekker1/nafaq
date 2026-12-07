@@ -269,6 +269,46 @@ pub fn dev_autohost_publish(ticket: Option<String>) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Layout tour for visual checks (`NAFAQ_DEV_TOUR=<file>`): the frontend
+/// walks the screens at several window sizes and reports each step here; a
+/// script watching the file captures the window. No-ops unless the env var
+/// is set by whoever launched the app.
+fn dev_tour_file() -> Option<String> {
+    std::env::var("NAFAQ_DEV_TOUR").ok().filter(|p| !p.is_empty())
+}
+
+#[tauri::command]
+pub fn dev_tour_enabled() -> bool {
+    dev_tour_file().is_some()
+}
+
+#[tauri::command]
+pub fn dev_tour_resize(window: tauri::Window, width: f64, height: f64) -> Result<(), String> {
+    if dev_tour_file().is_none() {
+        return Ok(());
+    }
+    // Onto the primary display first: a window on a narrow monitor is
+    // clamped to that monitor's width.
+    let _ = window.set_position(tauri::LogicalPosition::new(40.0, 60.0));
+    window
+        .set_size(tauri::LogicalSize::new(width, height))
+        .map_err(err_string)
+}
+
+#[tauri::command]
+pub fn dev_tour_ready(step: String) -> Result<(), String> {
+    let Some(path) = dev_tour_file() else {
+        return Ok(());
+    };
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(err_string)?;
+    writeln!(file, "{step}").map_err(err_string)
+}
+
 /// Pauses presence gossip while a mobile app is backgrounded.
 #[tauri::command]
 pub async fn set_app_foreground(foreground: bool, state: State<'_, AppState>) -> Result<(), String> {
