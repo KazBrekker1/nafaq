@@ -253,6 +253,8 @@ input, textarea, [contenteditable],
     color: var(--nf-lcd-ink);
     font-family: var(--font-mono);
     box-shadow: var(--nf-lcd-bezel);
+    /* The glass is dark in both modes: a NafaqMark inside keeps a white dot. */
+    --nm-dot: #fff;
   }
   .nf-lcd--flat {
     box-shadow: var(--nf-lcd-flat);
