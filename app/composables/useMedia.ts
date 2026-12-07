@@ -1,4 +1,4 @@
-import { readonly, ref, watch, type Ref } from "vue";
+import { readonly, ref, shallowRef, watch, type Ref } from "vue";
 import {
   captureMicLevel,
   setCaptureAudioMuted,
@@ -26,7 +26,7 @@ const MEDIA_API_UNAVAILABLE = "Camera/mic API unavailable in this webview. On ma
 const MIC_LEVEL_INTERVAL_MS = 66;
 
 // Singleton state — shared across lobby and call pages
-const localStream = ref<MediaStream | null>(null);
+const localStream = shallowRef<MediaStream | null>(null);
 const cameras = ref<MediaDevice[]>([]);
 const microphones = ref<MediaDevice[]>([]);
 const selectedCamera = ref("");
