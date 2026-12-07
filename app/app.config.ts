@@ -5,8 +5,8 @@
 // Overlays (menus, popovers, modals, toasts) get a seam ring plus one soft
 // drop shadow. Tokens live in assets/css/main.css.
 //
-// Sizes are phone-first: md (the default) is a 44px target on touch screens
-// and 40px with a mouse.
+// Sizes are phone-first: md (the default) is a 44px touch target; sm is 40px,
+// xs (32px) is for dense spots only.
 
 const ALL_COLORS = ["primary", "secondary", "success", "info", "warning", "error", "neutral"] as const;
 
@@ -48,8 +48,8 @@ export default defineAppConfig({
       variants: {
         size: {
           xs: { base: "h-[32px] px-2.5 text-[10px] gap-1.5", leadingIcon: "size-[14px]", trailingIcon: "size-[14px]" },
-          sm: { base: "h-[36px] pointer-coarse:h-[40px] px-3 text-[10px] gap-1.5", leadingIcon: "size-[15px]", trailingIcon: "size-[15px]" },
-          md: { base: "h-[44px] pointer-fine:h-[40px] px-3.5 text-[11px] gap-2", leadingIcon: "size-[18px]", trailingIcon: "size-[18px]" },
+          sm: { base: "h-[40px] px-3 text-[10px] gap-1.5", leadingIcon: "size-[15px]", trailingIcon: "size-[15px]" },
+          md: { base: "h-[44px] px-3.5 text-[11px] gap-2", leadingIcon: "size-[18px]", trailingIcon: "size-[18px]" },
           lg: { base: "h-[48px] px-4 text-[12px] gap-2", leadingIcon: "size-5", trailingIcon: "size-5" },
           xl: { base: "h-[56px] px-5 text-[13px] gap-2.5", leadingIcon: "size-6", trailingIcon: "size-6" },
         },
@@ -71,11 +71,11 @@ export default defineAppConfig({
           class: "text-white bg-(--ui-color-error-500) border-(--nf-danger-border) shadow-(--nf-key-danger) hover:bg-(--ui-color-error-600) active:bg-(--ui-color-error-600) disabled:bg-(--ui-color-error-500) aria-disabled:bg-(--ui-color-error-500)",
         },
         { variant: ["ghost", "link"], class: NO_TRAVEL },
-        { variant: "link", class: "h-auto pointer-fine:h-auto pointer-coarse:h-auto px-0" },
+        { variant: "link", class: "h-auto px-0" },
         // Icon-only keys are square.
         { size: "xs", square: true, class: "w-[32px] p-0 justify-center" },
-        { size: "sm", square: true, class: "w-[36px] pointer-coarse:w-[40px] p-0 justify-center" },
-        { size: "md", square: true, class: "w-[44px] pointer-fine:w-[40px] p-0 justify-center" },
+        { size: "sm", square: true, class: "w-[40px] p-0 justify-center" },
+        { size: "md", square: true, class: "w-[44px] p-0 justify-center" },
         { size: "lg", square: true, class: "w-[48px] p-0 justify-center" },
         { size: "xl", square: true, class: "w-[56px] p-0 justify-center" },
       ],
@@ -104,7 +104,7 @@ export default defineAppConfig({
           subtle: "bg-(--nf-field) ring-0 shadow-(--nf-recess)",
         },
         size: {
-          md: { base: "min-h-[44px] pointer-fine:min-h-[40px] px-3 text-[15px]/5", leading: "ps-3", trailing: "pe-3" },
+          md: { base: "min-h-[44px] px-3 text-[15px]/5", leading: "ps-3", trailing: "pe-3" },
         },
       },
       compoundVariants: [{ variant: ["outline", "subtle"], class: "focus-visible:ring-1 focus-visible:ring-inset" }],
@@ -131,7 +131,7 @@ export default defineAppConfig({
           outline: "bg-(--nf-field) ring-0 shadow-(--nf-recess)",
           subtle: "bg-(--nf-field) ring-0 shadow-(--nf-recess)",
         },
-        size: { md: { base: "min-h-[44px] pointer-fine:min-h-[40px] text-[15px]/5" } },
+        size: { md: { base: "min-h-[44px] text-[15px]/5" } },
       },
       defaultVariants: { variant: "subtle", size: "md" },
     },
@@ -142,7 +142,7 @@ export default defineAppConfig({
           outline: "bg-(--nf-field) ring-0 shadow-(--nf-recess)",
           subtle: "bg-(--nf-field) ring-0 shadow-(--nf-recess)",
         },
-        size: { md: { base: "min-h-[44px] pointer-fine:min-h-[40px] text-[15px]/5" } },
+        size: { md: { base: "min-h-[44px] text-[15px]/5" } },
       },
       defaultVariants: { variant: "subtle", size: "md" },
     },
@@ -153,7 +153,7 @@ export default defineAppConfig({
           outline: "bg-(--nf-field) ring-0 shadow-(--nf-recess)",
           subtle: "bg-(--nf-field) ring-0 shadow-(--nf-recess)",
         },
-        size: { md: { base: "min-h-[44px] pointer-fine:min-h-[40px] text-[15px]/5" } },
+        size: { md: { base: "min-h-[44px] text-[15px]/5" } },
       },
       defaultVariants: { variant: "subtle", size: "md" },
     },
@@ -179,7 +179,7 @@ export default defineAppConfig({
           pill: { list: "bg-(--nf-well) shadow-(--nf-recess)" },
         },
         size: {
-          md: { trigger: "h-[38px] pointer-fine:h-[34px] px-3 text-[10px] gap-2", leadingIcon: "size-4" },
+          md: { trigger: "h-[38px] px-3 text-[10px] gap-2", leadingIcon: "size-4" },
         },
       },
       compoundVariants: [
@@ -256,7 +256,7 @@ export default defineAppConfig({
     dropdownMenu: {
       slots: {
         content: `rounded-md bg-panel ${OVERLAY}`,
-        item: "min-h-[40px] pointer-fine:min-h-[34px] text-[14px]",
+        item: "min-h-[40px] text-[14px]",
         label: "label",
       },
     },
