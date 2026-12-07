@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { truncateNodeId } from "~/utils/format";
+import type { NafaqMarkState } from "~/utils/nafaqMark";
 
 // Home's single node readout: relay status, the node-ID fragment in dot
 // matrix and three boot pips (node · relay · ready). Replaces the old
@@ -8,17 +9,19 @@ const { nodeId, connectionProgress: step, nodeError } = useCall();
 const { retryRelay } = useNodeRuntime();
 const toast = useToast();
 
+// The mark stands in for the status LED (motion study G1); the title next
+// to it is the live region, so the mark itself is decorative.
 const STEPS = {
-  "idle": { title: "Idle", led: "off", pips: 0 },
-  "starting-node": { title: "Starting node", led: "primary", pips: 0 },
-  "relay-connecting": { title: "Connecting to relay", led: "primary", pips: 1 },
-  "node-ready": { title: "Relay online", led: "success", pips: 3 },
-  "relay-degraded": { title: "Relay degraded", led: "warning", pips: 1 },
-  "relay-offline": { title: "Relay offline", led: "error", pips: 1 },
-  "connecting": { title: "Connecting", led: "primary", pips: 3 },
-  "securing": { title: "Securing channel", led: "primary", pips: 3 },
-  "connected": { title: "Connected", led: "success", pips: 3 },
-} as const;
+  "idle": { title: "Idle", mark: "idle", pips: 0 },
+  "starting-node": { title: "Starting node", mark: "boot", pips: 0 },
+  "relay-connecting": { title: "Connecting to relay", mark: "relay-connecting", pips: 1 },
+  "node-ready": { title: "Relay online", mark: "relay-online", pips: 3 },
+  "relay-degraded": { title: "Relay degraded", mark: "relay-degraded", pips: 1 },
+  "relay-offline": { title: "Relay offline", mark: "relay-offline", pips: 1 },
+  "connecting": { title: "Connecting", mark: "call-connecting", pips: 3 },
+  "securing": { title: "Securing channel", mark: "call-connecting", pips: 3 },
+  "connected": { title: "Connected", mark: "call-active", pips: 3 },
+} as const satisfies Record<string, { title: string; mark: NafaqMarkState; pips: number }>;
 
 const current = computed(() => STEPS[step.value]);
 const busy = computed(() => ["starting-node", "relay-connecting", "connecting", "securing"].includes(step.value));
@@ -43,8 +46,8 @@ async function onRetry() {
 <template>
   <div>
     <LcdReadout class="px-3.5 pt-3 pb-3">
-      <div class="flex min-h-[24px] items-center gap-2" role="status" aria-live="polite">
-        <StatusLed :color="current.led" :blink="busy || step === 'relay-degraded'" />
+      <div class="flex min-h-[28px] items-center gap-2.5" role="status" aria-live="polite">
+        <NafaqMark :state="current.mark" :size="28" decorative instant-on-mount />
         <span class="text-[12px] font-bold uppercase tracking-[0.18em]">{{ current.title }}</span>
         <span class="flex-1" />
         <UButton

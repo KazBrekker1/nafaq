@@ -2,6 +2,7 @@
 import type { LedColor } from "~/components/ui/StatusLed.vue";
 import type { RelayStatus } from "~/composables/useNodeRuntime";
 import { navSectionFor, RAIL_TABS } from "~/utils/navTabs";
+import { relayMarkState } from "~/utils/nafaqMark";
 
 // Desktop key rail (md+), replacing the phone header and bottom tab bar:
 // logo, the four section keys (the current one sits pressed) and the relay
@@ -9,7 +10,7 @@ import { navSectionFor, RAIL_TABS } from "~/utils/navTabs";
 // call never traps the user; no key is lit during a call.
 const route = useRoute();
 const { totalUnread: unread } = useDM();
-const { state: callState, relayStatus } = useCall();
+const { state: callState, relayStatus, nodeId } = useCall();
 
 const activeTo = computed(() => navSectionFor(route.path)?.to);
 
@@ -21,6 +22,9 @@ const RELAY: Record<RelayStatus, { led: LedColor; blink: boolean }> = {
   offline: { led: "error", blink: false },
 };
 const relay = computed(() => RELAY[relayStatus.value]);
+// The rail logo carries the relay state (compact at 28px); the readout at
+// the foot keeps the words.
+const relayMark = computed(() => relayMarkState(relayStatus.value, !!nodeId.value));
 
 // ── Leaving a call ────────────────────────────────────────
 // Leaving /call ends the call (its route guard hangs up). A rail key is easy
@@ -63,7 +67,7 @@ watch([callState, () => route.path], () => {
     class="hidden w-[calc(72px+env(safe-area-inset-left,0px))] shrink-0 flex-col items-center gap-1.5 overflow-y-auto border-r border-seam bg-panel md:flex"
     style="padding: calc(12px + env(safe-area-inset-top, 0px)) 0 calc(10px + env(safe-area-inset-bottom, 0px)) env(safe-area-inset-left, 0px);"
   >
-    <AppLogo :size="26" />
+    <NafaqMark :state="relayMark" :size="28" instant-on-mount />
     <span class="mt-2 mb-1.5 h-px w-10 shrink-0 bg-seam" aria-hidden="true" />
 
     <NuxtLink

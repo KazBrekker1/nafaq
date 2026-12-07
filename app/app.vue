@@ -11,7 +11,8 @@
       >
         <div class="mx-auto flex h-[52px] max-w-2xl items-center justify-between px-4">
           <div class="flex items-center gap-2.5">
-            <AppLogo :size="20" />
+            <!-- The mark carries the relay state (compact at 20px). -->
+            <NafaqMark :state="relayMark" :size="20" instant-on-mount />
             <span class="text-[14px] font-black tracking-[0.36em] text-highlighted">NAFAQ</span>
           </div>
           <div v-if="currentTab" class="flex items-center gap-2">
@@ -47,6 +48,7 @@
 
 <script setup lang="ts">
 import { navTabFor } from "~/utils/navTabs";
+import { relayMarkState } from "~/utils/nafaqMark";
 
 const route = useRoute();
 const currentTab = computed(() => navTabFor(route.path));
@@ -59,7 +61,8 @@ const showNav = computed(() => {
 
 const { state, incomingInvite, missedCall, acceptInvite, declineInvite } = useCall();
 const { displayName: contactName } = useContacts();
-const { identityStatus, setAppForeground } = useNodeRuntime();
+const { identityStatus, setAppForeground, relayStatus, nodeId } = useNodeRuntime();
+const relayMark = computed(() => relayMarkState(relayStatus.value, !!nodeId.value));
 const toast = useToast();
 
 // Mobile backgrounding pauses presence gossip in the backend.

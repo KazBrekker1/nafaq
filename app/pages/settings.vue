@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { AppSettings } from "~/composables/useSettings";
 import type { SettingSelectOption } from "~/components/SettingSelect.vue";
-import type { LedColor } from "~/components/ui/StatusLed.vue";
+import { relayMarkState } from "~/utils/nafaqMark";
 
 const { public: { appVersion } } = useRuntimeConfig();
 const { displayName, relayStatus, nodeError, shareTicket, nodeId } = useCall();
@@ -27,14 +27,8 @@ async function onRetryRelay() {
   }
 }
 
-const relayLed = computed((): LedColor => {
-  switch (relayStatus.value) {
-    case "online": return "success";
-    case "degraded": return "warning";
-    case "offline": return "error";
-    default: return "primary";
-  }
-});
+// The strip's mark carries the relay state; the words beside it say the same.
+const relayMark = computed(() => relayMarkState(relayStatus.value, !!nodeId.value));
 
 // ── Node ID ───────────────────────────────────────────────
 const qrModalOpen = ref(false);
@@ -319,7 +313,7 @@ const MODULE = "md:overflow-hidden md:rounded-[6px] md:border md:border-seam md:
               <p class="label mb-1">Relay</p>
               <p class="mb-2.5 text-[12px] text-muted">Tickets are available when the project relay is online.</p>
               <LcdReadout :bezel="false" class="flex min-h-[40px] items-center gap-2 px-3 py-1.5 text-[10px] font-bold tracking-[0.16em]">
-                <StatusLed :color="relayLed" :blink="relayStatus === 'starting' || relayStatus === 'connecting' || relayStatus === 'degraded'" />
+                <NafaqMark :state="relayMark" :size="20" decorative instant-on-mount />
                 <span class="uppercase">Relay {{ relayStatus }}</span>
                 <span class="flex-1" />
                 <span v-if="!relayTrouble" class="text-lcd-dim">{{ shareTicket ? "TICKET READY" : "NO TICKET" }}</span>
