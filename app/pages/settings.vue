@@ -37,8 +37,6 @@ const relayLed = computed((): LedColor => {
 });
 
 // ── Node ID ───────────────────────────────────────────────
-// Grouped hex: the first and last groups are what people compare.
-const nodeIdGroups = computed(() => nodeId.value?.match(/.{1,4}/g) ?? []);
 const qrModalOpen = ref(false);
 const { copy: copyNodeIdText, copied: nodeIdCopied } = useClipboard();
 function copyNodeId() {
@@ -301,16 +299,7 @@ onMounted(loadDevices);
               />
             </div>
           </div>
-          <LcdReadout :bezel="false" class="px-3 py-2.5 text-[12px] leading-[1.65] font-bold tracking-[0.08em] break-words select-text [word-spacing:0.25em]">
-            <template v-if="nodeIdGroups.length">
-              <span
-                v-for="(group, i) in nodeIdGroups"
-                :key="i"
-                :class="i === 0 || i === nodeIdGroups.length - 1 ? '' : 'text-lcd-dim'"
-              >{{ group }}{{ i < nodeIdGroups.length - 1 ? " " : "" }}</span>
-            </template>
-            <span v-else class="text-lcd-dim">—</span>
-          </LcdReadout>
+          <NodeIdHex :node-id="nodeId" />
         </div>
 
         <!-- Relay -->

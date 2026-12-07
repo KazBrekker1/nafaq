@@ -8,6 +8,7 @@ const { isOnline } = usePresence();
 const { nodeId } = useCall();
 const { requests, busy: requestBusy, acceptRequest, blockAndDelete } = useMessageRequests();
 const toast = useToast();
+const { isWide } = useLayoutBreakpoints();
 const now = useNow({ scheduler: (cb) => useIntervalFn(cb, 60_000) });
 
 // ── Own identity strip ─────────────────────────────────────
@@ -25,6 +26,23 @@ const addModalOpen = ref(false);
 
 const activeContacts = computed(() => contacts.value.filter(c => !c.blocked));
 const blockedContacts = computed(() => contacts.value.filter(c => c.blocked));
+
+// ── Selection (lg+): a row opens the contact in the detail pane ──
+// Local state: the pane is a desktop view of the list, not a route. A
+// removed contact simply falls back to the empty pane.
+const selectedId = ref<string | null>(null);
+const selectedContact = computed(() => contacts.value.find(c => c.node_id === selectedId.value));
+
+function select(nodeId: string) {
+  if (isWide.value) selectedId.value = nodeId;
+}
+
+function rowClass(nodeId: string) {
+  if (!isWide.value) return "";
+  return nodeId === selectedId.value
+    ? "bg-(--nf-row-selected) shadow-[inset_3px_0_0_var(--ui-color-primary-400)]"
+    : "hover:bg-(--nf-row-hover)";
+}
 
 async function run(action: () => Promise<void>, failure: string) {
   try {
@@ -94,170 +112,234 @@ function menuItems(contact: Contact): DropdownMenuItem[] {
 </script>
 
 <template>
-  <div class="mx-auto min-h-full max-w-2xl bg-default pb-6 md:border-x md:border-seam">
+  <!-- Phones and md: the list, with each row's actions inline. From lg: the
+       list column (rows select) beside the selected contact's details. -->
+  <div class="mx-auto min-h-full max-w-2xl bg-default pb-6 md:max-w-none lg:grid lg:h-full lg:min-h-0 lg:grid-cols-[320px_minmax(0,1fr)] lg:pb-0">
+    <section class="lg:flex lg:min-h-0 lg:flex-col lg:border-r lg:border-seam">
+      <PaneHeader index="02" label="Contacts">
+        <template #actions>
+          <UButton size="xs" variant="solid" icon="i-lucide-plus" label="Add" @click="() => { addModalOpen = true }" />
+        </template>
+      </PaneHeader>
 
-    <!-- You: own node ID + add -->
-    <div class="flex items-center gap-2.5 border-b border-seam-soft px-4 py-3">
-      <button
-        type="button"
-        class="nf-lcd nf-lcd--flat flex h-[40px] min-w-0 flex-1 items-center gap-2 px-2.5 text-[11px] font-bold tracking-[0.12em] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-        :disabled="!nodeId"
-        aria-label="Show my node ID as a QR code"
-        @click="() => { qrModalOpen = true }"
-      >
-        <span class="text-lcd-dim">YOU</span>
-        <span class="truncate uppercase">{{ nodeId ? shortId(nodeId) : "—" }}</span>
-        <span class="flex-1" />
-        <UIcon name="i-lucide-qr-code" class="size-[14px] shrink-0 text-lcd-dim" />
-      </button>
-      <UButton
-        size="sm"
-        color="neutral"
-        :icon="nodeIdCopied ? 'i-lucide-check' : 'i-lucide-copy'"
-        :aria-label="nodeIdCopied ? 'Node ID copied' : 'Copy my node ID'"
-        :disabled="!nodeId"
-        @click="copyNodeId"
-      />
-      <UButton size="sm" variant="solid" icon="i-lucide-plus" label="Add" @click="() => { addModalOpen = true }" />
-    </div>
-
-    <!-- ── 01 REQUESTS ── -->
-    <PanelSection
-      v-if="requests.length > 0"
-      :index="1"
-      label="Requests"
-      priority
-      :count="requests.length"
-      class="pt-4"
-      header-class="px-4 mb-2"
-    >
-      <ul class="divide-y divide-seam-soft border-y border-seam-soft">
-        <li
-          v-for="item in requests"
-          :key="item.peerId"
-          class="flex items-center gap-3 bg-primary/5 px-4 py-3 shadow-[inset_2px_0_0_var(--ui-primary)]"
-        >
-          <NuxtLink
-            :to="`/dm/${item.peerId}`"
-            class="flex min-w-0 flex-1 items-center gap-3 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+      <div class="lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pb-4">
+        <!-- You: own node ID + add -->
+        <div class="flex items-center gap-2.5 border-b border-seam-soft px-4 py-3">
+          <button
+            type="button"
+            class="nf-lcd nf-lcd--flat flex h-[40px] min-w-0 flex-1 items-center gap-2 px-2.5 text-[11px] font-bold tracking-[0.12em] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            :disabled="!nodeId"
+            aria-label="Show my node ID as a QR code"
+            @click="() => { qrModalOpen = true }"
           >
-            <MonoAvatar request />
-            <div class="min-w-0 flex-1">
-              <p class="truncate font-mono text-[13px] font-bold tracking-[0.04em] text-highlighted">{{ shortId(item.peerId) }}</p>
-              <p class="mt-0.5 truncate text-[12px] text-muted">
-                Sent you a message<template v-if="item.lastMessage"> · {{ formatRelativeTime(item.lastMessage.timestamp, now.getTime()) }}</template>
-              </p>
-            </div>
-          </NuxtLink>
+            <span class="text-lcd-dim">YOU</span>
+            <span class="truncate uppercase">{{ nodeId ? shortId(nodeId) : "—" }}</span>
+            <span class="flex-1" />
+            <UIcon name="i-lucide-qr-code" class="size-[14px] shrink-0 text-lcd-dim" />
+          </button>
           <UButton
             size="sm"
-            variant="solid"
-            label="Accept"
-            :loading="requestBusy === item.peerId"
-            :disabled="requestBusy !== null"
-            @click="acceptRequest(item.peerId)"
+            color="neutral"
+            :icon="nodeIdCopied ? 'i-lucide-check' : 'i-lucide-copy'"
+            :aria-label="nodeIdCopied ? 'Node ID copied' : 'Copy my node ID'"
+            :disabled="!nodeId"
+            @click="copyNodeId"
           />
-          <UButton
-            size="sm"
-            color="error"
-            icon="i-lucide-ban"
-            aria-label="Block and delete"
-            :disabled="requestBusy !== null"
-            @click="blockAndDelete(item.peerId)"
+          <UButton size="sm" variant="solid" icon="i-lucide-plus" label="Add" class="md:hidden" @click="() => { addModalOpen = true }" />
+        </div>
+
+        <!-- ── 01 REQUESTS ── -->
+        <PanelSection
+          v-if="requests.length > 0"
+          :index="1"
+          label="Requests"
+          priority
+          :count="requests.length"
+          class="pt-4"
+          header-class="px-4 mb-2"
+        >
+          <ul class="divide-y divide-seam-soft border-y border-seam-soft">
+            <li
+              v-for="item in requests"
+              :key="item.peerId"
+              class="flex items-center gap-3 bg-primary/5 px-4 py-3 shadow-[inset_2px_0_0_var(--ui-primary)]"
+            >
+              <NuxtLink
+                :to="`/dm/${item.peerId}`"
+                class="flex min-w-0 flex-1 items-center gap-3 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              >
+                <MonoAvatar request />
+                <div class="min-w-0 flex-1">
+                  <p class="truncate font-mono text-[13px] font-bold tracking-[0.04em] text-highlighted">{{ shortId(item.peerId) }}</p>
+                  <p class="mt-0.5 truncate text-[12px] text-muted">
+                    Sent you a message<template v-if="item.lastMessage"> · {{ formatRelativeTime(item.lastMessage.timestamp, now.getTime()) }}</template>
+                  </p>
+                </div>
+              </NuxtLink>
+              <UButton
+                size="sm"
+                variant="solid"
+                label="Accept"
+                :loading="requestBusy === item.peerId"
+                :disabled="requestBusy !== null"
+                @click="acceptRequest(item.peerId)"
+              />
+              <UButton
+                size="sm"
+                color="error"
+                icon="i-lucide-ban"
+                aria-label="Block and delete"
+                :disabled="requestBusy !== null"
+                @click="blockAndDelete(item.peerId)"
+              />
+            </li>
+          </ul>
+        </PanelSection>
+
+        <!-- ── 02 TRUSTED ── -->
+        <PanelSection :index="2" label="Trusted" :count="activeContacts.length" class="pt-5" header-class="px-4 mb-2">
+          <UEmpty
+            v-if="activeContacts.length === 0"
+            icon="i-lucide-users"
+            title="No contacts yet"
+            description="Tap Add to save a contact."
+            class="mx-4 rounded-md border border-dashed border-seam py-8"
           />
-        </li>
-      </ul>
-    </PanelSection>
 
-    <!-- ── 02 TRUSTED ── -->
-    <PanelSection :index="2" label="Trusted" :count="activeContacts.length" class="pt-5" header-class="px-4 mb-2">
-      <UEmpty
-        v-if="activeContacts.length === 0"
-        icon="i-lucide-users"
-        title="No contacts yet"
-        description="Tap Add to save a contact."
-        class="mx-4 rounded-md border border-dashed border-seam py-8"
-      />
+          <ul v-else class="divide-y divide-seam-soft border-y border-seam-soft">
+            <li
+              v-for="contact in activeContacts"
+              :key="contact.node_id"
+              class="relative flex min-h-[68px] items-center gap-3 px-4 py-3 transition-colors"
+              :class="rowClass(contact.node_id)"
+            >
+              <!-- lg: the whole row is the select button (stretched over the row). -->
+              <component
+                :is="isWide ? 'button' : 'div'"
+                :type="isWide ? 'button' : undefined"
+                class="flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-none lg:after:absolute lg:after:inset-0 lg:focus-visible:after:outline-2 lg:focus-visible:after:-outline-offset-2 lg:focus-visible:after:outline-primary"
+                :aria-current="isWide && contact.node_id === selectedId ? 'true' : undefined"
+                @click="select(contact.node_id)"
+              >
+                <MonoAvatar :name="contact.display_name" :led="isOnline(contact.node_id) ? 'success' : 'off'" />
 
-      <ul v-else class="divide-y divide-seam-soft border-y border-seam-soft">
-        <li v-for="contact in activeContacts" :key="contact.node_id" class="flex min-h-[68px] items-center gap-3 px-4 py-3">
-          <MonoAvatar :name="contact.display_name" :led="isOnline(contact.node_id) ? 'success' : 'off'" />
+                <div class="min-w-0 flex-1">
+                  <p
+                    class="truncate text-[15px] font-bold"
+                    :class="isWide && contact.node_id === selectedId ? 'text-primary dark:text-(--ui-color-primary-200)' : 'text-highlighted'"
+                  >
+                    {{ contact.display_name }}
+                  </p>
+                  <p class="mt-1 flex items-center gap-2 font-mono text-[10px] font-semibold tracking-[0.06em] text-dimmed">
+                    <span class="truncate">{{ shortId(contact.node_id) }}</span>
+                    <span :class="isOnline(contact.node_id) ? 'text-success' : ''">{{ isOnline(contact.node_id) ? "● ON" : "OFF" }}</span>
+                  </p>
+                </div>
+              </component>
 
-          <div class="min-w-0 flex-1">
-            <p class="truncate text-[15px] font-bold text-highlighted">{{ contact.display_name }}</p>
-            <p class="mt-1 flex items-center gap-2 font-mono text-[10px] font-semibold tracking-[0.06em] text-dimmed">
-              <span class="truncate">{{ shortId(contact.node_id) }}</span>
-              <span :class="isOnline(contact.node_id) ? 'text-success' : ''">{{ isOnline(contact.node_id) ? "● ON" : "OFF" }}</span>
-            </p>
-          </div>
+              <!-- Presence (the LED) is a soft hint, not a hard gate: opening a DM
+                   dials on demand and succeeds even when presence lags, so the
+                   actions stay enabled. -->
+              <KeyWell role="group" :aria-label="`Actions for ${contact.display_name}`" class="shrink-0 lg:hidden">
+                <UButton
+                  size="sm"
+                  color="neutral"
+                  icon="i-lucide-message-square"
+                  class="w-[36px]"
+                  :aria-label="`Message ${contact.display_name}`"
+                  :to="`/dm/${contact.node_id}`"
+                />
+                <UButton
+                  size="sm"
+                  color="neutral"
+                  icon="i-lucide-phone"
+                  class="w-[36px]"
+                  :aria-label="`Call ${contact.display_name}`"
+                  :to="`/dm/${contact.node_id}?call=1`"
+                />
+                <UDropdownMenu :items="menuItems(contact)" :content="{ align: 'end' }">
+                  <UButton size="sm" color="neutral" icon="i-lucide-ellipsis" class="w-[36px]" :aria-label="`More actions for ${contact.display_name}`" />
+                </UDropdownMenu>
+                <UTooltip :text="confirmingRemove === contact.node_id ? 'Tap again to remove' : 'Remove'">
+                  <UButton
+                    size="sm"
+                    color="error"
+                    :variant="confirmingRemove === contact.node_id ? 'solid' : 'subtle'"
+                    :icon="confirmingRemove === contact.node_id ? 'i-lucide-trash-2' : 'i-lucide-x'"
+                    class="w-[36px]"
+                    :aria-label="confirmingRemove === contact.node_id ? `Confirm remove ${contact.display_name}` : `Remove ${contact.display_name}`"
+                    @click="onRemove(contact.node_id)"
+                  />
+                </UTooltip>
+              </KeyWell>
+            </li>
+          </ul>
+        </PanelSection>
 
-          <!-- Presence (the LED) is a soft hint, not a hard gate: opening a DM
-               dials on demand and succeeds even when presence lags, so the
-               actions stay enabled. -->
-          <KeyWell role="group" :aria-label="`Actions for ${contact.display_name}`" class="shrink-0">
-            <UButton
-              size="sm"
-              color="neutral"
-              icon="i-lucide-message-square"
-              class="w-[36px]"
-              :aria-label="`Message ${contact.display_name}`"
-              :to="`/dm/${contact.node_id}`"
-            />
-            <UButton
-              size="sm"
-              color="neutral"
-              icon="i-lucide-phone"
-              class="w-[36px]"
-              :aria-label="`Call ${contact.display_name}`"
-              :to="`/dm/${contact.node_id}?call=1`"
-            />
-            <UDropdownMenu :items="menuItems(contact)" :content="{ align: 'end' }">
-              <UButton size="sm" color="neutral" icon="i-lucide-ellipsis" class="w-[36px]" :aria-label="`More actions for ${contact.display_name}`" />
-            </UDropdownMenu>
-            <UTooltip :text="confirmingRemove === contact.node_id ? 'Tap again to remove' : 'Remove'">
+        <!-- ── 03 BLOCKED ── -->
+        <PanelSection
+          v-if="blockedContacts.length > 0"
+          :index="3"
+          label="Blocked"
+          :count="blockedContacts.length"
+          class="pt-5"
+          header-class="px-4 mb-2"
+        >
+          <ul class="divide-y divide-seam-soft border-y border-seam-soft">
+            <li
+              v-for="contact in blockedContacts"
+              :key="contact.node_id"
+              class="relative flex items-center gap-3 px-4 py-3 transition-colors"
+              :class="rowClass(contact.node_id)"
+            >
+              <component
+                :is="isWide ? 'button' : 'div'"
+                :type="isWide ? 'button' : undefined"
+                class="flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-none lg:after:absolute lg:after:inset-0 lg:focus-visible:after:outline-2 lg:focus-visible:after:-outline-offset-2 lg:focus-visible:after:outline-primary"
+                :aria-current="isWide && contact.node_id === selectedId ? 'true' : undefined"
+                @click="select(contact.node_id)"
+              >
+                <MonoAvatar :name="contact.display_name" size="sm" class="opacity-60" />
+                <div class="min-w-0 flex-1 opacity-70">
+                  <p class="truncate text-[14px] font-bold text-highlighted">{{ contact.display_name }}</p>
+                  <p class="truncate font-mono text-[10px] tracking-[0.06em] text-dimmed">{{ shortId(contact.node_id) }}</p>
+                </div>
+              </component>
+              <UButton size="sm" color="neutral" label="Unblock" class="relative" @click="toggleBlocked(contact)" />
               <UButton
                 size="sm"
                 color="error"
                 :variant="confirmingRemove === contact.node_id ? 'solid' : 'subtle'"
                 :icon="confirmingRemove === contact.node_id ? 'i-lucide-trash-2' : 'i-lucide-x'"
-                class="w-[36px]"
-                :aria-label="confirmingRemove === contact.node_id ? `Confirm remove ${contact.display_name}` : `Remove ${contact.display_name}`"
+                class="relative"
+                :aria-label="confirmingRemove === contact.node_id ? 'Confirm remove' : 'Remove'"
                 @click="onRemove(contact.node_id)"
               />
-            </UTooltip>
-          </KeyWell>
-        </li>
-      </ul>
-    </PanelSection>
+            </li>
+          </ul>
+        </PanelSection>
+      </div>
+    </section>
 
-    <!-- ── 03 BLOCKED ── -->
-    <PanelSection
-      v-if="blockedContacts.length > 0"
-      :index="3"
-      label="Blocked"
-      :count="blockedContacts.length"
-      class="pt-5"
-      header-class="px-4 mb-2"
-    >
-      <ul class="divide-y divide-seam-soft border-y border-seam-soft">
-        <li v-for="contact in blockedContacts" :key="contact.node_id" class="flex items-center gap-3 px-4 py-3">
-          <MonoAvatar :name="contact.display_name" size="sm" class="opacity-60" />
-          <div class="min-w-0 flex-1 opacity-70">
-            <p class="truncate text-[14px] font-bold text-highlighted">{{ contact.display_name }}</p>
-            <p class="truncate font-mono text-[10px] tracking-[0.06em] text-dimmed">{{ shortId(contact.node_id) }}</p>
-          </div>
-          <UButton size="sm" color="neutral" label="Unblock" @click="toggleBlocked(contact)" />
-          <UButton
-            size="sm"
-            color="error"
-            :variant="confirmingRemove === contact.node_id ? 'solid' : 'subtle'"
-            :icon="confirmingRemove === contact.node_id ? 'i-lucide-trash-2' : 'i-lucide-x'"
-            :aria-label="confirmingRemove === contact.node_id ? 'Confirm remove' : 'Remove'"
-            @click="onRemove(contact.node_id)"
-          />
-        </li>
-      </ul>
-    </PanelSection>
+    <!-- lg: the selected contact, or an empty pane -->
+    <section v-if="isWide" class="hidden min-h-0 flex-col lg:flex" aria-label="Contact details">
+      <ContactDetailPane
+        v-if="selectedContact"
+        :contact="selectedContact"
+        :online="isOnline(selectedContact.node_id)"
+        :confirming-remove="confirmingRemove === selectedContact.node_id"
+        @rename="startRename(selectedContact)"
+        @toggle-blocked="toggleBlocked(selectedContact)"
+        @remove="onRemove(selectedContact.node_id)"
+      />
+      <div v-else class="nf-dotgrid flex flex-1 flex-col items-center justify-center gap-[18px] px-6 text-center">
+        <LcdReadout class="flex flex-col items-center gap-3 px-[22px] py-4">
+          <UIcon name="i-lucide-users" class="size-7" />
+          <span class="text-[11px] leading-none font-bold tracking-[0.24em]">NO CONTACT SELECTED</span>
+        </LcdReadout>
+        <p class="max-w-[300px] text-[14px] text-muted">Pick a contact to see their node ID and options.</p>
+      </div>
+    </section>
 
     <AddContactModal v-model:open="addModalOpen" />
     <NodeIdQrModal v-model:open="qrModalOpen" />
