@@ -1,14 +1,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use iroh::{Endpoint, EndpointAddr, TransportAddr, Watcher};
+use iroh::{Endpoint, EndpointAddr, RelayUrl, TransportAddr, Watcher};
+use iroh_relay::http::ProtocolVersion;
 use iroh_tickets::endpoint::EndpointTicket;
 use iroh_tickets::Ticket;
 use tokio::sync::{Mutex, Notify};
 
 use crate::events::EventBus;
 use crate::messages::{Event, RelayStatusKind};
-use crate::node;
+use crate::relay_config::{display_url, read_relay, relay_handshake, write_relay, ActiveRelay, SharedRelay};
 
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(10);
 const CHECK_INTERVAL: Duration = Duration::from_secs(15);
@@ -25,45 +26,56 @@ pub fn ticket_available(addr: &EndpointAddr) -> bool {
 
 pub async fn monitor_relay(
     endpoint: Endpoint,
+    relay: SharedRelay,
     latest_ticket: Arc<Mutex<Option<String>>>,
     relay_status: Arc<Mutex<RelayStatusKind>>,
     event_tx: EventBus,
     retry_notify: Arc<Notify>,
 ) {
-    let node_id = endpoint.id().to_string();
+    let mut publisher = StatusPublisher {
+        node_id: endpoint.id().to_string(),
+        relay: relay.clone(),
+        relay_status,
+        event_tx: event_tx.clone(),
+        last: None,
+    };
     let mut consecutive_failures = 0_u32;
     let mut retry_backoff = INITIAL_RETRY_BACKOFF;
+    let mut rtt_measured_for: Option<RelayUrl> = None;
     // Re-check as soon as the home relay connects or drops instead of waiting
     // out the poll/backoff timer: a slow first connect used to leave the app
     // "not ready" (no ticket, calls blocked) for up to a minute after the
     // relay was actually up.
     let mut relay_watch = endpoint.home_relay_status();
 
-    publish_status(
-        &relay_status,
-        &event_tx,
-        &node_id,
-        RelayStatusKind::Connecting,
-        false,
-        Some(format!("Connecting to relay {}", node::RELAY_URL)),
-    )
-    .await;
+    let initial_url = read_relay(&relay).url;
+    publisher
+        .publish(
+            RelayStatusKind::Connecting,
+            false,
+            Some(format!("Connecting to relay {}", display_url(&initial_url))),
+        )
+        .await;
 
     loop {
-        match check_relay(&endpoint).await {
+        let active = read_relay(&relay);
+        match check_relay(&endpoint, &active.url).await {
             Ok(ticket) => {
                 consecutive_failures = 0;
                 retry_backoff = INITIAL_RETRY_BACKOFF;
                 refresh_ticket(&latest_ticket, &event_tx, ticket).await;
-                publish_status(
-                    &relay_status,
-                    &event_tx,
-                    &node_id,
-                    RelayStatusKind::Online,
-                    true,
-                    None,
-                )
-                .await;
+                publisher.publish(RelayStatusKind::Online, true, None).await;
+                if rtt_measured_for.as_ref() != Some(&active.url) {
+                    rtt_measured_for = Some(active.url.clone());
+                    let rtt = measure_rtt(&active).await;
+                    {
+                        let mut current = write_relay(&relay);
+                        if current.url == active.url {
+                            current.rtt_ms = rtt;
+                        }
+                    }
+                    publisher.publish(RelayStatusKind::Online, true, None).await;
+                }
             }
             Err(message) => {
                 consecutive_failures = consecutive_failures.saturating_add(1);
@@ -73,15 +85,7 @@ pub async fn monitor_relay(
                 } else {
                     RelayStatusKind::Offline
                 };
-                publish_status(
-                    &relay_status,
-                    &event_tx,
-                    &node_id,
-                    status,
-                    false,
-                    Some(message),
-                )
-                .await;
+                publisher.publish(status, false, Some(message)).await;
             }
         }
 
@@ -106,7 +110,7 @@ pub async fn monitor_relay(
 
         tokio::select! {
             _ = tokio::time::sleep(sleep_for) => {}
-            // `retry_relay`: the user asked to retry now, so skip the backoff.
+            // `retry_relay` / `switch_relay`: re-check now, skip the backoff.
             _ = retry_notify.notified() => {
                 retry_backoff = INITIAL_RETRY_BACKOFF;
             }
@@ -119,32 +123,40 @@ pub async fn monitor_relay(
             }
             _ = endpoint.closed() => {
                 clear_ticket(&latest_ticket).await;
-                publish_status(
-                    &relay_status,
-                    &event_tx,
-                    &node_id,
-                    RelayStatusKind::Offline,
-                    false,
-                    Some("Endpoint closed".to_string()),
-                )
-                .await;
+                publisher
+                    .publish(RelayStatusKind::Offline, false, Some("Endpoint closed".to_string()))
+                    .await;
                 break;
             }
         }
     }
 }
 
-async fn check_relay(endpoint: &Endpoint) -> Result<String, String> {
+/// Handshake time to the active relay, for the status UI. Accepts any
+/// protocol version: this measures, it doesn't vet (`probe_relay` does).
+async fn measure_rtt(active: &ActiveRelay) -> Option<u32> {
+    let handshake = relay_handshake(&active.url, active.auth_token.as_deref(), ProtocolVersion::OLDEST, None);
+    match tokio::time::timeout(ONLINE_TIMEOUT, handshake).await {
+        Ok(Ok(rtt)) => Some(rtt),
+        Ok(Err(e)) => {
+            tracing::debug!("relay rtt probe failed: {e}");
+            None
+        }
+        Err(_) => None,
+    }
+}
+
+/// Online means homed on the *active* relay: right after a switch the
+/// endpoint may still be advertising the previous one.
+async fn check_relay(endpoint: &Endpoint, relay_url: &RelayUrl) -> Result<String, String> {
+    let shown = display_url(relay_url);
     tokio::time::timeout(ONLINE_TIMEOUT, endpoint.online())
         .await
-        .map_err(|_| format!("Timed out waiting for relay {}", node::RELAY_URL))?;
+        .map_err(|_| format!("Timed out waiting for relay {shown}"))?;
 
     let addr = endpoint.addr();
-    if !ticket_available(&addr) {
-        return Err(format!(
-            "Relay {} has not published a dialable address yet",
-            node::RELAY_URL
-        ));
+    if !addr.addrs.iter().any(|t| matches!(t, TransportAddr::Relay(url) if url == relay_url)) {
+        return Err(format!("Relay {shown} has not published a dialable address yet"));
     }
 
     Ok(EndpointTicket::new(addr).encode_string())
@@ -170,35 +182,46 @@ async fn clear_ticket(latest_ticket: &Arc<Mutex<Option<String>>>) {
     *latest_ticket.lock().await = None;
 }
 
-async fn publish_status(
-    relay_status: &Arc<Mutex<RelayStatusKind>>,
-    event_tx: &EventBus,
-    node_id: &str,
-    status: RelayStatusKind,
-    ticket_available: bool,
-    message: Option<String>,
-) {
-    let mut current = relay_status.lock().await;
-    if *current == status {
-        return;
+/// Emits `RelayStatusChanged` whenever the status, active relay or its RTT
+/// changes.
+struct StatusPublisher {
+    node_id: String,
+    relay: SharedRelay,
+    relay_status: Arc<Mutex<RelayStatusKind>>,
+    event_tx: EventBus,
+    last: Option<(RelayStatusKind, RelayUrl, Option<u32>)>,
+}
+
+impl StatusPublisher {
+    async fn publish(&mut self, status: RelayStatusKind, ticket_available: bool, message: Option<String>) {
+        let active = read_relay(&self.relay);
+        let key = (status.clone(), active.url.clone(), active.rtt_ms);
+        if self.last.as_ref() == Some(&key) {
+            return;
+        }
+        self.last = Some(key);
+        *self.relay_status.lock().await = status.clone();
+        tracing::info!(
+            "Relay status: {status:?}{}",
+            message.as_deref().map(|m| format!(" ({m})")).unwrap_or_default()
+        );
+
+        let _ = self.event_tx.send(Event::RelayStatusChanged {
+            status,
+            relay_url: display_url(&active.url),
+            node_id: self.node_id.clone(),
+            ticket_available,
+            message,
+            is_custom_relay: active.is_custom(),
+            rtt_ms: active.rtt_ms,
+        });
     }
-
-    *current = status.clone();
-    drop(current);
-    tracing::info!("Relay status: {status:?}{}", message.as_deref().map(|m| format!(" ({m})")).unwrap_or_default());
-
-    let _ = event_tx.send(Event::RelayStatusChanged {
-        status,
-        relay_url: node::RELAY_URL.to_string(),
-        node_id: node_id.to_string(),
-        ticket_available,
-        message,
-    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::node;
     use iroh::{EndpointAddr, SecretKey};
 
     fn public_key() -> iroh::PublicKey {

@@ -1,6 +1,6 @@
 [package]
 name = "nafaq"
-version = "0.13.0"
+version = "0.14.0"
 edition = "2021"
 description = "Peer-to-peer encrypted video calls, chat and file transfer over iroh"
 license = "AGPL-3.0-only"
@@ -16,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 iroh = "1.4"
+iroh-relay = "1.6"
 iroh-gossip = "0.103"
 iroh-blobs = "0.103"
 iroh-tickets = "1"

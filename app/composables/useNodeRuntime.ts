@@ -13,6 +13,9 @@ interface NodeInfoResponse {
   relayStatus?: RelayStatus;
   irohVersion?: string;
   identityStatus?: string;
+  relayUrl?: string;
+  isCustomRelay?: boolean;
+  relayRttMs?: number | null;
 }
 
 // commands.rs IdentityStatusResponse (camelCase; status is snake_case).
@@ -29,6 +32,9 @@ interface RelayStatusChangedPayload {
   node_id?: string;
   ticket_available?: boolean;
   message?: string | null;
+  relay_url?: string;
+  is_custom_relay?: boolean;
+  rtt_ms?: number | null;
 }
 
 interface TicketRefreshedPayload {
@@ -50,6 +56,9 @@ const identityReason = ref<string | null>(null);
 const expectedNodeId = ref<string | null>(null);
 const storageBackend = ref<string | null>(null);
 const irohVersion = ref<string | null>(null);
+const relayUrl = ref<string | null>(null);
+const isCustomRelay = ref(false);
+const relayRttMs = ref<number | null>(null);
 
 // Composables holding per-identity data (contacts, DMs, presence) register
 // here so an identity import/reset reloads them against the new node.
@@ -102,6 +111,11 @@ function applyRelayStatus(payload: RelayStatusChangedPayload) {
     relayStatus.value = status;
     // "connecting" is transient, not an error; only degraded/offline carry one.
     nodeError.value = status === "degraded" || status === "offline" ? payload.message ?? null : null;
+  }
+  if (typeof payload.relay_url === "string" && payload.relay_url) {
+    relayUrl.value = payload.relay_url;
+    isCustomRelay.value = payload.is_custom_relay === true;
+    relayRttMs.value = payload.rtt_ms ?? null;
   }
 
   if (typeof payload.node_id === "string" && payload.node_id.length > 0) {
@@ -160,6 +174,9 @@ async function refreshSnapshot(): Promise<void> {
   if (statusRev === snapshotStatusRev) {
     relayStatus.value = normalizeRelayStatus(info.relayStatus) ?? relayStatus.value;
     nodeError.value = null;
+    if (info.relayUrl) relayUrl.value = info.relayUrl;
+    isCustomRelay.value = info.isCustomRelay === true;
+    relayRttMs.value = info.relayRttMs ?? null;
   }
   if (ticketRev === snapshotTicketRev) {
     ticket.value = info.ticket ?? null;
@@ -282,6 +299,9 @@ export function useNodeRuntime() {
     expectedNodeId,
     storageBackend,
     irohVersion,
+    relayUrl,
+    isCustomRelay,
+    relayRttMs,
     init,
     retryRelay,
     exportIdentityBackup,

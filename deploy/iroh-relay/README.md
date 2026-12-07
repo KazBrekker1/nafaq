@@ -1,6 +1,6 @@
 # Iroh Relay Deployment
 
-This directory contains the Compose definition for the Nafaq project-controlled Iroh relay at `https://iroh-relay.sanad.ink`.
+This directory contains the Compose definition for the Nafaq project-controlled Iroh relay at `https://iroh-relay.sanad.ink`. To run your own, see [`docs/SELF_HOSTING_RELAY.md`](../../docs/SELF_HOSTING_RELAY.md).
 
 ## Posture
 
@@ -24,13 +24,13 @@ This command must fail when the HTTP probe fails. Do not add `|| exit 0` or simi
 
 ## Image pinning
 
-The image is pinned to `n0computer/iroh-relay:v1.4.1` (the app uses `iroh = "1.4"`). Keep the relay on 1.x and re-test before moving to another relay image tag.
+The image is pinned to `n0computer/iroh-relay:v1.6.0` (Relay Protocol V3). Re-test before moving to another relay image tag.
 
 ## Production configuration (`relay.example.toml`)
 
-The Compose file keeps `iroh-relay --dev` so Coolify's reverse proxy (`SERVICE_FQDN_IROHRELAY_3340` → container port `3340`) continues serving `https://iroh-relay.sanad.ink` without conflicting with host port `443`.
+The Compose file builds a thin image (`Dockerfile` on `n0computer/iroh-relay:v1.6.0`) with [`relay.coolify.toml`](./relay.coolify.toml) baked in at `/etc/iroh-relay/relay.toml` and runs `iroh-relay --dev --config-path /etc/iroh-relay/relay.toml`. `--dev` serves plain HTTP on `3340` so Coolify's reverse proxy (`SERVICE_FQDN_IROHRELAY_3340` → container port `3340`) serves `https://iroh-relay.sanad.ink` without conflicting with host port `443`. `relay_urls` in that file enables Relay Protocol V3 (without it the relay logs `relay protocol v3 is disabled`).
 
-To enable QUIC Address Discovery (QAD) on UDP `7842` in a standalone TLS setup (or with certificates mounted via `cert_mode = "Manual"`), copy [`relay.example.toml`](./relay.example.toml) to `relay.toml`, mount it at `/etc/iroh-relay/relay.toml`, and switch `command` to `["--config-path", "/etc/iroh-relay/relay.toml"]`.
+To enable QUIC Address Discovery (QAD) on UDP `7842` in a standalone TLS setup, copy [`relay.example.toml`](./relay.example.toml) to `relay.toml`, mount it at `/etc/iroh-relay/relay.toml`, and use `command: ["--config-path", "/etc/iroh-relay/relay.toml"]` (no `--dev`). `--dev` + QAD only works with `cert_mode = "Manual"`; `--dev` is incompatible with `LetsEncrypt`.
 
 ## Operational verification
 

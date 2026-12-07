@@ -1,31 +1,39 @@
-# Production Iroh Relay configuration for https://iroh-relay.sanad.ink
-#
-# Usage (standalone TLS + QUIC Address Discovery on UDP 7842):
-#   Mount this file into /etc/iroh-relay/relay.toml and run:
+# Standalone iroh-relay v1.6.0 config (TLS on 443, QUIC address discovery on UDP 7842).
 #   iroh-relay --config-path /etc/iroh-relay/relay.toml
-#
-# Notes:
-# - QUIC Address Discovery (QAD) on UDP 7842 requires a [tls] block in iroh-relay 1.4+.
-# - If running behind a reverse proxy (Coolify/Traefik) that terminates HTTPS on 443,
-#   you can either let iroh-relay handle TLS directly on 443 + 7842 (recommended for QAD)
-#   or provide the proxy's TLS certs in cert_mode = "Manual" so QAD still runs on UDP 7842
-#   while HTTP relay stays on 3340.
+# Behind a reverse proxy, use relay.coolify.toml with `--dev` instead.
 
 enable_relay = true
-http_bind_addr = "[::]:3340"
-
-enable_quic_addr_discovery = true
+http_bind_addr = "[::]:80"           # captive-portal / ACME HTTP-01
+enable_quic_addr_discovery = true    # needs [tls]; UDP 7842
 
 enable_metrics = true
 metrics_bind_addr = "127.0.0.1:9090"
 
+# Relay Protocol V3: URLs clients dial. Must match the public HTTPS URL.
+# (If unset, derived from tls.hostname when running without --dev.)
+relay_urls = ["https://relay.example.com"]
+# Reject pre-V3 clients. Requires relay_urls. Nafaq (iroh 1.6) speaks V3.
+min_protocol_version = "iroh-relay-v3"
+
+# --- Access control (choose ONE; to switch, replace the `access = "everyone"` line) ---
+# Gates relaying for EVERY endpoint that connects, including your own members.
+
+# Open relay: anyone may use it, interoperates with contacts on any relay.
 access = "everyone"
+
+# Private group relay (recommended for family/team): clients must present one
+# of these tokens (Authorization: Bearer or ?token=). Distribute via Nafaq's
+# "Share relay" QR. IROH_RELAY_ACCESS_TOKEN env var overrides this list with one token.
+# access.shared_token = ["replace-with-long-random-token"]
+
+# Private group relay by identity: every member who dials this relay must be listed.
+# access.allowlist = ["<node-id-1>", "<node-id-2>"]
 
 [tls]
 https_bind_addr = "[::]:443"
 quic_bind_addr = "[::]:7842"
-hostname = "iroh-relay.sanad.ink"
-contact = "admin@sanad.ink"
+hostname = "relay.example.com"
+contact = "admin@example.com"
 cert_mode = "LetsEncrypt"
 cert_dir = "/var/lib/iroh-relay/certs"
 prod_tls = true

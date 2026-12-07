@@ -42,6 +42,8 @@ fn contact(node_id: &str, name: &str, now: u64) -> Contact {
         last_seen: now - 60 * MIN,
         source: ContactSource::Manual,
         blocked: false,
+        relay_url: None,
+        relay_updated_at: None,
     }
 }
 

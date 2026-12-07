@@ -3,6 +3,7 @@ import type { LedColor } from "~/components/ui/StatusLed.vue";
 import type { RelayStatus } from "~/composables/useNodeRuntime";
 import { navSectionFor, RAIL_TABS } from "~/utils/navTabs";
 import { relayMarkState } from "~/utils/nafaqMark";
+import { relayHost } from "~/utils/format";
 
 // Desktop key rail (md+), replacing the phone header and bottom tab bar:
 // logo, the four section keys (the current one sits pressed) and the relay
@@ -11,6 +12,7 @@ import { relayMarkState } from "~/utils/nafaqMark";
 const route = useRoute();
 const { totalUnread: unread } = useDM();
 const { state: callState, relayStatus, nodeId } = useCall();
+const { relayUrl, isCustomRelay } = useNodeRuntime();
 
 const activeTo = computed(() => navSectionFor(route.path)?.to);
 
@@ -104,11 +106,11 @@ watch([callState, () => route.path], () => {
     <LcdReadout
       :bezel="false"
       class="flex w-[60px] shrink-0 flex-col items-center gap-1.5 px-0.5 pt-2 pb-[7px] text-[7.5px] leading-none font-bold tracking-[0.1em] [@media(max-height:420px)]:hidden"
-      :title="`Relay ${relayStatus}`"
+      :title="`${isCustomRelay ? 'Own relay' : 'Relay'} ${relayStatus} · ${relayHost(relayUrl)}`"
     >
       <span class="flex items-center gap-[5px]">
         <StatusLed :color="relay.led" :blink="relay.blink" size="sm" />
-        <span class="text-lcd-dim">RELAY</span>
+        <span class="text-lcd-dim">{{ isCustomRelay ? "OWN" : "RELAY" }}</span>
       </span>
       <span class="uppercase">{{ relayStatus }}</span>
     </LcdReadout>

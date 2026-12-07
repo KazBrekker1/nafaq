@@ -126,7 +126,7 @@ async fn media_bot() {
 async fn relay_online_latency() {
     for i in 0..3 {
         let t = Instant::now();
-        let ep = crate::node::create_endpoint_with_key(iroh::SecretKey::generate()).await.unwrap().endpoint;
+        let ep = crate::node::create_endpoint_with_key(iroh::SecretKey::generate(), crate::node::default_relay_config()).await.unwrap().endpoint;
         let created = t.elapsed();
         let _ = tokio::time::timeout(Duration::from_secs(60), ep.online()).await;
         println!("[latency] run {i}: create={:.2}s online={:.2}s relay_addr={}", created.as_secs_f32(), t.elapsed().as_secs_f32(), ep.addr().addrs.iter().any(|a| a.is_relay()));

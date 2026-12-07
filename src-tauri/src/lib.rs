@@ -15,6 +15,7 @@ mod presence;
 mod protocol;
 mod quality;
 mod relay;
+mod relay_config;
 mod runtime;
 mod state;
 mod storage;
@@ -65,6 +66,7 @@ fn ui_event_name(event: &Event) -> &'static str {
         Event::DmFileCompleted { .. } => "dm-file-completed",
         Event::DmStatusChanged { .. } => "dm-status-changed",
         Event::PresenceChanged { .. } => "presence-changed",
+        Event::ContactRelayUpdated { .. } => "contact-relay-updated",
         Event::SendQualityChanged { .. } => "send-quality-changed",
     }
 }
@@ -352,6 +354,7 @@ pub fn run() {
             commands::update_settings,
             commands::get_contacts,
             commands::add_contact,
+            commands::set_contact_relay,
             commands::rename_contact,
             commands::set_contact_blocked,
             commands::remove_contact,
@@ -368,6 +371,15 @@ pub fn run() {
             commands::send_staged_file,
             commands::accept_file_offer,
             commands::reject_file_offer,
+            commands::get_relay_config,
+            commands::probe_relay,
+            commands::save_relay_preset,
+            commands::delete_relay_preset,
+            commands::switch_relay,
+            commands::export_relay_setup_uri,
+            commands::parse_relay_setup_uri,
+            commands::parse_contact_address,
+            commands::get_share_address,
         ])
         .build(tauri::generate_context!())
         .expect("error building nafaq");

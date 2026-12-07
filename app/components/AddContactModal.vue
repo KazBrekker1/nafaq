@@ -1,8 +1,11 @@
 <script setup lang="ts">
+import { RELAY_SETUP_PREFIX, type ParsedRelaySetup } from "~/composables/useRelayConfig";
+
 const open = defineModel<boolean>('open', { required: true });
 
 const { add } = useContacts();
 const { joinCall, state: callState } = useCall();
+const { parseContactAddress, parseSetupUri } = useRelayConfig();
 
 const nodeIdInput = ref("");
 const nameInput = ref("");
@@ -42,20 +45,81 @@ function joinInstead() {
   navigateTo("/call");
 }
 
+// A relay setup link: offer to set the relay up in Settings, and to add the
+// contact it carries.
+const pastedRelaySetup = computed(() => {
+  const value = nodeIdInput.value.trim();
+  return value.startsWith(RELAY_SETUP_PREFIX) ? value : null;
+});
+const relaySetup = ref<ParsedRelaySetup | null>(null);
+watch(pastedRelaySetup, async (uri) => {
+  relaySetup.value = null;
+  if (!uri) return;
+  try {
+    const parsed = await parseSetupUri(uri);
+    if (pastedRelaySetup.value === uri) relaySetup.value = parsed;
+  } catch (e) {
+    error.value = String(e);
+  }
+});
+
+function setUpRelay() {
+  const uri = pastedRelaySetup.value;
+  if (!uri) return;
+  close();
+  navigateTo({ path: "/settings", query: { relaySetup: uri } });
+}
+
+function addBundledContact() {
+  const setup = relaySetup.value;
+  const nodeId = setup?.contactNodeId;
+  if (!setup || !nodeId) return;
+  nameInput.value ||= setup.contactName ?? "";
+  void run(() => saveContact(nodeId, setup.url));
+}
+
+const relaySetupActions = computed(() => [
+  { label: "Set up relay", color: "primary" as const, variant: "solid" as const, onClick: setUpRelay },
+  ...(relaySetup.value?.contactNodeId
+    ? [{ label: `Add ${relaySetup.value.contactName || "contact"}`, color: "neutral" as const, variant: "subtle" as const, onClick: addBundledContact }]
+    : []),
+]);
+
 function handleScan(scanned: string) {
   nodeIdInput.value = scanned.trim();
   showScanner.value = false;
 }
 
-async function handleSave() {
+async function run(task: () => Promise<void>) {
   // Enter in either field and the Save button all land here — ignore repeats
   // while a save is in flight.
   if (saving.value) return;
+  saving.value = true;
   error.value = null;
-  const nodeId = nodeIdInput.value.trim();
-  const displayName = nameInput.value.trim();
+  try {
+    await task();
+  } catch (e) {
+    error.value = `Failed to save contact: ${e}`;
+  } finally {
+    saving.value = false;
+  }
+}
 
-  if (!nodeId) {
+async function saveContact(nodeId: string, relayUrl: string | null) {
+  await add({
+    node_id: nodeId,
+    display_name: nameInput.value.trim() || nodeId.slice(0, 12),
+    added_at: Date.now(),
+    last_seen: 0,
+    source: "manual",
+    relay_url: relayUrl,
+  });
+  close();
+}
+
+function handleSave() {
+  const input = nodeIdInput.value.trim();
+  if (!input) {
     error.value = "Node ID is required.";
     return;
   }
@@ -63,22 +127,15 @@ async function handleSave() {
     error.value = "That's a call ticket, not a node ID.";
     return;
   }
-
-  saving.value = true;
-  try {
-    await add({
-      node_id: nodeId,
-      display_name: displayName || nodeId.slice(0, 12),
-      added_at: Date.now(),
-      last_seen: 0,
-      source: "manual",
-    });
-    close();
-  } catch (e) {
-    error.value = `Failed to save contact: ${e}`;
-  } finally {
-    saving.value = false;
+  if (pastedRelaySetup.value) {
+    error.value = "That's a relay setup link, not a contact address.";
+    return;
   }
+  // Bare node IDs and nafaq:<id>@<relay host> both work.
+  void run(async () => {
+    const { nodeId, relayUrl } = await parseContactAddress(input);
+    await saveContact(nodeId, relayUrl);
+  });
 }
 </script>
 
@@ -88,11 +145,11 @@ async function handleSave() {
       <div class="space-y-4">
 
         <!-- Node ID input -->
-        <UFormField label="Node ID" :ui="{ label: 'label mb-1.5' }">
+        <UFormField label="Node ID or address" :ui="{ label: 'label mb-1.5' }">
           <div class="flex w-full gap-2">
             <UInput
               v-model="nodeIdInput"
-              placeholder="Paste node ID..."
+              placeholder="Node ID or nafaq: address..."
               class="min-w-0 flex-1"
               :ui="{ base: 'font-mono text-[13px]' }"
               @keydown.enter="handleSave"
@@ -114,6 +171,16 @@ async function handleSave() {
           title="This is a call ticket"
           description="It lets you join someone's call. It isn't a contact."
           :actions="[{ label: 'Join this call instead', color: 'primary', variant: 'solid', onClick: joinInstead }]"
+        />
+
+        <UAlert
+          v-if="pastedRelaySetup"
+          color="primary"
+          variant="subtle"
+          icon="i-lucide-radio-tower"
+          title="This is a relay setup link"
+          :description="relaySetup?.contactNodeId ? 'It sets up a relay, and carries a contact you can add.' : 'It sets up a relay. It isn\'t a contact.'"
+          :actions="relaySetupActions"
         />
 
         <!-- Display name input -->
@@ -152,7 +219,7 @@ async function handleSave() {
           icon="i-lucide-user-plus"
           class="flex-1 justify-center"
           :loading="saving"
-          :disabled="saving || !nodeIdInput.trim() || !!pastedCallTicket"
+          :disabled="saving || !nodeIdInput.trim() || !!pastedCallTicket || !!pastedRelaySetup"
           @click="handleSave"
         />
       </div>

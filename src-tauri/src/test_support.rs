@@ -60,7 +60,7 @@ impl TestNode {
         let node::NafaqEndpoint {
             endpoint,
             address_lookup,
-        } = node::create_endpoint_with_key(secret_key.clone()).await?;
+        } = node::create_endpoint_with_key(secret_key.clone(), node::default_relay_config()).await?;
         node::wait_until_home_relay(&endpoint).await;
 
         let (event_tx, _) = broadcast::channel::<Event>(crate::events::UI_EVENT_CAPACITY);
@@ -84,6 +84,7 @@ impl TestNode {
             secret_key.clone(),
             bus.clone(),
             address_lookup,
+            storage.clone(),
         ));
         mgr.set_presence(presence.clone());
 
@@ -103,6 +104,7 @@ impl TestNode {
                 conn_manager: mgr.clone(),
                 media_ws: None,
                 audio_codec: None,
+                relay: None,
             },
         );
 
@@ -135,6 +137,8 @@ impl TestNode {
                 last_seen: 0,
                 source: crate::messages::ContactSource::Manual,
                 blocked: false,
+                relay_url: None,
+                relay_updated_at: None,
             })
             .expect("contact upsert");
     }

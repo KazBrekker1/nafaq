@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Contact } from "~/composables/useContacts";
+import { relayHost } from "~/utils/format";
 
 // Desktop (lg+) detail pane for the contact selected in the Contacts list:
 // who, Call / Message, the full node ID to compare, and Rename / Block /
@@ -14,6 +15,7 @@ const { contact, online, confirmingRemove = false } = defineProps<{
 const emit = defineEmits<{ rename: []; toggleBlocked: []; remove: [] }>();
 
 const { copy, copied } = useClipboard();
+const relayUpdated = useTimeAgo(() => contact.relay_updated_at ?? 0);
 </script>
 
 <template>
@@ -45,6 +47,7 @@ const { copy, copied } = useClipboard();
               <template v-else>
                 <StatusLed :color="online ? 'success' : 'off'" />
                 <span :class="online ? 'text-success' : ''">{{ online ? "ONLINE" : "OFFLINE" }}</span>
+                <span v-if="contact.relay_url" class="text-primary">· OWN RELAY</span>
               </template>
             </p>
           </div>
@@ -80,8 +83,20 @@ const { copy, copied } = useClipboard();
           </p>
         </PanelSection>
 
-        <!-- ── 02 MANAGE ── -->
-        <PanelSection :index="2" label="Manage" class="mt-[34px]">
+        <!-- ── 02 RELAY (only when they run their own) ── -->
+        <PanelSection v-if="contact.relay_url && !contact.blocked" :index="2" label="Relay" class="mt-[34px]">
+          <LcdReadout :bezel="false" class="flex min-h-[40px] items-center gap-2 px-3 py-1.5 text-[10px] font-bold tracking-[0.14em]">
+            <span class="truncate text-[11px] tracking-[0.06em]">{{ relayHost(contact.relay_url) }}</span>
+            <span class="flex-1" />
+            <span v-if="contact.relay_updated_at" class="shrink-0 text-lcd-dim uppercase">Updated {{ relayUpdated }}</span>
+          </LcdReadout>
+          <p class="mt-2.5 text-[12px] leading-[1.45] text-dimmed">
+            Nafaq connects to {{ contact.display_name }}'s relay to reach them. The relay can see your IP address, never your calls or messages.
+          </p>
+        </PanelSection>
+
+        <!-- ── 03 MANAGE ── -->
+        <PanelSection :index="3" label="Manage" class="mt-[34px]">
           <div class="flex flex-wrap gap-2.5">
             <UButton color="neutral" icon="i-lucide-pencil" label="Rename" @click="emit('rename')" />
             <span class="flex-1" />

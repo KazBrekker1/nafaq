@@ -53,7 +53,7 @@ impl CallTicket {
     }
 
     /// Parses and validates a call ticket, including the inner endpoint
-    /// ticket (which must only reference the project relay).
+    /// ticket (whose relays must be public `https://` hosts).
     pub fn decode(raw: &str) -> Result<Self> {
         let encoded = raw
             .trim()
@@ -111,7 +111,7 @@ pub fn verify_auth_mac(
         && constant_time_eq::constant_time_eq(expected.as_bytes(), mac_hex.as_bytes())
 }
 
-fn is_dialable_public_ip(ip: IpAddr) -> bool {
+pub(crate) fn is_dialable_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             !(v4.is_loopback()
@@ -140,7 +140,7 @@ fn is_dialable_public_ip(ip: IpAddr) -> bool {
 }
 
 /// Validates a ticket received in a remote `PeerAnnounce`. Beyond the
-/// project-relay check, direct addresses pointing into loopback, link-local
+/// public-relay check, direct addresses pointing into loopback, link-local
 /// or private ranges are stripped (unless `allow_private_ips`, for local
 /// tests): otherwise any call peer could make us dial arbitrary hosts on our
 /// own LAN. Fails if no dialable address is left.

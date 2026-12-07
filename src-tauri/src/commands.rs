@@ -15,6 +15,7 @@ use crate::connection::{canonical_node_id, ConnectionManager};
 use crate::identity::{self, IdentityStatus};
 use crate::messages::{Contact, ControlAction, DmMessage, Event, RelayStatusKind};
 use crate::node;
+use crate::relay_config::{self, ActiveRelay, ParsedContactAddress, RelayProbeResult, RelaySetup};
 use crate::runtime::{NodeHandles, NodeRuntime};
 use crate::state::{AppState, IdentityPhase, IdentityRuntimeState};
 use crate::storage::{ConversationSummary, Storage, StoredDmMessage};
@@ -174,6 +175,9 @@ pub struct NodeInfo {
     pub relay_status: RelayStatusKind,
     pub iroh_version: &'static str,
     pub identity_status: IdentityPhase,
+    pub relay_url: String,
+    pub is_custom_relay: bool,
+    pub relay_rtt_ms: Option<u32>,
 }
 
 /// Never blocks on the network: offline or in recovery mode it reports what
@@ -182,6 +186,7 @@ pub struct NodeInfo {
 pub async fn get_node_info(state: State<'_, AppState>) -> Result<NodeInfo, String> {
     let identity = state.identity_state.read().await.clone();
     let node = state.node_now().await;
+    let relay = active_relay(&state, node.as_ref());
     let (id, ticket, relay_status) = match node {
         Some(node) => (
             node.endpoint.id().to_string(),
@@ -204,6 +209,9 @@ pub async fn get_node_info(state: State<'_, AppState>) -> Result<NodeInfo, Strin
         relay_status,
         iroh_version: node::IROH_VERSION,
         identity_status: identity.phase,
+        relay_url: relay_config::display_url(&relay.url),
+        is_custom_relay: relay.is_custom(),
+        relay_rtt_ms: relay.rtt_ms,
     })
 }
 
@@ -212,6 +220,230 @@ pub async fn get_node_info(state: State<'_, AppState>) -> Result<NodeInfo, Strin
 pub async fn retry_relay(state: State<'_, AppState>) -> Result<(), String> {
     state.node().await?.relay_retry_notify.notify_one();
     Ok(())
+}
+
+// ── Relays ──────────────────────────────────────────────────────────
+
+/// The running node's relay, or the persisted choice while it's down.
+fn active_relay(state: &AppState, node: Option<&NodeHandles>) -> ActiveRelay {
+    match node {
+        Some(node) => relay_config::read_relay(&node.relay),
+        None => ActiveRelay::load(&state.storage),
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayPresetView {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub has_token: bool,
+    pub is_default: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactRef {
+    pub node_id: String,
+    pub display_name: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayConfigSnapshot {
+    pub active_id: String,
+    pub active_url: String,
+    pub is_custom: bool,
+    pub presets: Vec<RelayPresetView>,
+    pub in_call: bool,
+    /// Contacts that hear about a switch right away.
+    pub online_contacts: Vec<ContactRef>,
+    /// Contacts that learn the new relay when they next connect.
+    pub offline_contact_count: usize,
+}
+
+async fn relay_snapshot(state: &AppState) -> Result<RelayConfigSnapshot, String> {
+    let node = state.node_now().await;
+    let active = active_relay(state, node.as_ref());
+    let (presence, in_call) = match &node {
+        Some(node) => (node.presence.snapshot().await, node.conn_manager.in_call().await),
+        None => (HashMap::new(), false),
+    };
+    let (online, offline): (Vec<Contact>, Vec<Contact>) = list_contacts(state)?
+        .into_iter()
+        .filter(|c| !c.blocked)
+        .partition(|c| presence.get(&c.node_id).copied().unwrap_or(false));
+    Ok(RelayConfigSnapshot {
+        active_id: active.id.clone(),
+        active_url: relay_config::display_url(&active.url),
+        is_custom: active.is_custom(),
+        presets: relay_config::list_presets(&state.storage)
+            .into_iter()
+            .map(|p| RelayPresetView {
+                is_default: p.is_default(),
+                has_token: p.auth_token.is_some(),
+                id: p.id,
+                name: p.name,
+                url: p.url,
+            })
+            .collect(),
+        in_call,
+        online_contacts: online
+            .into_iter()
+            .map(|c| ContactRef {
+                node_id: c.node_id,
+                display_name: c.display_name,
+            })
+            .collect(),
+        offline_contact_count: offline.len(),
+    })
+}
+
+#[tauri::command]
+pub async fn get_relay_config(state: State<'_, AppState>) -> Result<RelayConfigSnapshot, String> {
+    relay_snapshot(&state).await
+}
+
+#[tauri::command]
+pub async fn probe_relay(
+    url: String,
+    auth_token: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<RelayProbeResult, String> {
+    // Use our real key when probing a different relay so allowlist relays
+    // accept us; use a throwaway key if probing the relay we're already on
+    // (connecting twice with the same key kicks the live endpoint off).
+    let node = state.node_now().await;
+    let active_url = active_relay(&state, node.as_ref()).url;
+    let same_as_active = relay_config::validate_relay_url(&url)
+        .map(|parsed| parsed == active_url)
+        .unwrap_or(false);
+    let key = if same_as_active {
+        None
+    } else {
+        state.identity_state.read().await.secret_key.clone()
+    };
+    Ok(relay_config::probe_relay(&url, auth_token.as_deref(), key).await)
+}
+
+/// Applies `preset` live, or just records it if the node isn't running.
+async fn apply_relay(state: &AppState, preset: &relay_config::SavedRelay) -> Result<(), String> {
+    match state.node_now().await {
+        Some(node) => node.switch_relay(&state.storage, preset).await.map_err(err_string),
+        None => relay_config::set_active_relay_id(&state.storage, &preset.id).map_err(err_string),
+    }
+}
+
+#[tauri::command]
+pub async fn save_relay_preset(
+    name: String,
+    url: String,
+    auth_token: Option<String>,
+    id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<RelayConfigSnapshot, String> {
+    let url = relay_config::validate_public_relay_url(&url).await.map_err(err_string)?;
+    let node = state.node_now().await;
+    let edits_active = id.is_some() && id.as_deref() == Some(active_relay(&state, node.as_ref()).id.as_str());
+    if edits_active {
+        if let Some(node) = &node {
+            if node.conn_manager.in_call().await {
+                return Err("Can't change the active relay during a call".into());
+            }
+        }
+    }
+    let preset = relay_config::save_preset(&state.storage, id.as_deref(), &name, &url, auth_token)
+        .map_err(err_string)?;
+    if edits_active {
+        apply_relay(&state, &preset).await?;
+    }
+    relay_snapshot(&state).await
+}
+
+#[tauri::command]
+pub async fn delete_relay_preset(id: String, state: State<'_, AppState>) -> Result<RelayConfigSnapshot, String> {
+    relay_config::delete_preset(&state.storage, &id).map_err(err_string)?;
+    relay_snapshot(&state).await
+}
+
+#[tauri::command]
+pub async fn switch_relay(id: String, state: State<'_, AppState>) -> Result<RelayConfigSnapshot, String> {
+    let preset = relay_config::find_preset(&state.storage, &id).ok_or("Unknown relay preset")?;
+    apply_relay(&state, &preset).await?;
+    relay_snapshot(&state).await
+}
+
+/// A `nafaq-relay-v1:` link for preset `id` (token included), optionally
+/// carrying our own contact details.
+#[tauri::command]
+pub async fn export_relay_setup_uri(
+    id: String,
+    include_contact: bool,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let preset = relay_config::find_preset(&state.storage, &id).ok_or("Unknown relay preset")?;
+    let (contact_node_id, contact_name) = if include_contact {
+        let node_id = state.identity_state.read().await.node_id.clone();
+        let name = app
+            .store("settings.json")
+            .ok()
+            .and_then(|store| store.get("display_name"))
+            .and_then(|v| v.as_str().map(String::from));
+        (node_id, name)
+    } else {
+        (None, None)
+    };
+    relay_config::encode_relay_setup_uri(&RelaySetup {
+        url: preset.url,
+        name: Some(preset.name),
+        auth_token: preset.auth_token,
+        contact_node_id,
+        contact_name,
+    })
+    .map_err(err_string)
+}
+
+#[tauri::command]
+pub fn parse_relay_setup_uri(uri: String) -> Result<RelaySetup, String> {
+    relay_config::decode_relay_setup_uri(&uri).map_err(err_string)
+}
+
+#[tauri::command]
+pub fn parse_contact_address(input: String) -> Result<ParsedContactAddress, String> {
+    relay_config::parse_contact_address(&input).map_err(err_string)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareAddressInfo {
+    pub address: String,
+    pub node_id: String,
+    pub relay_url: String,
+    pub is_custom_relay: bool,
+}
+
+#[tauri::command]
+pub async fn get_share_address(state: State<'_, AppState>) -> Result<ShareAddressInfo, String> {
+    let node = state.node_now().await;
+    let node_id = match &node {
+        Some(node) => node.endpoint.id().to_string(),
+        None => state
+            .identity_state
+            .read()
+            .await
+            .node_id
+            .clone()
+            .ok_or("No identity loaded")?,
+    };
+    let relay = active_relay(&state, node.as_ref());
+    Ok(ShareAddressInfo {
+        address: relay_config::format_contact_address(&node_id, &relay.url),
+        node_id,
+        relay_url: relay_config::display_url(&relay.url),
+        is_custom_relay: relay.is_custom(),
+    })
 }
 
 #[derive(serde::Serialize)]
@@ -667,10 +899,55 @@ pub async fn add_contact(mut contact: Contact, state: State<'_, AppState>) -> Re
     }
     // Adding someone as a contact trusts them.
     contact.blocked = false;
+    // A relay from their address/QR is checked and normalized; `None` keeps
+    // whatever relay we already know for them.
+    let relay = match contact.relay_url.as_deref() {
+        Some(url) => Some(relay_config::validate_public_relay_url(url).await.map_err(err_string)?),
+        None => None,
+    };
+    contact.relay_url = relay.as_ref().map(relay_config::display_url);
+    contact.relay_updated_at = relay.as_ref().map(|_| Storage::now_ms());
     state.storage.upsert_contact(&contact).map_err(err_string)?;
     if let Ok(node) = state.node().await {
+        if let (Some(url), Ok(key)) = (relay, contact.node_id.parse::<iroh::PublicKey>()) {
+            node.presence.set_peer_relay(key, url);
+        }
         if let Err(e) = node.presence.track_contact(&contact.node_id).await {
             tracing::warn!("presence track failed for {}: {e}", contact.node_id);
+        }
+    }
+    list_contacts(&state)
+}
+
+#[tauri::command]
+pub async fn set_contact_relay(
+    node_id: String,
+    relay_url: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<Contact>, String> {
+    let node_id = canonical_peer(&node_id)?;
+    let validated = match relay_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(url) => {
+            let parsed = relay_config::validate_public_relay_url(url)
+                .await
+                .map_err(err_string)?;
+            if relay_config::is_default_relay(&parsed) {
+                None
+            } else {
+                Some(parsed)
+            }
+        }
+        None => None,
+    };
+    let stored = validated.as_ref().map(relay_config::display_url);
+    state
+        .storage
+        .update_contact_relay(&node_id, stored.as_deref(), Storage::now_ms())
+        .map_err(err_string)?;
+    if let Ok(node) = state.node().await {
+        if let Ok(key) = node_id.parse::<iroh::PublicKey>() {
+            node.presence
+                .set_peer_relay(key, validated.unwrap_or_else(|| node::RELAY_URL_PARSED.clone()));
         }
     }
     list_contacts(&state)
@@ -1015,6 +1292,7 @@ pub(crate) async fn download_offered_file(
         });
         reason
     };
+    let relay = crate::relay_config::resolve_peer_relay(storage, &peer_id);
     let mut last_bytes = 0u64;
     let mut last_at = Instant::now();
     bus.send(Event::DmFileProgress {
@@ -1024,7 +1302,7 @@ pub(crate) async fn download_offered_file(
         total,
     });
     let fetched = blobs
-        .fetch_from_peer(endpoint, offer.peer_key, offer.hash, total, |received| {
+        .fetch_from_peer(endpoint, offer.peer_key, relay, offer.hash, total, |received| {
             if received.saturating_sub(last_bytes) >= FILE_PROGRESS_MIN_BYTES
                 || last_at.elapsed() >= FILE_PROGRESS_MIN_INTERVAL
                 || received >= total
@@ -1232,6 +1510,8 @@ mod tests {
             last_seen: 0,
             source: ContactSource::Manual,
             blocked: false,
+            relay_url: None,
+            relay_updated_at: None,
         }
     }
 

@@ -235,6 +235,7 @@ function menuItems(contact: Contact): DropdownMenuItem[] {
                   </p>
                   <p class="mt-1 flex items-center gap-2 font-mono text-[10px] font-semibold tracking-[0.06em] text-dimmed">
                     <span class="truncate">{{ shortId(contact.node_id) }}</span>
+                    <span v-if="contact.relay_url" class="shrink-0 text-primary">OWN RELAY</span>
                     <span :class="isOnline(contact.node_id) ? 'text-success' : ''">{{ isOnline(contact.node_id) ? "● ON" : "OFF" }}</span>
                   </p>
                 </div>

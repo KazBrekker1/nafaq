@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::StreamExt;
-use iroh::{Endpoint, EndpointAddr, PublicKey};
+use iroh::{Endpoint, EndpointAddr, PublicKey, RelayUrl};
 use iroh_blobs::api::remote::GetProgressItem;
 use iroh_blobs::api::Store;
 use iroh_blobs::{BlobsProtocol, Hash};
@@ -90,17 +90,19 @@ impl BlobsService {
         Ok((tag.hash, size))
     }
 
-    /// Fetches `hash` from `peer` into the local store, reporting progress
-    /// (bytes received). Aborts if the peer streams more than `max_size`.
+    /// Fetches `hash` from `peer` (homed on `relay`) into the local store,
+    /// reporting progress (bytes received). Aborts if the peer streams more
+    /// than `max_size`.
     pub async fn fetch_from_peer(
         &self,
         endpoint: &Endpoint,
         peer: PublicKey,
+        relay: RelayUrl,
         hash: Hash,
         max_size: u64,
         mut on_progress: impl FnMut(u64),
     ) -> Result<u64> {
-        let addr = EndpointAddr::new(peer).with_relay_url(crate::node::RELAY_URL_PARSED.clone());
+        let addr = EndpointAddr::new(peer).with_relay_url(relay);
         let conn = tokio::time::timeout(BLOB_DIAL_TIMEOUT, endpoint.connect(addr, iroh_blobs::ALPN))
             .await
             .map_err(|_| anyhow!("timed out connecting to sender"))?

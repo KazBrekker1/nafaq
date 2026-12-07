@@ -127,10 +127,24 @@ impl Storage {
                 ON dm_messages(status, direction);
             ",
         )?;
+        Self::migrate_contact_relay_columns(&conn)?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
+    }
+
+    fn migrate_contact_relay_columns(conn: &Connection) -> Result<()> {
+        let columns: Vec<String> = conn
+            .prepare("PRAGMA table_info(contacts)")?
+            .query_map([], |row| row.get(1))?
+            .collect::<std::result::Result<_, _>>()?;
+        for (name, ty) in [("relay_url", "TEXT"), ("relay_updated_at", "INTEGER")] {
+            if !columns.iter().any(|c| c == name) {
+                conn.execute_batch(&format!("ALTER TABLE contacts ADD COLUMN {name} {ty}"))?;
+            }
+        }
+        Ok(())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -180,32 +194,34 @@ impl Storage {
     pub fn list_contacts(&self) -> Result<Vec<Contact>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT node_id, display_name, added_at, last_seen, source, trust_state
+            "SELECT node_id, display_name, added_at, last_seen, source, trust_state,
+                    relay_url, relay_updated_at
              FROM contacts
              ORDER BY last_seen DESC, added_at DESC",
         )?;
-        let rows = stmt.query_map([], |row| {
-            let source_str: String = row.get(4)?;
-            let trust_str: String = row.get(5)?;
-            Ok(Contact {
-                node_id: row.get(0)?,
-                display_name: row.get(1)?,
-                added_at: row.get::<_, i64>(2)? as u64,
-                last_seen: row.get::<_, i64>(3)? as u64,
-                source: if source_str == "call" {
-                    ContactSource::Call
-                } else {
-                    ContactSource::Manual
-                },
-                blocked: ContactTrust::from_str(&trust_str) == ContactTrust::Blocked,
-            })
-        })?;
-
-        let mut contacts = Vec::new();
-        for row in rows {
-            contacts.push(row?);
-        }
+        let contacts = stmt
+            .query_map([], Self::row_to_contact)?
+            .collect::<std::result::Result<_, _>>()?;
         Ok(contacts)
+    }
+
+    fn row_to_contact(row: &rusqlite::Row<'_>) -> rusqlite::Result<Contact> {
+        let source_str: String = row.get(4)?;
+        let trust_str: String = row.get(5)?;
+        Ok(Contact {
+            node_id: row.get(0)?,
+            display_name: row.get(1)?,
+            added_at: row.get::<_, i64>(2)? as u64,
+            last_seen: row.get::<_, i64>(3)? as u64,
+            source: if source_str == "call" {
+                ContactSource::Call
+            } else {
+                ContactSource::Manual
+            },
+            blocked: ContactTrust::from_str(&trust_str) == ContactTrust::Blocked,
+            relay_url: row.get(6)?,
+            relay_updated_at: row.get::<_, Option<i64>>(7)?.map(|v| v.max(0) as u64),
+        })
     }
 
     pub fn upsert_contact(&self, contact: &Contact) -> Result<()> {
@@ -219,13 +235,20 @@ impl Storage {
         } else {
             ContactTrust::Trusted.as_str()
         };
+        // A `None` relay keeps the stored one: renames and re-adds without a
+        // relay must not forget where the contact lives.
         conn.execute(
-            "INSERT INTO contacts(node_id, display_name, trust_state, added_at, last_seen, source)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO contacts(node_id, display_name, trust_state, added_at, last_seen, source,
+                                  relay_url, relay_updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(node_id) DO UPDATE SET
                display_name = excluded.display_name,
                trust_state = excluded.trust_state,
-               last_seen = MAX(contacts.last_seen, excluded.last_seen)",
+               last_seen = MAX(contacts.last_seen, excluded.last_seen),
+               relay_url = COALESCE(excluded.relay_url, contacts.relay_url),
+               relay_updated_at = CASE WHEN excluded.relay_url IS NULL
+                                       THEN contacts.relay_updated_at
+                                       ELSE excluded.relay_updated_at END",
             params![
                 contact.node_id,
                 contact.display_name,
@@ -233,6 +256,8 @@ impl Storage {
                 contact.added_at as i64,
                 contact.last_seen as i64,
                 source,
+                contact.relay_url,
+                contact.relay_updated_at.map(|t| t as i64),
             ],
         )?;
         // Promote any existing message requests from this peer when trusted.
@@ -281,6 +306,29 @@ impl Storage {
         let conn = self.lock();
         let deleted = conn.execute("DELETE FROM contacts WHERE node_id = ?1", params![node_id])?;
         Ok(deleted > 0)
+    }
+
+    /// Sets (or with `None`, clears back to the default relay) where a
+    /// contact is reachable. Returns whether the contact exists.
+    pub fn update_contact_relay(&self, node_id: &str, relay_url: Option<&str>, updated_at: u64) -> Result<bool> {
+        let conn = self.lock();
+        let updated = conn.execute(
+            "UPDATE contacts SET relay_url = ?1, relay_updated_at = ?2 WHERE node_id = ?3",
+            params![relay_url, updated_at as i64, node_id],
+        )?;
+        Ok(updated > 0)
+    }
+
+    pub fn contact_relay_url(&self, node_id: &str) -> Result<Option<String>> {
+        let conn = self.lock();
+        let url: Option<Option<String>> = conn
+            .query_row(
+                "SELECT relay_url FROM contacts WHERE node_id = ?1",
+                params![node_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(url.flatten())
     }
 
     pub fn get_contact_trust(&self, node_id: &str) -> Result<Option<ContactTrust>> {
@@ -586,6 +634,8 @@ mod tests {
             last_seen: 100,
             source: ContactSource::Manual,
             blocked: false,
+            relay_url: None,
+            relay_updated_at: None,
         };
         db.upsert_contact(&contact).unwrap();
         assert_eq!(db.get_contact_trust(&peer).unwrap(), Some(ContactTrust::Trusted));
@@ -640,6 +690,8 @@ mod tests {
             last_seen: 2000,
             source: ContactSource::Manual,
             blocked: false,
+            relay_url: None,
+            relay_updated_at: None,
         })
         .unwrap();
         let convs = db.list_conversations().unwrap();
@@ -709,5 +761,57 @@ mod tests {
         db.recover_interrupted().unwrap();
         assert_eq!(db.get_dm_message("n").unwrap().unwrap().status, "queued");
         assert_eq!(db.list_pending_outbox(Some(&peer)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn contact_relay_migration_is_idempotent_and_relay_survives_upserts() {
+        let conn = Connection::open_in_memory().unwrap();
+        // A pre-relay contacts table with a row in it.
+        conn.execute_batch(
+            "CREATE TABLE contacts (
+                node_id TEXT PRIMARY KEY, display_name TEXT NOT NULL,
+                trust_state TEXT NOT NULL DEFAULT 'trusted', last_ticket TEXT,
+                added_at INTEGER NOT NULL, last_seen INTEGER NOT NULL,
+                source TEXT NOT NULL DEFAULT 'manual');
+             INSERT INTO contacts(node_id, display_name, added_at, last_seen)
+                VALUES ('old', 'Old', 1, 1);",
+        )
+        .unwrap();
+        Storage::migrate_contact_relay_columns(&conn).unwrap();
+        Storage::migrate_contact_relay_columns(&conn).unwrap();
+        let db = Storage::init_connection(conn).unwrap();
+        assert_eq!(db.list_contacts().unwrap()[0].relay_url, None);
+        assert_eq!(db.contact_relay_url("old").unwrap(), None);
+
+        let peer = "d".repeat(64);
+        let mut contact = Contact {
+            node_id: peer.clone(),
+            display_name: "Dana".into(),
+            added_at: 1,
+            last_seen: 1,
+            source: ContactSource::Manual,
+            blocked: false,
+            relay_url: Some("https://relay.example.com".into()),
+            relay_updated_at: Some(5),
+        };
+        db.upsert_contact(&contact).unwrap();
+        assert_eq!(db.contact_relay_url(&peer).unwrap().as_deref(), Some("https://relay.example.com"));
+
+        // Re-adding without a relay, renaming and blocking keep it.
+        contact.relay_url = None;
+        contact.relay_updated_at = None;
+        contact.display_name = "Dana B.".into();
+        db.upsert_contact(&contact).unwrap();
+        db.rename_contact(&peer, "D").unwrap();
+        db.set_contact_blocked(&peer, true).unwrap();
+        let stored = db.list_contacts().unwrap().into_iter().find(|c| c.node_id == peer).unwrap();
+        assert_eq!(stored.relay_url.as_deref(), Some("https://relay.example.com"));
+        assert_eq!(stored.relay_updated_at, Some(5));
+
+        assert!(db.update_contact_relay(&peer, Some("https://other.example.com"), 9).unwrap());
+        assert_eq!(db.contact_relay_url(&peer).unwrap().as_deref(), Some("https://other.example.com"));
+        assert!(db.update_contact_relay(&peer, None, 10).unwrap());
+        assert_eq!(db.contact_relay_url(&peer).unwrap(), None);
+        assert!(!db.update_contact_relay("missing", Some("https://x.example.com"), 1).unwrap());
     }
 }

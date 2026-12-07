@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Context, Result};
 use futures_util::StreamExt;
 use iroh::address_lookup::memory::MemoryLookup;
-use iroh::{EndpointAddr, PublicKey, SecretKey};
+use iroh::{EndpointAddr, PublicKey, RelayUrl, SecretKey};
 use iroh_gossip::{Event as GossipEvent, Gossip, GossipReceiver, TopicId};
 use sha2::{Digest, Sha512};
 use tokio::sync::Mutex;
@@ -14,7 +14,8 @@ use zeroize::Zeroizing;
 
 use crate::events::EventBus;
 use crate::messages::Event;
-use crate::node::RELAY_URL_PARSED;
+use crate::relay_config::resolve_peer_relay;
+use crate::storage::Storage;
 
 const DOMAIN_SEPARATOR: &[u8] = b"nafaq-presence-v2\0";
 
@@ -47,6 +48,8 @@ pub struct PresenceManager {
     local_id: PublicKey,
     event_tx: EventBus,
     address_lookup: MemoryLookup,
+    /// Contacts' stored relays (`resolve_peer_relay`).
+    storage: Storage,
     subscriptions: Arc<Mutex<Subscriptions>>,
     online: Arc<Mutex<HashMap<String, bool>>>,
     recent_neighbor_ups: Arc<Mutex<HashMap<String, Instant>>>,
@@ -68,6 +71,7 @@ impl PresenceManager {
         secret_key: SecretKey,
         event_tx: EventBus,
         address_lookup: MemoryLookup,
+        storage: Storage,
     ) -> Self {
         Self {
             gossip,
@@ -75,6 +79,7 @@ impl PresenceManager {
             secret_key,
             event_tx,
             address_lookup,
+            storage,
             subscriptions: Arc::new(Mutex::new(Subscriptions::default())),
             online: Arc::new(Mutex::new(HashMap::new())),
             recent_neighbor_ups: Arc::new(Mutex::new(HashMap::new())),
@@ -113,10 +118,9 @@ impl PresenceManager {
     }
 
     fn spawn_supervisor(&self, remote_id: PublicKey, resumed: bool) -> Result<JoinHandle<()>> {
-        // Teach the endpoint how to dial this peer (project relay) so gossip's
-        // bootstrap dial can resolve the bare id. Merges with known info.
-        let peer_addr = EndpointAddr::new(remote_id).with_relay_url(RELAY_URL_PARSED.clone());
-        self.address_lookup.add_endpoint_info(peer_addr);
+        // Teach the endpoint how to dial this peer (its relay) so gossip's
+        // bootstrap dial can resolve the bare id.
+        self.set_peer_relay(remote_id, resolve_peer_relay(&self.storage, &remote_id.to_string()));
 
         let topic = derive_topic(&self.secret_key, &remote_id)?;
         let gossip = self.gossip.clone();
@@ -128,6 +132,12 @@ impl PresenceManager {
             recent_ups: self.recent_neighbor_ups.clone(),
         };
         Ok(tokio::spawn(supervise_subscription(gossip, topic, sink, resumed)))
+    }
+
+    /// Points dials of the bare `remote_id` at `relay`, replacing (not
+    /// merging with) what was known so a relay the peer left doesn't linger.
+    pub fn set_peer_relay(&self, remote_id: PublicKey, relay: RelayUrl) {
+        set_lookup_relay(&self.address_lookup, remote_id, relay);
     }
 
     /// Stop tracking presence for a contact. Idempotent.
@@ -208,6 +218,10 @@ impl PresenceManager {
             .get(remote_id_str)
             .copied()
     }
+}
+
+fn set_lookup_relay(lookup: &MemoryLookup, remote_id: PublicKey, relay: RelayUrl) {
+    lookup.set_endpoint_info(EndpointAddr::new(remote_id).with_relay_url(relay));
 }
 
 /// Supervises a single contact-pair subscription: subscribes, runs the event
@@ -399,6 +413,18 @@ mod tests {
         // Eve combining her own key with either public key lands elsewhere.
         assert_ne!(topic, derive_topic(&eve, &pa).unwrap());
         assert_ne!(topic, derive_topic(&eve, &pb).unwrap());
+    }
+
+    #[test]
+    fn peer_relay_update_replaces_the_old_relay() {
+        let lookup = MemoryLookup::new();
+        let peer = SecretKey::generate().public();
+        let old: RelayUrl = "https://old.example.com".parse().unwrap();
+        let new: RelayUrl = "https://new.example.com".parse().unwrap();
+        set_lookup_relay(&lookup, peer, old);
+        set_lookup_relay(&lookup, peer, new.clone());
+        let relays: Vec<RelayUrl> = lookup.get_endpoint_info(peer).unwrap().relay_urls().cloned().collect();
+        assert_eq!(relays, vec![new]);
     }
 
     #[test]

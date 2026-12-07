@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { truncateNodeId } from "~/utils/format";
+import { DEFAULT_RELAY_ID } from "~/composables/useRelayConfig";
+import { relayHost, truncateNodeId } from "~/utils/format";
 import type { NafaqMarkState } from "~/utils/nafaqMark";
 
 // Home's single node readout: relay status, the node-ID fragment in dot
 // matrix and three boot pips (node · relay · ready). Replaces the old
 // identity card, connection progress line and relay badge.
 const { nodeId, connectionProgress: step, nodeError } = useCall();
-const { retryRelay } = useNodeRuntime();
+const { retryRelay, relayUrl, isCustomRelay, relayRttMs } = useNodeRuntime();
+const { switchRelay } = useRelayConfig();
 const toast = useToast();
 
 // The mark stands in for the status LED (motion study G1); the title next
@@ -23,9 +25,15 @@ const STEPS = {
   "connected": { title: "Connected", mark: "call-active", pips: 3 },
 } as const satisfies Record<string, { title: string; mark: NafaqMarkState; pips: number }>;
 
-const current = computed(() => STEPS[step.value]);
+const current = computed(() => {
+  const s = STEPS[step.value];
+  return step.value === "node-ready" && isCustomRelay.value ? { ...s, title: "Own relay · online" } : s;
+});
+const host = computed(() => relayHost(relayUrl.value));
 const busy = computed(() => ["starting-node", "relay-connecting", "connecting", "securing"].includes(step.value));
 const trouble = computed(() => step.value === "relay-degraded" || step.value === "relay-offline");
+// A custom relay that's down gets a one-tap way back to the Nafaq relay.
+const recovery = computed(() => trouble.value && isCustomRelay.value);
 
 const nodeFragment = computed(() =>
   nodeId.value ? truncateNodeId(nodeId.value).replace("...", "…").toUpperCase() : "----…----");
@@ -41,6 +49,19 @@ async function onRetry() {
     retrying.value = false;
   }
 }
+
+const fallingBack = ref(false);
+async function useDefaultRelay() {
+  fallingBack.value = true;
+  try {
+    await switchRelay(DEFAULT_RELAY_ID);
+    toast.add({ title: "Switched to the Nafaq relay", description: "Your relay stays saved in Settings.", color: "success" });
+  } catch (e) {
+    toast.add({ title: "Couldn't switch relay", description: String(e), color: "error" });
+  } finally {
+    fallingBack.value = false;
+  }
+}
 </script>
 
 <template>
@@ -51,7 +72,7 @@ async function onRetry() {
         <span class="text-[12px] font-bold uppercase tracking-[0.18em]">{{ current.title }}</span>
         <span class="flex-1" />
         <UButton
-          v-if="trouble"
+          v-if="trouble && !recovery"
           size="xs"
           color="neutral"
           icon="i-lucide-refresh-cw"
@@ -79,9 +100,18 @@ async function onRetry() {
           />
         </span>
         <span class="text-lcd-dim">NODE · RELAY · READY</span>
-        <span class="ms-auto">PERSISTENT</span>
+        <span class="ms-auto truncate">{{ host }}</span>
+        <span v-if="step === 'node-ready' && relayRttMs != null" class="shrink-0">{{ relayRttMs }} MS</span>
       </div>
     </LcdReadout>
+    <div v-if="recovery" class="mt-3 rounded-[5px] border border-warning/50 bg-warning/5 p-3" role="alert">
+      <p class="label text-warning">Relay {{ step === "relay-degraded" ? "degraded" : "offline" }}</p>
+      <p class="mt-1 text-[12px] text-muted">{{ host }} isn't answering. Switching to the Nafaq relay keeps your saved relay for later.</p>
+      <div class="mt-2.5 flex gap-2">
+        <UButton size="sm" color="neutral" icon="i-lucide-refresh-cw" label="Retry" :loading="retrying" @click="onRetry" />
+        <UButton size="sm" variant="solid" label="Use Nafaq relay" :loading="fallingBack" @click="useDefaultRelay" />
+      </div>
+    </div>
     <p v-if="nodeError" class="mt-3 text-[12px] text-error" role="alert">{{ nodeError }}</p>
   </div>
 </template>

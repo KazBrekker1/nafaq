@@ -49,3 +49,8 @@ export function formatMegabytes(bytes: number): string {
 export function avatarLetter(name: string): string {
   return (name || "?").charAt(0).toUpperCase();
 }
+
+/** "https://relay.example.com/" → "relay.example.com". */
+export function relayHost(url: string | null | undefined): string {
+  return (url ?? "").replace(/^https?:\/\//, "").replace(/\/+$/, "");
+}

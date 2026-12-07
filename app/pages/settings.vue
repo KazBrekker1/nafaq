@@ -2,33 +2,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { AppSettings } from "~/composables/useSettings";
 import type { SettingSelectOption } from "~/components/SettingSelect.vue";
-import { relayMarkState } from "~/utils/nafaqMark";
 
 const { public: { appVersion } } = useRuntimeConfig();
-const { displayName, relayStatus, nodeError, shareTicket, nodeId } = useCall();
+const { displayName, nodeId } = useCall();
 const {
-  irohVersion, storageBackend, retryRelay, exportIdentityBackup, importIdentityBackup, resetIdentity,
+  irohVersion, storageBackend, exportIdentityBackup, importIdentityBackup, resetIdentity,
 } = useNodeRuntime();
 const { settings, save: saveSettings } = useSettings();
 const toast = useToast();
-
-// ── Relay ─────────────────────────────────────────────────
-const relayRetrying = ref(false);
-const relayTrouble = computed(() => relayStatus.value === "degraded" || relayStatus.value === "offline");
-
-async function onRetryRelay() {
-  relayRetrying.value = true;
-  try {
-    await retryRelay();
-  } catch (e) {
-    toast.add({ title: "Relay retry failed", description: String(e), color: "error" });
-  } finally {
-    relayRetrying.value = false;
-  }
-}
-
-// The strip's mark carries the relay state; the words beside it say the same.
-const relayMark = computed(() => relayMarkState(relayStatus.value, !!nodeId.value));
 
 // ── Node ID ───────────────────────────────────────────────
 const qrModalOpen = ref(false);
@@ -308,30 +289,6 @@ const MODULE = "md:overflow-hidden md:rounded-[6px] md:border md:border-seam md:
               <NodeIdHex :node-id="nodeId" />
             </div>
 
-            <!-- Relay -->
-            <div class="px-4 py-3.5">
-              <p class="label mb-1">Relay</p>
-              <p class="mb-2.5 text-[12px] text-muted">Tickets are available when the project relay is online.</p>
-              <LcdReadout :bezel="false" class="flex min-h-[40px] items-center gap-2 px-3 py-1.5 text-[10px] font-bold tracking-[0.16em]">
-                <NafaqMark :state="relayMark" :size="20" decorative instant-on-mount />
-                <span class="uppercase">Relay {{ relayStatus }}</span>
-                <span class="flex-1" />
-                <span v-if="!relayTrouble" class="text-lcd-dim">{{ shareTicket ? "TICKET READY" : "NO TICKET" }}</span>
-                <UButton
-                  v-else
-                  size="xs"
-                  color="neutral"
-                  icon="i-lucide-refresh-cw"
-                  label="Retry"
-                  class="h-[26px]"
-                  :loading="relayRetrying"
-                  @click="onRetryRelay"
-                />
-              </LcdReadout>
-              <p v-if="!shareTicket" class="mt-2 text-[12px] text-muted">Share ticket unavailable until the relay is online.</p>
-              <p v-if="nodeError" class="mt-2 text-[12px] text-error" role="alert">{{ nodeError }}</p>
-            </div>
-
             <!-- Identity security -->
             <div class="space-y-3 px-4 py-3.5">
               <div>
@@ -414,11 +371,12 @@ const MODULE = "md:overflow-hidden md:rounded-[6px] md:border md:border-seam md:
           </div>
         </PanelSection>
 
+        <RelaySettingsSection class="pt-5" :class="MODULE" header-class="px-4 mb-1" />
       </div>
 
       <div class="md:mt-4 md:flex md:flex-col md:gap-4 @min-[896px]:mt-0">
-        <!-- ── 02 DEVICES ── -->
-        <PanelSection :index="2" label="Devices" class="pt-5" :class="MODULE" header-class="px-4 mb-1">
+        <!-- ── 03 DEVICES ── -->
+        <PanelSection :index="3" label="Devices" class="pt-5" :class="MODULE" header-class="px-4 mb-1">
           <div class="divide-y divide-seam-soft border-b border-seam-soft md:border-b-0">
             <SettingSelect
               v-for="field in deviceFields"
@@ -434,8 +392,8 @@ const MODULE = "md:overflow-hidden md:rounded-[6px] md:border md:border-seam md:
           </div>
         </PanelSection>
 
-        <!-- ── 03 CALL QUALITY ── -->
-        <PanelSection :index="3" label="Call quality" class="pt-5" :class="MODULE" header-class="px-4 mb-1">
+        <!-- ── 04 CALL QUALITY ── -->
+        <PanelSection :index="4" label="Call quality" class="pt-5" :class="MODULE" header-class="px-4 mb-1">
           <div class="divide-y divide-seam-soft border-b border-seam-soft md:border-b-0">
             <!-- Video quality: segmented control. Pressing the active item would
                  deselect it, so only non-empty values are saved. -->
@@ -476,8 +434,8 @@ const MODULE = "md:overflow-hidden md:rounded-[6px] md:border md:border-seam md:
           </div>
         </PanelSection>
 
-        <!-- ── 04 ABOUT ── -->
-        <PanelSection :index="4" label="About" class="pt-5" :class="MODULE" header-class="px-4 mb-1">
+        <!-- ── 05 ABOUT ── -->
+        <PanelSection :index="5" label="About" class="pt-5" :class="MODULE" header-class="px-4 mb-1">
           <div class="divide-y divide-seam-soft border-b border-seam-soft md:border-b-0">
             <div class="flex items-center justify-between gap-3 px-4 py-3">
               <p class="label">Version</p>

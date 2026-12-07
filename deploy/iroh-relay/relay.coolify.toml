@@ -1,0 +1,5 @@
+# Minimal config for running behind Coolify/Traefik with `--dev` (plain HTTP on 3340).
+# Traefik terminates TLS; relay_urls enables Relay Protocol V3 (iroh-relay >= 1.6).
+# --dev ignores TLS fields; relay_urls is honoured without a [tls] block.
+relay_urls = ["https://iroh-relay.sanad.ink"]
+access = "everyone"

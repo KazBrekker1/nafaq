@@ -1145,6 +1145,11 @@ impl ConnectionManager {
         self.peers.lock().await.len()
     }
 
+    /// A call is set up or running (a relay switch would cut it).
+    pub async fn in_call(&self) -> bool {
+        self.active_call_secret().is_some() || self.peer_count().await > 0
+    }
+
     pub fn quality_profile_for_peers(count: usize) -> (u32, u32, u32, u32) {
         // Returns (bitrate_bps, fps, max_width, max_height)
         match count {
@@ -1182,7 +1187,7 @@ impl ConnectionManager {
         endpoint: &iroh::Endpoint,
         addr: iroh::EndpointAddr,
     ) -> Result<String> {
-        crate::node::validate_project_relay_addr(&addr)?;
+        crate::node::validate_relay_addr(&addr)?;
         self.connect_to_peer_with_timeout(endpoint, addr, CALL_DIAL_TIMEOUT)
             .await
     }
@@ -1217,7 +1222,7 @@ impl ConnectionManager {
         addr: iroh::EndpointAddr,
         timeout: Duration,
     ) -> Result<String> {
-        crate::node::validate_project_relay_addr(&addr)?;
+        crate::node::validate_relay_addr(&addr)?;
         let peer_id = addr.id.to_string();
 
         if self.call_peer_connected(&peer_id).await {
@@ -2637,8 +2642,56 @@ mod tests {
                 last_seen: 0,
                 source: crate::messages::ContactSource::Manual,
                 blocked: false,
+                relay_url: None,
+                relay_updated_at: None,
             })
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn relay_update_is_only_accepted_from_trusted_contacts() {
+        let (event_tx, mut events) = broadcast::channel::<Event>(64);
+        let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
+        let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
+        let mgr = test_manager(event_tx, audio_tx, video_tx);
+        let frame = |url: &str| {
+            serde_json::to_vec(&DmMessage::RelayUpdate { relay_url: url.into() }).unwrap()
+        };
+        // IP literals keep the public-host check DNS-free.
+        let custom = "https://8.8.8.8/";
+
+        let stranger = SecretKey::generate().public().to_string();
+        handle_dm_frame_payload(&mgr, &frame(custom), &stranger).await;
+        assert_eq!(mgr.storage().contact_relay_url(&stranger).unwrap(), None);
+        assert_eq!(mgr.storage().get_contact_trust(&stranger).unwrap(), None, "no contact row created");
+
+        let blocked = SecretKey::generate().public().to_string();
+        mgr.storage().set_contact_blocked(&blocked, true).unwrap();
+        handle_dm_frame_payload(&mgr, &frame(custom), &blocked).await;
+        assert_eq!(mgr.storage().contact_relay_url(&blocked).unwrap(), None);
+
+        let friend = SecretKey::generate().public().to_string();
+        trust(&mgr, &friend);
+        handle_dm_frame_payload(&mgr, &frame("https://127.0.0.1"), &friend).await;
+        assert_eq!(mgr.storage().contact_relay_url(&friend).unwrap(), None, "SSRF guard");
+
+        handle_dm_frame_payload(&mgr, &frame(custom), &friend).await;
+        assert_eq!(
+            mgr.storage().contact_relay_url(&friend).unwrap().as_deref(),
+            Some("https://8.8.8.8")
+        );
+        let event = crate::test_support::wait_for_event(&mut events, Duration::from_secs(1), |e| {
+            matches!(e, Event::ContactRelayUpdated { .. })
+        })
+        .await;
+        assert!(matches!(
+            event,
+            Some(Event::ContactRelayUpdated { peer_id, relay_url: Some(url), .. })
+                if peer_id == friend && url == "https://8.8.8.8"
+        ));
+
+        handle_dm_frame_payload(&mgr, &frame(node::RELAY_URL), &friend).await;
+        assert_eq!(mgr.storage().contact_relay_url(&friend).unwrap(), None, "back on the default relay");
     }
 
     /// Simulates a DM write timeout: the send stream is taken out of its
@@ -3049,15 +3102,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn foreign_relay_ticket_is_rejected_before_cache_or_dial() {
+    async fn private_relay_ticket_is_rejected_before_cache_or_dial() {
         let _net = crate::test_support::network_permit().await;
         let (event_tx, _) = broadcast::channel::<Event>(8);
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
         let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
         let manager = test_manager(event_tx, audio_tx, video_tx);
-        let foreign_relay = "https://foreign-relay.example".parse().unwrap();
+        let private_relay = "https://192.168.1.10".parse().unwrap();
         let addr =
-            EndpointAddr::from_parts(test_public_key(), [TransportAddr::Relay(foreign_relay)]);
+            EndpointAddr::from_parts(test_public_key(), [TransportAddr::Relay(private_relay)]);
         let peer_id = addr.id.to_string();
         let ticket = serialize_endpoint_addr(addr);
 
@@ -3066,7 +3119,7 @@ mod tests {
             .await;
         assert!(
             !manager.peer_tickets.lock().await.contains_key(&peer_id),
-            "foreign relay announce must not be cached"
+            "private relay announce must not be cached"
         );
 
         let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
@@ -3076,17 +3129,17 @@ mod tests {
         let err = manager
             .connect_to_peer_with_ticket(&endpoint, &ticket)
             .await
-            .expect_err("foreign relay ticket should be rejected before dialing");
+            .expect_err("private relay ticket should be rejected before dialing");
         assert!(err.to_string().contains("unsupported relay"));
         assert!(
             !manager.peer_tickets.lock().await.contains_key(&peer_id),
-            "foreign relay join ticket must not be cached"
+            "private relay join ticket must not be cached"
         );
         endpoint.close().await;
     }
 
     #[tokio::test]
-    async fn invalid_or_foreign_ticket_replay_does_not_replace_trusted_cache() {
+    async fn invalid_or_private_relay_ticket_replay_does_not_replace_trusted_cache() {
         let _net = crate::test_support::network_permit().await;
         let (event_tx, _) = broadcast::channel::<Event>(8);
         let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
@@ -3101,10 +3154,10 @@ mod tests {
         let trusted_ticket = serialize_endpoint_addr(trusted_addr);
         assert!(manager.upsert_peer_ticket(&peer_id, &trusted_ticket).await);
 
-        let foreign_relay = "https://foreign-relay.example".parse().unwrap();
+        let private_relay = "https://10.0.0.7".parse().unwrap();
         let foreign_addr = EndpointAddr::from_parts(
             peer_id.parse().unwrap(),
-            [TransportAddr::Relay(foreign_relay)],
+            [TransportAddr::Relay(private_relay)],
         );
         let foreign_ticket = serialize_endpoint_addr(foreign_addr);
 
@@ -3122,7 +3175,7 @@ mod tests {
         let foreign_err = manager
             .connect_to_peer_with_ticket(&endpoint, &foreign_ticket)
             .await
-            .expect_err("foreign relay replay must be rejected");
+            .expect_err("private relay replay must be rejected");
         assert!(foreign_err.to_string().contains("unsupported relay"));
         manager
             .connect_to_peer_with_ticket(&endpoint, "not-a-ticket")

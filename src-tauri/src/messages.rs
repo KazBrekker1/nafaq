@@ -11,6 +11,12 @@ pub struct Contact {
     /// contacts saved before trust states existed still deserialize.
     #[serde(default)]
     pub blocked: bool,
+    /// The contact's relay when it isn't the default one (learned from a
+    /// contact address / QR or a `RelayUpdate`).
+    #[serde(default)]
+    pub relay_url: Option<String>,
+    #[serde(default)]
+    pub relay_updated_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,6 +70,12 @@ pub enum DmMessage {
         id: String,
         reason: String,
     },
+    /// Sender → trusted contact: "reach me on this relay from now on".
+    /// Sent on every DM connect and when we switch relays; ignored from
+    /// non-contacts.
+    RelayUpdate {
+        relay_url: String,
+    },
 }
 
 // Wire-compat note (additive enum variants over serde_json):
@@ -84,7 +96,8 @@ pub enum DmMessage {
 // `FileReject` follows the same rule (0.10.x's `handle_dm_frame_payload`
 // already drops unparseable frames and keeps reading): an older sender just
 // never learns about the rejection, exactly as before, and an older receiver
-// never sends one.
+// never sends one. `RelayUpdate` too: an older peer just keeps dialing us
+// on the default relay.
 
 /// Stream type identifiers for binary frame protocol. 0x01 was a legacy
 /// uni-stream audio channel (audio travels as datagrams); don't reuse it.
@@ -207,6 +220,10 @@ pub enum Event {
         node_id: String,
         ticket_available: bool,
         message: Option<String>,
+        #[serde(default)]
+        is_custom_relay: bool,
+        #[serde(default)]
+        rtt_ms: Option<u32>,
     },
     TicketRefreshed {
         ticket: String,
@@ -280,6 +297,12 @@ pub enum Event {
     PresenceChanged {
         peer_id: String,
         online: bool,
+    },
+    /// A trusted contact told us its relay (`None` = the default relay).
+    ContactRelayUpdated {
+        peer_id: String,
+        relay_url: Option<String>,
+        updated_at: u64,
     },
     /// Outbound send-quality level (0 = full … 3 = most constrained).
     SendQualityChanged {
@@ -527,6 +550,19 @@ mod tests {
         let json = r#"{"node_id":"x","display_name":"y","added_at":1,"last_seen":2,"source":"manual"}"#;
         let contact: Contact = serde_json::from_str(json).unwrap();
         assert!(!contact.blocked);
+    }
+
+    #[test]
+    fn relay_update_round_trips() {
+        let json = serde_json::to_string(&DmMessage::RelayUpdate {
+            relay_url: "https://relay.example.com".into(),
+        })
+        .unwrap();
+        assert_eq!(json, r#"{"type":"relay_update","relay_url":"https://relay.example.com"}"#);
+        assert!(matches!(
+            serde_json::from_str::<DmMessage>(&json).unwrap(),
+            DmMessage::RelayUpdate { relay_url } if relay_url == "https://relay.example.com"
+        ));
     }
 
     #[test]

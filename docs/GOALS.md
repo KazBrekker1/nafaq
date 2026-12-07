@@ -34,9 +34,13 @@ If a persisted key is missing, corrupt, or unavailable, the app must not silentl
 
 ## Relay Goal
 
-For now Nafaq must use only the project-controlled relay at `https://iroh-relay.sanad.ink`. Do not fall back to the public/default n0 relay network unless that product decision is explicitly changed later.
+The project relay at `https://iroh-relay.sanad.ink` is the default. Nafaq never falls back silently to the public/default n0 relay network.
 
-Because there is no fallback relay, the app and deployment must treat relay health as a first-class dependency:
+Users may explicitly configure and switch to their own self-hosted HTTPS `iroh-relay` (`v1.6+`, Relay Protocol V3 required; public-host validation rejects private/loopback targets to prevent SSRF). See [SELF_HOSTING_RELAY.md](./SELF_HOSTING_RELAY.md).
+
+Peers on different relays reach each other through per-contact relay addresses (`nafaq:<id>@<host>`). Relay changes are applied only from trusted DMs and are never trusted from unaccepted message requests.
+
+Because there is no fallback relay, relay health is a first-class dependency:
 
 - The app should continuously monitor relay readiness.
 - Tickets should be created and announced only after relay-published addresses are available.
@@ -69,7 +73,7 @@ Group mesh formation should not poison peer tickets permanently. Stale tickets m
 
 ## Non-Goals
 
-- No default/public relay fallback for now.
+- No silent default/public relay fallback; custom relays are explicit user choices only.
 - No central signaling/rendezvous server.
 - No accounts or cloud identity.
 - No server-stored contact list.

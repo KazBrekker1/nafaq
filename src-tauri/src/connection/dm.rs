@@ -16,6 +16,8 @@ pub(super) const DM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) const MAX_DM_TEXT_BYTES: usize = 64 * 1024;
 /// Cap on a peer-supplied rejection reason echoed to the frontend.
 const MAX_FILE_REJECT_REASON_CHARS: usize = 200;
+/// Per-contact bound on announcing a relay switch (includes dialing).
+const RELAY_UPDATE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Where a peer stands with us, from the SQLite contacts table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +97,13 @@ pub(super) async fn handle_dm_frame_payload(manager: &ConnectionManager, data: &
         }
         DmMessage::FileReject { id, reason } => {
             manager.handle_file_reject(peer_id, id, reason);
+            return;
+        }
+        DmMessage::RelayUpdate { relay_url } => {
+            // Only contacts may redirect where we dial them.
+            if trust == PeerTrust::Trusted {
+                manager.handle_relay_update(peer_id, relay_url).await;
+            }
             return;
         }
         DmMessage::CallInvite { .. } | DmMessage::FileOffer { .. } if trust != PeerTrust::Trusted => {
@@ -905,7 +914,7 @@ impl ConnectionManager {
                 .parse()
                 .map_err(|_| anyhow::anyhow!("Invalid node ID: {node_id_str}"))?;
             let addr = iroh::EndpointAddr::new(node_public_key)
-                .with_relay_url(crate::node::RELAY_URL_PARSED.clone());
+                .with_relay_url(crate::relay_config::resolve_peer_relay(&self.storage, node_id_str));
 
             let endpoint = self
                 .endpoint
@@ -1368,6 +1377,83 @@ impl ConnectionManager {
                 reason: Some(reason),
             });
         }
+    }
+
+    /// Tells a trusted contact which relay to reach us on.
+    pub async fn send_relay_update(&self, peer_id: &str, relay_url: String) {
+        if self.peer_trust(peer_id) != PeerTrust::Trusted {
+            return;
+        }
+        let message = DmMessage::RelayUpdate { relay_url };
+        if let Err(e) = self.send_dm_frame_strict(peer_id, &message).await {
+            tracing::debug!("relay update to {peer_id} failed: {e}");
+        }
+    }
+
+    /// Announces `relay_url` to every DM-connected or presence-online
+    /// trusted contact, concurrently.
+    pub async fn broadcast_relay_update(&self, relay_url: &str) {
+        let mut peers: HashSet<String> = self.dm_peers.lock().await.keys().cloned().collect();
+        if let Some(presence) = self.presence.get() {
+            peers.extend(
+                presence
+                    .snapshot()
+                    .await
+                    .into_iter()
+                    .filter_map(|(id, online)| online.then_some(id)),
+            );
+        }
+        let message = DmMessage::RelayUpdate {
+            relay_url: relay_url.to_string(),
+        };
+        let sends = peers
+            .into_iter()
+            .filter(|peer_id| self.peer_trust(peer_id) == PeerTrust::Trusted)
+            .map(|peer_id| {
+                let message = &message;
+                async move {
+                    match tokio::time::timeout(RELAY_UPDATE_TIMEOUT, self.send_dm(&peer_id, message)).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => tracing::info!("relay update to {peer_id} failed: {e}"),
+                        Err(_) => tracing::info!("relay update to {peer_id} timed out"),
+                    }
+                }
+            });
+        futures_util::future::join_all(sends).await;
+    }
+
+    /// A trusted contact moved relays: validate, persist, re-point presence
+    /// dials and tell the UI.
+    pub(super) async fn handle_relay_update(&self, peer_id: &str, relay_url: &str) {
+        let url = match crate::relay_config::validate_public_relay_url(relay_url).await {
+            Ok(url) => url,
+            Err(e) => {
+                tracing::info!("Ignoring relay update from {peer_id}: {e}");
+                return;
+            }
+        };
+        let stored = (!crate::relay_config::is_default_relay(&url))
+            .then(|| crate::relay_config::display_url(&url));
+        if self.storage.contact_relay_url(peer_id).ok().flatten() == stored {
+            return;
+        }
+        let updated_at = crate::storage::Storage::now_ms();
+        match self.storage.update_contact_relay(peer_id, stored.as_deref(), updated_at) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => {
+                tracing::warn!("Failed to save relay for {peer_id}: {e}");
+                return;
+            }
+        }
+        if let (Some(presence), Ok(key)) = (self.presence.get(), peer_id.parse::<iroh::PublicKey>()) {
+            presence.set_peer_relay(key, url);
+        }
+        self.event_tx.send(Event::ContactRelayUpdated {
+            peer_id: peer_id.to_string(),
+            relay_url: stored,
+            updated_at,
+        });
     }
 
     #[cfg(test)]

@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { ref } from "vue";
 import { truncateNodeId } from "~/utils/format";
 import { onIdentityChanged } from "./useNodeRuntime";
 
@@ -10,6 +12,15 @@ export interface Contact {
   last_seen: number;
   source: "call" | "manual";
   blocked?: boolean;
+  /** The contact's own relay; null/absent = the default relay. */
+  relay_url?: string | null;
+  relay_updated_at?: number | null;
+}
+
+interface ContactRelayUpdatedPayload {
+  peer_id: string;
+  relay_url: string | null;
+  updated_at: number;
 }
 
 const contacts = ref<Contact[]>([]);
@@ -43,6 +54,19 @@ async function applyMutationResult(result: unknown) {
   }
 }
 
+// A trusted contact announced a relay change: patch it in place.
+let relayListener: Promise<unknown> | null = null;
+function listenForRelayUpdates() {
+  relayListener ??= listen<ContactRelayUpdatedPayload>("contact-relay-updated", ({ payload }) => {
+    contacts.value = contacts.value.map(c => c.node_id === payload.peer_id
+      ? { ...c, relay_url: payload.relay_url, relay_updated_at: payload.updated_at }
+      : c);
+  }).catch((e) => {
+    console.warn("[contacts] contact-relay-updated listener failed:", e);
+    relayListener = null;
+  });
+}
+
 // A new identity has its own contact book.
 onIdentityChanged(async () => {
   contacts.value = [];
@@ -72,6 +96,13 @@ export function useContacts() {
     await applyMutationResult(await invoke<Contact[] | null>("rename_contact", {
       nodeId,
       displayName: displayName.trim(),
+    }));
+  }
+
+  async function setRelay(nodeId: string, relayUrl: string | null) {
+    await applyMutationResult(await invoke<Contact[] | null>("set_contact_relay", {
+      nodeId,
+      relayUrl,
     }));
   }
 
@@ -111,12 +142,13 @@ export function useContacts() {
     return truncateNodeId(nodeId);
   }
 
+  listenForRelayUpdates();
   initialLoad ??= fetchContacts().then((ok) => {
     if (!ok) initialLoad = null;
   });
 
   return {
-    contacts, add, remove, rename, setBlocked, starFromCall,
+    contacts, add, remove, rename, setRelay, setBlocked, starFromCall,
     find, isContact, isBlocked, displayName, refresh: fetchContacts,
   };
 }

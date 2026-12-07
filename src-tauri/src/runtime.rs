@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -24,6 +24,7 @@ use crate::media_ws::MediaWsServer;
 use crate::messages::{AudioPacket, ControlAction, Event, RelayStatusKind, VideoPacket};
 use crate::presence::PresenceManager;
 use crate::protocol::{NafaqDmProtocol, NafaqProtocol};
+use crate::relay_config::{self, ActiveRelay, SavedRelay, SharedRelay};
 use crate::storage::Storage;
 use crate::{node, quality, relay};
 
@@ -37,6 +38,8 @@ pub struct NodeHandles {
     pub latest_ticket: Arc<Mutex<Option<String>>>,
     pub relay_status: Arc<Mutex<RelayStatusKind>>,
     pub relay_retry_notify: Arc<Notify>,
+    /// The relay the endpoint is homed on (hot-swapped by `switch_relay`).
+    pub relay: SharedRelay,
 }
 
 pub struct NodeRuntime {
@@ -65,10 +68,11 @@ impl NodeRuntime {
     /// Binds the endpoint (with a few retries — most bind failures are
     /// transient), wires the router and spawns the node's background tasks.
     pub async fn start(deps: &RuntimeDeps, secret_key: SecretKey) -> Result<Self> {
+        let active_relay = ActiveRelay::load(&deps.storage);
         let mut last_err = None;
         let mut nafaq_endpoint = None;
         for attempt in 1..=ENDPOINT_INIT_ATTEMPTS {
-            match node::create_endpoint_with_key(secret_key.clone()).await {
+            match node::create_endpoint_with_key(secret_key.clone(), active_relay.relay_config()).await {
                 Ok(ep) => {
                     nafaq_endpoint = Some(ep);
                     break;
@@ -108,6 +112,7 @@ impl NodeRuntime {
         let latest_ticket = Arc::new(Mutex::new(None));
         let relay_status = Arc::new(Mutex::new(RelayStatusKind::Starting));
         let relay_retry_notify = Arc::new(Notify::new());
+        let relay: SharedRelay = Arc::new(RwLock::new(active_relay));
 
         let conn_manager = Arc::new(ConnectionManager::new(
             bus.clone(),
@@ -124,6 +129,7 @@ impl NodeRuntime {
             secret_key.clone(),
             bus.clone(),
             address_lookup,
+            deps.storage.clone(),
         ));
         conn_manager.set_presence(presence.clone());
 
@@ -141,10 +147,12 @@ impl NodeRuntime {
                 conn_manager: conn_manager.clone(),
                 media_ws: deps.media_ws.clone(),
                 audio_codec: Some(deps.audio_codec.clone()),
+                relay: Some(relay.clone()),
             },
         ));
         tasks.push(tokio::spawn(relay::monitor_relay(
             endpoint.clone(),
+            relay.clone(),
             latest_ticket.clone(),
             relay_status.clone(),
             bus.clone(),
@@ -173,6 +181,7 @@ impl NodeRuntime {
                 latest_ticket,
                 relay_status,
                 relay_retry_notify,
+                relay,
             },
             router,
             tasks,
@@ -193,10 +202,43 @@ impl NodeRuntime {
     }
 }
 
+impl NodeHandles {
+    /// Hot-swaps the home relay without restarting the node. The new relay
+    /// joins the relay map first and connected contacts hear about it
+    /// before the old one is dropped, so nobody is left dialing a relay we
+    /// already left.
+    pub async fn switch_relay(&self, storage: &Storage, preset: &SavedRelay) -> Result<()> {
+        if self.conn_manager.in_call().await {
+            anyhow::bail!("Can't switch relays during a call");
+        }
+        let next = ActiveRelay::from_preset(preset)?;
+        let new_url = next.url.clone();
+        let old_url = relay_config::read_relay(&self.relay).url;
+        self.endpoint
+            .insert_relay(new_url.clone(), Arc::new(next.relay_config()))
+            .await;
+        // Published before the broadcast so a DM that connects meanwhile
+        // (dispatcher `DmConnected`) also announces the new relay.
+        *relay_config::write_relay(&self.relay) = next;
+        self.conn_manager
+            .broadcast_relay_update(&relay_config::display_url(&new_url))
+            .await;
+        if old_url != new_url {
+            self.endpoint.remove_relay(&old_url).await;
+        }
+        relay_config::set_active_relay_id(storage, &preset.id)?;
+        self.relay_retry_notify.notify_one();
+        tracing::info!("Switched relay to {}", relay_config::display_url(&new_url));
+        Ok(())
+    }
+}
+
 pub struct DispatcherDeps {
     pub conn_manager: Arc<ConnectionManager>,
     pub media_ws: Option<Arc<MediaWsServer>>,
     pub audio_codec: Option<Arc<AudioCodecState>>,
+    /// Announced to every trusted contact whose DM connects.
+    pub relay: Option<SharedRelay>,
 }
 
 /// Reacts to the internal (lossless) event channel: mesh announces, video
@@ -252,7 +294,16 @@ pub fn spawn_internal_dispatcher(
                     let conn = conn.clone();
                     tokio::spawn(async move { conn.send_self_announce_to_all(ticket).await });
                 }
-                Event::DmConnected { peer_id } | Event::PresenceChanged { peer_id, online: true } => {
+                Event::DmConnected { peer_id } => {
+                    if let Some(relay) = &deps.relay {
+                        let url = relay_config::display_url(&relay_config::read_relay(relay).url);
+                        let conn = conn.clone();
+                        let peer_id = peer_id.clone();
+                        tokio::spawn(async move { conn.send_relay_update(&peer_id, url).await });
+                    }
+                    conn.spawn_outbox_flush(peer_id);
+                }
+                Event::PresenceChanged { peer_id, online: true } => {
                     conn.spawn_outbox_flush(peer_id);
                 }
                 _ => {}

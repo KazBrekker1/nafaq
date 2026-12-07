@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { invoke } from "@tauri-apps/api/core";
 import type { DmMessage } from "~/composables/useDM";
-import { formatTime, truncateNodeId } from "~/utils/format";
+import { formatTime, relayHost, truncateNodeId } from "~/utils/format";
 
 const route = useRoute();
 const router = useRouter();
@@ -12,7 +12,10 @@ const {
   conversations, connectErrors, openConversation, reconnect, clearActiveConversation,
   sendText, retryMessage, sendFile, acceptFileOffer, rejectFileOffer, clearRequest,
 } = useDM();
-const { add: addContact, isContact: isSavedContact, isBlocked, setBlocked, displayName: resolveDisplayName } = useContacts();
+const {
+  add: addContact, setRelay: setContactRelay, find: findContact, isContact: isSavedContact, isBlocked, setBlocked, displayName: resolveDisplayName,
+} = useContacts();
+const { parseContactAddress } = useRelayConfig();
 const { isOnline } = usePresence();
 const { createCall, error: callError, state: callState, startWaitingForAnswer, terminateCall } = useCall();
 const { isWide } = useLayoutBreakpoints();
@@ -102,6 +105,43 @@ async function retryConnection() {
   }
 }
 
+// ── Reachability hint ─────────────────────────────────────
+// Only after a send or call to a contact actually failed: they may have
+// changed relays while you were both apart. Strangers' relays are never used.
+const callUnreachable = ref(false);
+const unreachable = computed(() => isContact.value && !blocked.value && (
+  callUnreachable.value
+  || !!connectErrors.value[peerId.value]
+  || messages.value.some(m => m.direction === "out" && m.status === "failed")
+));
+const contactRelayHost = computed(() => {
+  const url = findContact(peerId.value)?.relay_url;
+  return url ? relayHost(url) : "the Nafaq relay";
+});
+
+const relayScannerOpen = ref(false);
+async function updateRelayFromQr(scanned: string) {
+  const contact = findContact(peerId.value);
+  if (!contact) return;
+  try {
+    const { nodeId, relayUrl } = await parseContactAddress(scanned);
+    if (nodeId !== contact.node_id) {
+      toast.add({ title: "Different person", description: `That address isn't ${contact.display_name}'s.`, color: "error" });
+      return;
+    }
+    await setContactRelay(contact.node_id, relayUrl);
+    callUnreachable.value = false;
+    toast.add({
+      title: `Updated ${contact.display_name}'s relay`,
+      description: relayUrl ? relayHost(relayUrl) : "Nafaq relay (default)",
+      color: "success",
+    });
+    void reconnect(contact.node_id);
+  } catch (e) {
+    toast.add({ title: "Couldn't update relay", description: String(e), color: "error" });
+  }
+}
+
 // ── Files ─────────────────────────────────────────────────
 
 const attaching = ref(false);
@@ -165,6 +205,7 @@ async function initiateCall() {
     // closes the backend call session) and surface the failure.
     console.warn("[dm] Call invite delivery failed:", e);
     callError.value = "Could not deliver the call invite. Check the connection and try again.";
+    callUnreachable.value = true;
     callFailed(callError.value);
     await terminateCall({ navigate: false });
     return;
@@ -195,6 +236,7 @@ watch(peerId, (newId) => {
   // Runs when the param changes (/dm/A → /dm/B) and when the page unmounts.
   onWatcherCleanup(() => clearActiveConversation(newId));
   inputText.value = "";
+  callUnreachable.value = false;
   void openConversation(newId).then(scrollToBottom);
   void scrollToBottom();
   // "Call" buttons elsewhere link here with ?call=1 — start the call once and
@@ -279,7 +321,24 @@ watch(peerId, (newId) => {
         <span>NOT IN YOUR CONTACTS · CALLS AND FILES FROM THEM ARE BLOCKED UNTIL YOU ADD THEM</span>
       </div>
       <div
-        v-if="!blocked && connectErrors[peerId]"
+        v-if="unreachable"
+        class="shrink-0 border-b border-seam bg-panel px-4 py-2.5"
+        role="status"
+      >
+        <p class="flex items-center gap-2 font-mono text-[10px] font-bold tracking-[0.14em] text-warning">
+          <StatusLed color="warning" />
+          <span class="truncate uppercase">Couldn't reach {{ contactName }} via {{ contactRelayHost }}</span>
+        </p>
+        <p class="mt-1 text-[12px] text-muted">
+          Messages stay queued while they're offline. If they changed relays while you were both apart, scan their new address QR.
+        </p>
+        <div class="mt-2 flex gap-2">
+          <UButton size="xs" color="neutral" label="Retry" :loading="retryingConnection" @click="retryConnection" />
+          <UButton size="xs" color="neutral" icon="i-lucide-qr-code" label="Update via QR" @click="relayScannerOpen = true" />
+        </div>
+      </div>
+      <div
+        v-else-if="!blocked && connectErrors[peerId]"
         class="flex min-h-[44px] shrink-0 items-center gap-2.5 border-b border-seam bg-panel px-4 py-1.5 font-mono text-[10px] font-bold tracking-[0.14em] text-warning"
         role="status"
       >
@@ -401,5 +460,6 @@ watch(peerId, (newId) => {
       </form>
 
     </div>
+    <QrScanner v-model:open="relayScannerOpen" @scan="updateRelayFromQr" />
   </div>
 </template>
