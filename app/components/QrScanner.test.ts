@@ -1,9 +1,9 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { defineComponent, h, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { defineComponent, h, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from "vue";
 
 // Nuxt auto-imports used by QrScanner.vue
-Object.assign(globalThis, { nextTick, onBeforeUnmount, ref, watch });
+Object.assign(globalThis, { nextTick, onBeforeUnmount, ref, useTemplateRef, watch });
 
 const scannerMocks = vi.hoisted(() => {
   const instances: Array<{

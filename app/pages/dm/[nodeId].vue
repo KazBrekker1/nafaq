@@ -188,9 +188,10 @@ const { height: viewportHeight, offsetTop: viewportOffset, keyboardOpen } = useV
 // The page instance is reused for /dm/A → /dm/B, so everything keys off the
 // route param, not onMounted.
 
-watch(peerId, (newId, oldId) => {
-  if (oldId) clearActiveConversation(oldId);
+watch(peerId, (newId) => {
   if (!newId) return;
+  // Runs when the param changes (/dm/A → /dm/B) and when the page unmounts.
+  onWatcherCleanup(() => clearActiveConversation(newId));
   inputText.value = "";
   void openConversation(newId).then(scrollToBottom);
   void scrollToBottom();
@@ -201,10 +202,6 @@ watch(peerId, (newId, oldId) => {
     void initiateCall();
   }
 }, { immediate: true });
-
-onUnmounted(() => {
-  clearActiveConversation(peerId.value);
-});
 </script>
 
 <template>

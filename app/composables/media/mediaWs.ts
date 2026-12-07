@@ -1,4 +1,4 @@
-import { invokePromise } from "./shared";
+import { invoke } from "@tauri-apps/api/core";
 import { decodeServerMessage, encodeReceiveMode, type ServerMessage } from "./wsFraming";
 
 // One shared localhost binary WebSocket per call session, carrying all media
@@ -37,7 +37,7 @@ let keyframeRequestHandler: (() => void) | null = null;
 const openListeners = new Set<() => void>();
 
 function getInfo() {
-  infoPromise ??= invokePromise.then((invoke) => invoke<MediaWsInfo>("get_media_ws_info"));
+  infoPromise ??= invoke<MediaWsInfo>("get_media_ws_info");
   return infoPromise;
 }
 

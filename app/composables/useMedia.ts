@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { readonly, ref, shallowRef, watch, type Ref } from "vue";
 import {
   captureMicLevel,
@@ -345,7 +346,6 @@ export function useMedia() {
     try {
       const { peers } = useCall();
       if (!peers.value.length) return;
-      const { invoke } = await import("@tauri-apps/api/core");
       for (const p of peers.value) {
         invoke("send_control", { peerId: p, action }).catch(() => {});
       }

@@ -43,11 +43,10 @@ const toast = useToast();
 function onVisibilityChange() {
   void setAppForeground(!document.hidden);
 }
+useEventListener(document, "visibilitychange", onVisibilityChange);
 onMounted(() => {
-  document.addEventListener("visibilitychange", onVisibilityChange);
   if (document.hidden) onVisibilityChange();
 });
-onBeforeUnmount(() => document.removeEventListener("visibilitychange", onVisibilityChange));
 
 watch(missedCall, (missed) => {
   if (missed) {

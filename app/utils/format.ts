@@ -6,7 +6,8 @@ export function formatTime(ts: number): string {
 }
 
 // Compact list timestamp: "now", "5m", "14:32" (under a day), else "Mar 4".
-// Pass `now` from useNow({ interval: 60_000 }) so rendered values advance.
+// Pass `now` from useNow({ scheduler: (cb) => useIntervalFn(cb, 60_000) }) so
+// rendered values advance (VueUse 15 removed `interval`; the default is rAF).
 export function formatRelativeTime(ts: number, now: number): string {
   const diffMins = Math.floor((now - ts) / 60_000);
   if (diffMins < 1) return "now";

@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { sendQualityForLevel } from "~/utils/sendQuality";
 import {
   activeSpeaker,
@@ -44,7 +45,6 @@ import {
   bumpReceiveRun,
   currentReceiveRun,
   ensureReceiveRun,
-  invokePromise,
   listenForRun,
   peerMediaStates,
   requestKeyframe,
@@ -127,7 +127,6 @@ export function useMediaTransport() {
     // Events only report changes; pick up the profile already in effect
     // (e.g. joining a call that already has 3+ peers) before codecs init.
     const eventsBeforeFetch = qualityProfileEvents;
-    const invoke = await invokePromise;
     const current = await invoke<QualityProfilePayload>("get_quality_profile").catch((e) => {
       console.warn("[transport] get_quality_profile failed:", e);
       return null;
@@ -203,7 +202,6 @@ export function useMediaTransport() {
     // decoders above are separate, and without this the backend maps leak
     // across calls.
     try {
-      const invoke = await invokePromise;
       await invoke("destroy_codecs");
     } catch (e) {
       console.warn("[transport] destroy_codecs failed:", e);
@@ -225,7 +223,6 @@ export function useMediaTransport() {
     state.videoPaused = paused;
     // Deltas were dropped while paused: resume from a fresh keyframe.
     if (!paused) resyncPeerVideo(peerId);
-    const invoke = await invokePromise;
     await invoke("send_control", {
       peerId,
       action: {

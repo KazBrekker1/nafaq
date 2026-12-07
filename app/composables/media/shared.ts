@@ -1,10 +1,9 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { PlayoutReport } from "~/utils/jitterBuffer";
 
 // State and helpers shared by the media transport modules (audio playback,
 // video receive, receive bridge, capture). useMediaTransport orchestrates them.
-
-export const corePromise = import("@tauri-apps/api/core");
-export const invokePromise = corePromise.then((m) => m.invoke);
 
 export const isAndroid = /android/i.test(navigator.userAgent);
 
@@ -53,7 +52,6 @@ export function ensureCaptureRun(token: number) {
 // listen() for a receive run: a listener that resolves after stop() is
 // unregistered on the spot instead of leaking into the next call.
 export async function listenForRun<T>(token: number, event: string, handler: (event: { payload: T }) => void) {
-  const { listen } = await import("@tauri-apps/api/event");
   const unlisten = await listen<T>(event, handler);
   if (token !== receiveRunToken) {
     unlisten();
@@ -139,7 +137,6 @@ export function peerStateIfInCall(peerId: string): PeerMediaState | null {
 }
 
 async function sendControl(peerId: string, action: Record<string, unknown>) {
-  const invoke = await invokePromise;
   await invoke("send_control", { peerId, action });
 }
 

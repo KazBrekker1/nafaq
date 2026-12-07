@@ -2,8 +2,7 @@ export default defineNuxtConfig({
   ssr: false,
   modules: ["@nuxt/ui", "@vueuse/nuxt"],
   devtools: { enabled: false },
-  future: { compatibilityVersion: 4 },
-  compatibilityDate: "2025-07-01",
+  compatibilityDate: "2026-11-01",
 
   runtimeConfig: {
     public: {
@@ -46,7 +45,10 @@ export default defineNuxtConfig({
     envPrefix: ["VITE_", "TAURI_"],
     server: {
       strictPort: true,
-      hmr: {
+      // Vite 8 moved the HMR socket options from `server.hmr.*` to `server.ws.*`.
+      // Pin the client to the dev host/port so the Android WebView reaches HMR
+      // over the LAN (TAURI_DEV_HOST); Nuxt attaches the socket to its listener.
+      ws: {
         protocol: "ws",
         host: process.env.TAURI_DEV_HOST || "localhost",
         port: 3001,

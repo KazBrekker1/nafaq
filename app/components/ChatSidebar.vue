@@ -10,7 +10,7 @@ const { messages, displayName = "", peerNames = {} } = defineProps<{
 const emit = defineEmits<{ send: [text: string]; close: [] }>();
 
 const input = ref("");
-const messagesEl = ref<HTMLElement | null>(null);
+const messagesEl = useTemplateRef<HTMLElement>("messages");
 
 function submit() {
   const text = input.value.trim();
@@ -53,7 +53,7 @@ const { height: viewportHeight, keyboardOpen } = useVisualViewport("100dvh");
       />
     </div>
 
-    <div ref="messagesEl" class="flex-1 overflow-y-auto">
+    <div ref="messages" class="flex-1 overflow-y-auto">
       <div v-for="msg in messages" :key="msg.id"
         class="border-b border-neutral-800 px-5 py-3"
         :class="msg.sender === 'you' ? 'bg-neutral-900' : ''">

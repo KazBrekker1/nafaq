@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { invoke } from "@tauri-apps/api/core";
+
 // Display name, saved persistently by default: debounced while typing and
 // flushed on blur / unmount. useCall loads it at startup (get_pinned_name).
 const model = defineModel<string>({ required: true });
@@ -8,12 +10,10 @@ const { namePinned } = useCall();
 const toast = useToast();
 const saved = ref(false);
 
-let persistTimer: ReturnType<typeof setTimeout> | undefined;
 let pendingName: string | null = null;
 
 async function persist(name: string) {
   try {
-    const { invoke } = await import("@tauri-apps/api/core");
     await invoke("set_pinned_name", { name: name.trim(), pinned: true });
     namePinned.value = true;
     saved.value = true;
@@ -23,7 +23,6 @@ async function persist(name: string) {
 }
 
 function flushPersist() {
-  clearTimeout(persistTimer);
   if (pendingName === null) return;
   const name = pendingName;
   pendingName = null;
@@ -62,8 +61,10 @@ watch(() => model.value, (name) => {
   if (!userEdited) return;
   saved.value = false;
   pendingName = name;
-  clearTimeout(persistTimer);
-  persistTimer = setTimeout(flushPersist, 600);
+  // Debounce: the next keystroke (or unmount) cancels this pending save; an
+  // early flush (blur / unmount) leaves pendingName null so a stray fire no-ops.
+  const timer = setTimeout(flushPersist, 600);
+  onWatcherCleanup(() => clearTimeout(timer));
 });
 
 // Flush rather than drop: leaving the page within the debounce window must

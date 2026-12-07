@@ -4,7 +4,7 @@ import QrScanner from "qr-scanner";
 const open = defineModel<boolean>("open", { required: true });
 const emit = defineEmits<{ scan: [ticket: string] }>();
 
-const videoRef = ref<HTMLVideoElement | null>(null);
+const videoRef = useTemplateRef<HTMLVideoElement>("video");
 // Must NOT be wrapped in Vue's reactive `ref()`: Vue proxies plain class
 // instances, which broke `scanner.value !== instance` and immediately destroyed
 // the camera stream right after start().
@@ -119,7 +119,7 @@ onBeforeUnmount(stopScanner);
           <UIcon name="i-heroicons-camera" class="text-2xl text-dimmed" />
           <p class="text-xs text-muted">Opening camera...</p>
         </div>
-        <video ref="videoRef" playsinline muted autoplay class="h-full w-full object-cover" />
+        <video ref="video" playsinline muted autoplay class="h-full w-full object-cover" />
       </div>
     </template>
 

@@ -15,7 +15,7 @@ const {
   downloadProgress, progressKnown, startUpdateChecks, shouldPromptFor, dismissUpdate,
 } = useAppUpdate();
 const showUpdateModal = ref(false);
-const now = useNow({ interval: 60_000 });
+const now = useNow({ scheduler: (cb) => useIntervalFn(cb, 60_000) });
 
 function openUpdateModal() {
   showUpdateModal.value = true;

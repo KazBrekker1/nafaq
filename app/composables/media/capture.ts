@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { ref } from "vue";
 import { fitCaptureDimensions } from "~/utils/sendQuality";
 import { CAPTURE_PROCESSOR_NAME, captureWorkletSource, type CaptureFrameMessage } from "./captureWorklet";
@@ -23,7 +24,6 @@ import {
   currentCaptureRun,
   currentPeerCount,
   ensureCaptureRun,
-  invokePromise,
   keepContextRunning,
   micLevelFromRms,
   resumeWithTimeout,
@@ -379,7 +379,6 @@ function closeWebEncoder() {
 async function ensureRustVideoEncoder() {
   if (rustVideoEncoderSized) return;
   rustVideoEncoderSized = true;
-  const invoke = await invokePromise;
   await invoke("reinit_video_encoder_with_config", {
     width: currentWidth,
     height: currentHeight,
@@ -401,7 +400,6 @@ async function setCaptureDimensions(width: number, height: number) {
   // WebCodecs reconfigures on the next frame; a placeholder Rust encoder is
   // sized when (if ever) the RGBA path needs it.
   if (webEncoder || !rustVideoEncoderSized) return;
-  const invoke = await invokePromise;
   // Keeps the encoder's bitrate/fps profile; only the resolution changes.
   await invoke("reinit_video_encoder", { width, height }).catch((e) => {
     console.warn("[transport] reinit_video_encoder failed:", e);
@@ -483,7 +481,6 @@ function onCaptureFrame(token: number, message: CaptureFrameMessage) {
 // ── Capture lifecycle ───────────────────────────────────────────────
 
 export async function initCodecs(stream?: MediaStream | null) {
-  const invoke = await invokePromise;
   refreshBaseProfile(); // settings may have changed since the last call
   const { width, height } = resolveCaptureDimensions(stream);
   currentWidth = width;
@@ -648,7 +645,6 @@ export async function applyCaptureProfile({ rebuildEncoder }: { rebuildEncoder: 
   currentWidth = width;
   currentHeight = height;
   forceKeyframe = true;
-  const invoke = await invokePromise;
   await invoke("reinit_video_encoder_with_config", {
     width,
     height,

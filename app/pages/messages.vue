@@ -5,7 +5,7 @@ import { formatRelativeTime, truncateNodeId } from "~/utils/format";
 const { conversationList, deleteConversation, clearRequest } = useDM();
 const { displayName, isContact, isBlocked, add: addContact, setBlocked } = useContacts();
 const toast = useToast();
-const now = useNow({ interval: 60_000 });
+const now = useNow({ scheduler: (cb) => useIntervalFn(cb, 60_000) });
 
 // A conversation stays a request until its sender is saved as a contact.
 const chats = computed(() => conversationList.value.filter(c => !isBlocked(c.peerId) && (!c.isRequest || isContact(c.peerId))));

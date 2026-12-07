@@ -1,3 +1,5 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useNodeRuntime, type RelayStatus } from "./useNodeRuntime";
 
 export type CallState = "idle" | "creating" | "waiting" | "ringing" | "joining" | "connected";
@@ -62,7 +64,6 @@ function callerName(pid: string) {
 // not only once the Settings page (NameInput) happens to mount.
 async function loadPinnedName() {
   try {
-    const { invoke } = await import("@tauri-apps/api/core");
     const saved = await invoke<string | null>("get_pinned_name");
     if (saved && !displayName.value) displayName.value = saved;
     // A pinned empty name is still pinned.
@@ -99,7 +100,6 @@ async function joinCall(t: string) {
   ticket.value = t;
   callConnectionProgress.value = "connecting";
   try {
-    const { invoke } = await import("@tauri-apps/api/core");
     callConnectionProgress.value = "securing";
     await invoke("join_call", { ticket: t });
     joinedTicket.value = t;
@@ -141,7 +141,6 @@ async function cancelPendingCall({
   invitedPeerId.value = null;
   if (notifyPeer && target) {
     try {
-      const { invoke } = await import("@tauri-apps/api/core");
       await invoke("cancel_call", { peerId: target });
     } catch (e) {
       console.warn("[call] cancel_call failed:", e);
@@ -156,7 +155,6 @@ async function cancelPendingCall({
 // handling (or not needing) the redirect themselves.
 async function terminateCall({ navigate = true }: { navigate?: boolean } = {}) {
   try {
-    const { invoke } = await import("@tauri-apps/api/core");
     // Per-peer: one failed end_call must not leave the remaining peers'
     // backend sessions orphaned.
     for (const p of peers.value) {
@@ -221,7 +219,6 @@ async function acceptInvite() {
 async function retryConnection(): Promise<void> {
   const t = joinedTicket.value;
   if (!t) throw new Error("Nothing to re-dial: you started this call");
-  const { invoke } = await import("@tauri-apps/api/core");
   await invoke("join_call", { ticket: t });
 }
 
@@ -230,7 +227,6 @@ async function retryConnection(): Promise<void> {
 // address plus the same secret; falls back to the ticket we hold.
 async function getInviteTicket(): Promise<string | null> {
   try {
-    const { invoke } = await import("@tauri-apps/api/core");
     const t = await invoke<string>("create_call");
     if (t) return t;
   } catch (e) {
@@ -247,7 +243,6 @@ async function inviteToCall(targetPeerId: string): Promise<void> {
   }
   const t = await getInviteTicket();
   if (!t) throw new Error("Call ticket unavailable");
-  const { invoke } = await import("@tauri-apps/api/core");
   await invoke("send_dm", { peerId: targetPeerId, message: { type: "call_invite", ticket: t } });
 }
 
@@ -261,7 +256,6 @@ async function declineInvite() {
   incomingInvite.value = null;
   callConnectionProgress.value = "idle";
   try {
-    const { invoke } = await import("@tauri-apps/api/core");
     await invoke("send_call_decline", { peerId: callerPeerId });
   } catch (e) {
     console.warn("[call] failed to send decline:", e);
@@ -316,7 +310,6 @@ export function useCall() {
     }
 
     try {
-      const { invoke } = await import("@tauri-apps/api/core");
       // Always go through create_call even when a ticket is already cached:
       // it's what opens the backend's inbound call gate for this session.
       const t = await invoke<string>("create_call");
@@ -377,8 +370,6 @@ async function initCallListeners() {
   // Listeners first, node snapshot after: an invite or peer-connected emitted
   // during startup must not be dropped while get_node_info is in flight.
   try {
-    const { invoke } = await import("@tauri-apps/api/core");
-    const { listen } = await import("@tauri-apps/api/event");
 
     callUnlisteners.push(await listen<any>("peer-connected", async (event) => {
       const data = event.payload;

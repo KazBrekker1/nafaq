@@ -1,4 +1,6 @@
 <script setup lang="ts">
+// Mic / camera / chat are pressed-state toggles (UToggle → aria-pressed):
+// pressed = muted / camera off / chat open. The parent owns the state.
 import type { MediaDevice } from "~/composables/useMedia";
 
 import type { DropdownMenuItem } from "@nuxt/ui";
@@ -65,14 +67,16 @@ const routeItems = computed<DropdownMenuItem[]>(() =>
     <!-- Mic group: toggle + device picker -->
     <UFieldGroup>
       <UTooltip text="Toggle mic" :kbds="['M']">
-        <UButton
+        <UToggle
+          :model-value="audioMuted"
           :icon="audioMuted ? 'i-lucide-mic-off' : 'i-heroicons-microphone'"
-          :color="audioMuted ? 'error' : 'neutral'"
-          :variant="audioMuted ? 'solid' : 'subtle'"
+          variant="subtle"
+          active-color="error"
+          active-variant="solid"
           size="xl"
           class="size-[48px]"
-          :aria-label="audioMuted ? 'Unmute microphone' : 'Mute microphone'"
-          @click="emit('toggleAudio')"
+          aria-label="Mute microphone"
+          @update:model-value="emit('toggleAudio')"
         />
       </UTooltip>
 
@@ -90,14 +94,16 @@ const routeItems = computed<DropdownMenuItem[]>(() =>
     <!-- Camera group: toggle + device picker -->
     <UFieldGroup>
       <UTooltip text="Toggle camera" :kbds="['V']">
-        <UButton
+        <UToggle
+          :model-value="videoMuted"
           :icon="videoMuted ? 'i-heroicons-video-camera-slash' : 'i-heroicons-video-camera'"
-          :color="videoMuted ? 'error' : 'neutral'"
-          :variant="videoMuted ? 'solid' : 'subtle'"
+          variant="subtle"
+          active-color="error"
+          active-variant="solid"
           size="xl"
           class="size-[48px]"
-          :aria-label="videoMuted ? 'Turn camera on' : 'Turn camera off'"
-          @click="emit('toggleVideo')"
+          aria-label="Turn camera off"
+          @update:model-value="emit('toggleVideo')"
         />
       </UTooltip>
 
@@ -136,14 +142,16 @@ const routeItems = computed<DropdownMenuItem[]>(() =>
     <!-- Chat toggle -->
     <UTooltip text="Toggle chat" :kbds="['C']">
       <div class="relative">
-        <UButton
+        <UToggle
+          :model-value="chatOpen"
           icon="i-heroicons-chat-bubble-left"
-          :color="chatOpen ? 'primary' : 'neutral'"
-          :variant="chatOpen ? 'solid' : 'subtle'"
+          variant="subtle"
+          active-color="primary"
+          active-variant="solid"
           size="xl"
           class="size-[48px]"
-          aria-label="Toggle chat"
-          @click="emit('toggleChat')"
+          aria-label="Chat"
+          @update:model-value="emit('toggleChat')"
         />
         <span v-if="unreadCount > 0 && !chatOpen" class="pointer-events-none absolute -top-1 -right-1 size-3 rounded-full bg-primary" />
       </div>

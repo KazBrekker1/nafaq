@@ -89,9 +89,13 @@ function onExport() {
 
 function onImport() {
   if (!importValid.value) return;
+  // Decrypting (Argon2) and restarting the node takes a moment: show progress
+  // in a toast; a failure is reported inline in the panel by runIdentityAction.
   void runIdentityAction(async () => {
-    await importIdentityBackup(importBackup.value, importPassphrase.value);
-    toast.add({ title: "Identity restored from backup", color: "success" });
+    await toast.promise(importIdentityBackup(importBackup.value, importPassphrase.value), {
+      loading: "Restoring identity…",
+      success: { title: "Identity restored from backup", color: "success" },
+    });
     openIdentityPanel("none");
   });
 }
@@ -99,8 +103,10 @@ function onImport() {
 function onReset() {
   if (!resetValid.value) return;
   void runIdentityAction(async () => {
-    await resetIdentity();
-    toast.add({ title: "New identity created", color: "success" });
+    await toast.promise(resetIdentity(), {
+      loading: "Creating new identity…",
+      success: { title: "New identity created", color: "success" },
+    });
     openIdentityPanel("none");
   });
 }
@@ -373,14 +379,22 @@ onMounted(loadDevices);
           <p class="label">CALL QUALITY</p>
         </div>
 
-        <!-- Video Quality -->
-        <SettingSelect
-          class="px-6 sm:px-8 py-5 border-b border-muted"
-          :label="qualityField.label"
-          :options="qualityField.options"
-          :model-value="settings.videoQuality"
-          @update:model-value="onSelect(qualityField, $event)"
-        />
+        <!-- Video Quality: segmented control. Pressing the active item would
+             deselect it, so only non-empty values are saved. -->
+        <div class="px-6 sm:px-8 py-5 border-b border-muted">
+          <p id="video-quality-label" class="label mb-2">{{ qualityField.label }}</p>
+          <UToggleGroup
+            :model-value="settings.videoQuality"
+            :items="qualityField.options"
+            attached
+            variant="subtle"
+            active-variant="solid"
+            aria-labelledby="video-quality-label"
+            class="flex w-full"
+            :ui="{ item: 'flex-1 justify-center' }"
+            @update:model-value="(value) => typeof value === 'string' && value && onSelect(qualityField, value)"
+          />
+        </div>
 
         <!-- Data Saver -->
         <div class="px-6 sm:px-8 py-5">

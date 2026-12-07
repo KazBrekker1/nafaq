@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useMediaQuery, useWakeLock } from "@vueuse/core";
+import { useEventListener, useIntervalFn, useMediaQuery, useWakeLock } from "@vueuse/core";
 import { platform } from "@tauri-apps/plugin-os";
 import { useNodeRuntime } from "~/composables/useNodeRuntime";
 import type { AndroidAudioRoute } from "~/composables/useMedia";
@@ -64,13 +64,22 @@ const shareModalOpen = ref(false);
 const inviteModalOpen = ref(false);
 const unreadCount = ref(0);
 const callDuration = ref("0:00");
-const localVideoEl = ref<HTMLVideoElement | null>(null);
-const lobbyVideoEl = ref<HTMLVideoElement | null>(null);
-const fullscreenTarget = ref<HTMLElement | null>(null);
+const localVideoEl = useTemplateRef<HTMLVideoElement>("local-video");
+const lobbyVideoEl = useTemplateRef<HTMLVideoElement>("lobby-video");
+const fullscreenTarget = useTemplateRef<HTMLElement>("fullscreen-target");
 const isFullscreen = ref(false);
 const selfViewCollapsed = ref(false);
-let durationInterval: ReturnType<typeof setInterval> | null = null;
 let cleaned = false;
+
+// Call timer: started once the media pipeline is up, paused by cleanup() and
+// disposed with the page.
+let callStartedAt = 0;
+const { resume: startDurationTimer, pause: stopDurationTimer } = useIntervalFn(() => {
+  const elapsed = Math.floor((Date.now() - callStartedAt) / 1000);
+  const mins = Math.floor(elapsed / 60);
+  const secs = elapsed % 60;
+  callDuration.value = `${mins}:${secs.toString().padStart(2, "0")}`;
+}, 1000, { immediate: false });
 
 const isLobby = computed(() => call.state.value !== "connected");
 
@@ -109,7 +118,7 @@ const gridStyle = computed(() => ({
 async function cleanup() {
   if (cleaned) return;
   cleaned = true;
-  if (durationInterval) { clearInterval(durationInterval); durationInterval = null; }
+  stopDurationTimer();
   media.stopAndroidCallMode();
   await transport.stop();
   media.stopPreview();
@@ -214,7 +223,7 @@ async function runConnectedPipeline() {
   // transport after cleanup would leak it with no owner to stop it.
   if (cleaned) return;
 
-  if (durationInterval) { clearInterval(durationInterval); durationInterval = null; }
+  stopDurationTimer();
   videoVisibilityObserver?.disconnect();
 
   videoVisibilityObserver = new IntersectionObserver((entries) => {
@@ -247,13 +256,8 @@ async function runConnectedPipeline() {
     await transport.startSending(media.localStream.value);
   }
 
-  const startTime = Date.now();
-  durationInterval = setInterval(() => {
-    const elapsed = Math.floor((Date.now() - startTime) / 1000);
-    const mins = Math.floor(elapsed / 60);
-    const secs = elapsed % 60;
-    callDuration.value = `${mins}:${secs.toString().padStart(2, "0")}`;
-  }, 1000);
+  callStartedAt = Date.now();
+  startDurationTimer();
 }
 
 // ── Mount: redirect if no reason to be here, start camera preview ────
@@ -264,8 +268,6 @@ onMounted(async () => {
   }
 
   requestWakeLock("screen").catch(() => {});
-  document.addEventListener("fullscreenchange", onFullscreenChange);
-  document.addEventListener("visibilitychange", onVisibilityChange);
 
   // Start camera preview for lobby (or active call)
   if (!media.localStream.value) await media.startPreview();
@@ -294,6 +296,10 @@ function onVisibilityChange() {
     media.refreshAndroidAudioState();
   }
 }
+
+// Removed automatically when the page unmounts.
+useEventListener(document, "fullscreenchange", onFullscreenChange);
+useEventListener(document, "visibilitychange", onVisibilityChange);
 
 // ── Leaving /call always means leaving the call — no confirmation prompt,
 // the decision is unambiguous. Torn down before navigation resolves so the
@@ -398,8 +404,6 @@ onUnmounted(async () => {
   releaseWakeLock();
   videoVisibilityObserver?.disconnect();
   videoVisibilityObserver = null;
-  document.removeEventListener("fullscreenchange", onFullscreenChange);
-  document.removeEventListener("visibilitychange", onVisibilityChange);
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 
   await cleanup();
@@ -464,7 +468,7 @@ async function flipCamera() {
 
           <!-- Camera preview -->
           <div class="relative w-full max-w-md aspect-video bg-black border-2 border-(--ui-border-accented) overflow-hidden">
-            <video ref="lobbyVideoEl" autoplay muted playsinline class="w-full h-full object-contain bg-black" />
+            <video ref="lobby-video" autoplay muted playsinline class="w-full h-full object-contain bg-black" />
             <div v-if="!media.localStream.value" class="absolute inset-0 flex flex-col items-center justify-center bg-black gap-2">
               <UIcon name="i-heroicons-video-camera" class="text-2xl text-dimmed" />
               <p class="text-muted text-xs">
@@ -476,26 +480,30 @@ async function flipCamera() {
 
           <!-- Mic / camera toggles + VU meter -->
           <div class="flex items-center gap-4">
-            <UButton
+            <UToggle
+              :model-value="media.audioMuted.value"
               :icon="media.audioMuted.value ? 'i-lucide-mic-off' : 'i-heroicons-microphone'"
-              :color="media.audioMuted.value ? 'error' : 'neutral'"
-              :variant="media.audioMuted.value ? 'solid' : 'subtle'"
+              variant="subtle"
+              active-color="error"
+              active-variant="solid"
               size="xl"
               class="size-[48px]"
-              :aria-label="media.audioMuted.value ? 'Unmute microphone' : 'Mute microphone'"
-              @click="media.toggleAudio()"
+              aria-label="Mute microphone"
+              @update:model-value="media.toggleAudio()"
             />
             <div class="h-2 w-24 sm:w-32 bg-accented">
               <div class="h-full bg-primary transition-all duration-75" :style="{ width: `${media.micLevel.value * 100}%` }" />
             </div>
-            <UButton
+            <UToggle
+              :model-value="media.videoMuted.value"
               :icon="media.videoMuted.value ? 'i-heroicons-video-camera-slash' : 'i-heroicons-video-camera'"
-              :color="media.videoMuted.value ? 'error' : 'neutral'"
-              :variant="media.videoMuted.value ? 'solid' : 'subtle'"
+              variant="subtle"
+              active-color="error"
+              active-variant="solid"
               size="xl"
               class="size-[48px]"
-              :aria-label="media.videoMuted.value ? 'Turn camera on' : 'Turn camera off'"
-              @click="media.toggleVideo()"
+              aria-label="Turn camera off"
+              @update:model-value="media.toggleVideo()"
             />
             <UButton
               v-if="isMobile || media.cameras.value.length >= 2"
@@ -542,7 +550,7 @@ async function flipCamera() {
     <!-- ═══════════════════ ACTIVE CALL VIEW ═══════════════════ -->
     <template v-else>
       <!-- Fullscreen target: top bar, tiles and controls together. -->
-      <div ref="fullscreenTarget" class="flex-1 min-w-0 bg-black relative flex flex-col">
+      <div ref="fullscreen-target" class="flex-1 min-w-0 bg-black relative flex flex-col">
         <!-- Last peer left prompt -->
         <div
           v-if="call.allPeersLeft.value"
@@ -679,7 +687,7 @@ async function flipCamera() {
             <div v-if="!media.localStream.value" class="absolute inset-0 flex items-center justify-center bg-black">
               <UIcon name="i-heroicons-video-camera" class="text-lg text-dimmed" />
             </div>
-            <video ref="localVideoEl" autoplay muted playsinline class="w-full h-full object-cover sm:object-contain bg-black" />
+            <video ref="local-video" autoplay muted playsinline class="w-full h-full object-cover sm:object-contain bg-black" />
             <CallSelfVideoOverlay :audio-muted="media.audioMuted.value" :video-muted="media.videoMuted.value" />
             <span class="absolute bottom-1 left-1.5 sm:bottom-1.5 sm:left-2.5 text-[8px] sm:text-[9px] text-primary bg-black/70 px-1.5 sm:px-2 py-0.5 font-bold tracking-wider">You</span>
             <button
