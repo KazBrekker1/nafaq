@@ -8,6 +8,15 @@ services:
     ports:
       - "7842:7842/udp"
     command: ["--dev"]
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3340/generate_204 >/dev/null"]
       interval: 30s

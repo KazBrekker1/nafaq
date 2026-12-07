@@ -24,13 +24,13 @@ This command must fail when the HTTP probe fails. Do not add `|| exit 0` or simi
 
 ## Image pinning
 
-The image is pinned to `n0computer/iroh-relay:v1.4.1`. The app depends on `iroh = "1.2"` (`src-tauri/Cargo.toml`, `iroh-relay 1.2.0` in `src-tauri/Cargo.lock`). The relay may run a newer 1.x release than the app: clients and relays negotiate the relay protocol through the `Sec-WebSocket-Protocol` header (`iroh-relay-v2`, falling back to `iroh-relay-v1`), and 1.x relays accept both. Keep the relay at or above the app's iroh version, and re-test the deployment before moving to another relay image tag.
+The image is pinned to `n0computer/iroh-relay:v1.4.1` (the app uses `iroh = "1.4"`). Keep the relay on 1.x and re-test before moving to another relay image tag.
 
-## Production command status
+## Production configuration (`relay.example.toml`)
 
-The Compose file still runs `iroh-relay --dev` intentionally. For Iroh 1.x (as for 0.97), upstream documents `--dev` as localhost/development mode: it serves plain HTTP on port `3340`, ignores TLS-related config, and does not run the QUIC address-discovery endpoint by default.
+The Compose file keeps `iroh-relay --dev` so Coolify's reverse proxy (`SERVICE_FQDN_IROHRELAY_3340` → container port `3340`) continues serving `https://iroh-relay.sanad.ink` without conflicting with host port `443`.
 
-The correct non-dev production command for this hosting setup has not been safely determined because the deployment appears to rely on the platform-provided FQDN/reverse proxy wiring for container port `3340`. Removing `--dev` without a tested relay config would change the default HTTP bind port to `80` and may break the proxy and healthcheck. Before removing `--dev`, test and document a relay config using `--config-path`, TLS/proxy behavior for `https://iroh-relay.sanad.ink`, and whether QUIC address discovery should be enabled on UDP `7842`.
+To enable QUIC Address Discovery (QAD) on UDP `7842` in a standalone TLS setup (or with certificates mounted via `cert_mode = "Manual"`), copy [`relay.example.toml`](./relay.example.toml) to `relay.toml`, mount it at `/etc/iroh-relay/relay.toml`, and switch `command` to `["--config-path", "/etc/iroh-relay/relay.toml"]`.
 
 ## Operational verification
 

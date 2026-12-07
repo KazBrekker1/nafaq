@@ -80,12 +80,12 @@ jobs:
             exit 0
           fi
 
-          if [ "$DRAFT" = "true" ]; then
-            gh release create "$TAG" --target "$REF_NAME" --title "$RELEASE_NAME" --notes "$NOTES" --draft
-          elif [ "$PRERELEASE" = "true" ]; then
-            gh release create "$TAG" --target "$REF_NAME" --title "$RELEASE_NAME" --notes "$NOTES" --prerelease
+          # Always create as draft first so /releases/latest/download/latest.json
+          # never 404s while desktop/android assets and updater manifest build.
+          if [ "$PRERELEASE" = "true" ]; then
+            gh release create "$TAG" --target "$REF_NAME" --title "$RELEASE_NAME" --notes "$NOTES" --draft --prerelease
           else
-            gh release create "$TAG" --target "$REF_NAME" --title "$RELEASE_NAME" --notes "$NOTES"
+            gh release create "$TAG" --target "$REF_NAME" --title "$RELEASE_NAME" --notes "$NOTES" --draft
           fi
 
   publish-desktop:
@@ -222,8 +222,8 @@ jobs:
       - name: Install Android SDK components
         run: |
           sdkmanager --sdk_root="$ANDROID_SDK_ROOT" \
-            "platforms;android-34" \
-            "build-tools;34.0.0" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
             "platform-tools" \
             "ndk;26.1.10909125" \
             "cmake;3.22.1"
@@ -246,35 +246,43 @@ jobs:
           ANDROID_KEY_BASE64: ${{ secrets.ANDROID_SIGNING_KEY_STORE_BASE64 }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_STORE_PASSWORD }}
         run: |
           cd src-tauri/gen/android/app
-          echo "$ANDROID_KEY_BASE64" | base64 -d > $RUNNER_TEMP/keystore.jks
-          echo "storeFile=$RUNNER_TEMP/keystore.jks" > keystore.properties
-          echo "storePassword=${{ secrets.ANDROID_SIGNING_STORE_PASSWORD }}" >> keystore.properties
-          echo "keyAlias=$ANDROID_KEY_ALIAS" >> keystore.properties
-          echo "password=$ANDROID_KEY_PASSWORD" >> keystore.properties
+          echo "$ANDROID_KEY_BASE64" | base64 -d > "$RUNNER_TEMP/keystore.jks"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\npassword=%s\n' \
+            "$RUNNER_TEMP/keystore.jks" \
+            "$ANDROID_STORE_PASSWORD" \
+            "$ANDROID_KEY_ALIAS" \
+            "$ANDROID_KEY_PASSWORD" > keystore.properties
 
       - name: Build Android APK (release)
         run: bun run tauri android build --target aarch64
         env:
           CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+          CMAKE_TOOLCHAIN_FILE: ${{ github.workspace }}/scripts/android-cmake-toolchain.cmake
 
       - name: Upload Android artifacts to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.create-release.outputs.tag }}
         run: |
+          set -euo pipefail
           APK=$(find src-tauri/gen/android -path "*outputs*" -name "*release*.apk" ! -name "*unsigned*" | head -1)
           if [ -z "$APK" ]; then
             APK=$(find src-tauri/gen/android -path "*outputs*" -name "*release*.apk" | head -1)
           fi
           AAB=$(find src-tauri/gen/android -path "*outputs*" -name "*.aab" | head -1)
-          TAG="${{ needs.create-release.outputs.tag }}"
 
+          if [ -z "$APK" ] && [ -z "$AAB" ]; then
+            echo "ERROR: no Android APK or AAB found to upload" >&2
+            exit 1
+          fi
           if [ -n "$APK" ]; then
-            gh release upload "$TAG" "$APK" --clobber || echo "APK upload failed"
+            gh release upload "$TAG" "$APK" --clobber
           fi
           if [ -n "$AAB" ]; then
-            gh release upload "$TAG" "$AAB" --clobber || echo "AAB upload failed"
+            gh release upload "$TAG" "$AAB" --clobber
           fi
 
   updater-manifest:
@@ -337,3 +345,18 @@ jobs:
 
           cat latest.json
           gh release upload "$TAG" latest.json --repo "$REPO" --clobber
+
+  finalize-release:
+    needs: [create-release, publish-desktop, publish-android, updater-manifest]
+    if: ${{ needs.create-release.outputs.draft != 'true' }}
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.create-release.outputs.tag }}
+        run: |
+          gh release edit "$TAG" --repo "$REPO" --draft=false

@@ -3,11 +3,10 @@ name: CI
 on:
   push:
     branches:
-      - feature/standalone-relay-resilience
+      - main
   pull_request:
     branches:
       - main
-      - feature/standalone-relay-resilience
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -35,11 +34,41 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - name: Prepare Nuxt types
+        run: bunx nuxt prepare
+
       - name: Type check
-        run: bun run nuxt typecheck || true
+        run: bun run nuxt typecheck
+
+      - name: Run frontend unit tests
+        run: bun run test
 
       - name: Build frontend
         run: bun generate
+
+  rust-test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Run Rust unit tests
+        working-directory: src-tauri
+        env:
+          CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+        run: cargo test --lib -- --skip test_generate_ticket_when_online
 
   build-desktop:
     needs: check
@@ -156,8 +185,8 @@ jobs:
       - name: Install Android SDK components
         run: |
           sdkmanager --sdk_root="$ANDROID_SDK_ROOT" \
-            "platforms;android-34" \
-            "build-tools;34.0.0" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
             "platform-tools" \
             "ndk;26.1.10909125" \
             "cmake;3.22.1"
@@ -179,6 +208,7 @@ jobs:
         run: bun run tauri android build --target aarch64 --apk
         env:
           CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+          CMAKE_TOOLCHAIN_FILE: ${{ github.workspace }}/scripts/android-cmake-toolchain.cmake
 
       - name: Upload Android artifacts
         uses: actions/upload-artifact@v4

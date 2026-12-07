@@ -1,0 +1,31 @@
+# Production Iroh Relay configuration for https://iroh-relay.sanad.ink
+#
+# Usage (standalone TLS + QUIC Address Discovery on UDP 7842):
+#   Mount this file into /etc/iroh-relay/relay.toml and run:
+#   iroh-relay --config-path /etc/iroh-relay/relay.toml
+#
+# Notes:
+# - QUIC Address Discovery (QAD) on UDP 7842 requires a [tls] block in iroh-relay 1.4+.
+# - If running behind a reverse proxy (Coolify/Traefik) that terminates HTTPS on 443,
+#   you can either let iroh-relay handle TLS directly on 443 + 7842 (recommended for QAD)
+#   or provide the proxy's TLS certs in cert_mode = "Manual" so QAD still runs on UDP 7842
+#   while HTTP relay stays on 3340.
+
+enable_relay = true
+http_bind_addr = "[::]:3340"
+
+enable_quic_addr_discovery = true
+
+enable_metrics = true
+metrics_bind_addr = "127.0.0.1:9090"
+
+access = "everyone"
+
+[tls]
+https_bind_addr = "[::]:443"
+quic_bind_addr = "[::]:7842"
+hostname = "iroh-relay.sanad.ink"
+contact = "admin@sanad.ink"
+cert_mode = "LetsEncrypt"
+cert_dir = "/var/lib/iroh-relay/certs"
+prod_tls = true
