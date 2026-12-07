@@ -121,15 +121,15 @@ impl SecretBackend for PrivateFileBackend {
     }
 }
 
-/// Desktop backend: prefers OS keychain (`keyring`) and falls back gracefully
-/// to a strict `0600` private file if the desktop session has no secret-service
-/// daemon (e.g. headless Linux / minimal WM).
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// Desktop backend (Windows & Linux): prefers OS keychain (`keyring`) and
+/// falls back gracefully to a strict `0600` private file if no secret-service
+/// daemon is running (e.g. headless Linux / minimal WM).
+#[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
 pub struct OsKeychainBackend {
     fallback: PrivateFileBackend,
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
 impl OsKeychainBackend {
     pub fn new(fallback_path: PathBuf) -> Self {
         Self {
@@ -143,7 +143,7 @@ impl OsKeychainBackend {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
 impl SecretBackend for OsKeychainBackend {
     fn backend_name(&self) -> &'static str {
         "os_keychain"
@@ -190,6 +190,79 @@ impl SecretBackend for OsKeychainBackend {
     }
 }
 
+/// macOS backend: uses the strict `0600` app-private keyfile directly so
+/// ad-hoc-signed builds (`APPLE_SIGNING_IDENTITY="-"`) never trigger macOS
+/// login Keychain password prompts on launch or after auto-updates.
+///
+/// If the keyfile does not exist yet (upgrading from v0.12.0–v0.12.2 where
+/// the key was stored in the login Keychain), performs a one-time migration
+/// out of Keychain into the `0600` keyfile and removes the Keychain entry.
+#[cfg(target_os = "macos")]
+pub struct MacOsKeyfileBackend {
+    file: PrivateFileBackend,
+}
+
+#[cfg(target_os = "macos")]
+impl MacOsKeyfileBackend {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            file: PrivateFileBackend::new(path),
+        }
+    }
+
+    fn legacy_keychain_entry() -> Result<keyring::Entry> {
+        keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
+            .map_err(|e| anyhow!("keychain entry init failed: {e}"))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl SecretBackend for MacOsKeyfileBackend {
+    fn backend_name(&self) -> &'static str {
+        "private_file"
+    }
+
+    fn read_secret(&self) -> Result<Option<String>> {
+        // Fast path: keyfile already present — never touch macOS Keychain.
+        if let Some(secret) = self.file.read_secret()? {
+            return Ok(Some(secret));
+        }
+
+        // One-time migration from v0.12.0–v0.12.2 login Keychain entry.
+        if let Ok(entry) = Self::legacy_keychain_entry() {
+            match entry.get_password() {
+                Ok(secret) if !secret.trim().is_empty() => {
+                    let trimmed = secret.trim().to_string();
+                    if self.file.write_secret(&trimmed).is_ok()
+                        && self.file.read_secret().ok().flatten().as_deref() == Some(trimmed.as_str())
+                    {
+                        let _ = entry.delete_credential();
+                        tracing::info!("Migrated macOS node identity from login Keychain to 0600 keyfile");
+                    }
+                    return Ok(Some(trimmed));
+                }
+                Ok(_) | Err(keyring::Error::NoEntry) => {}
+                Err(e) => {
+                    tracing::warn!("Legacy macOS keychain migration check skipped: {e}");
+                }
+            }
+        }
+
+        Ok(None)
+    }
+
+    fn write_secret(&self, hex_secret: &str) -> Result<()> {
+        self.file.write_secret(hex_secret)
+    }
+
+    fn delete_secret(&self) -> Result<()> {
+        if let Ok(entry) = Self::legacy_keychain_entry() {
+            let _ = entry.delete_credential();
+        }
+        self.file.delete_secret()
+    }
+}
+
 pub fn default_secret_backend<R: Runtime>(app: &tauri::AppHandle<R>) -> Box<dyn SecretBackend + Send + Sync> {
     let keyfile = app
         .path()
@@ -197,7 +270,12 @@ pub fn default_secret_backend<R: Runtime>(app: &tauri::AppHandle<R>) -> Box<dyn 
         .unwrap_or_else(|_| PathBuf::from("."))
         .join(IDENTITY_FILE_NAME);
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(MacOsKeyfileBackend::new(keyfile))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
     {
         Box::new(OsKeychainBackend::new(keyfile))
     }
