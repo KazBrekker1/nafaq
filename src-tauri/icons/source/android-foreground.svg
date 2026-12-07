@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+  <!-- Android adaptive foreground (108dp canvas, 66dp safe zone); the
+       background layer is the colour ic_launcher_background (#1b1b1b). -->
+  <g transform="translate(27.6 27.6) scale(2.200000)">
+    <path fill="#a684ff" d="M2 12A10 10 0 0 0 22 12H18.5A6.5 6.5 0 0 1 5.5 12ZM2.021 11.355A10 10 0 0 1 6.452 3.68L7.284 4.928A8.5 8.5 0 0 0 3.518 11.451ZM7.569 3.035A10 10 0 0 1 16.431 3.035L15.766 4.38A8.5 8.5 0 0 0 8.234 4.38ZM17.548 3.68A10 10 0 0 1 21.979 11.355L20.482 11.451A8.5 8.5 0 0 0 16.716 4.928Z"/><path fill="#ffffff" d="M12 9.5L14.5 12L12 14.5L9.5 12Z"/>
+  </g>
+</svg>
