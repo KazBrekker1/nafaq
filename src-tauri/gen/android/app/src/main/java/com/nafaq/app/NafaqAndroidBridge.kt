@@ -9,10 +9,22 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import android.webkit.JavascriptInterface
+import android.webkit.WebView
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Exposed to the WebView as `window.__NAFAQ_ANDROID__`.
@@ -20,7 +32,7 @@ import androidx.core.content.ContextCompat
  * JavascriptInterface methods run on a WebView binder thread, so everything here is
  * synchronized and UI-only work is posted to the activity.
  */
-class NafaqAndroidBridge(private val activity: Activity) {
+class NafaqAndroidBridge(private val activity: Activity, private val webView: WebView) {
   private val context: Context = activity.applicationContext
   private val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
   private val lock = Any()
@@ -30,6 +42,9 @@ class NafaqAndroidBridge(private val activity: Activity) {
   private var scoStarted = false
 
   private val focusListener = AudioManager.OnAudioFocusChangeListener { /* keep the call going */ }
+
+  // One APK download at a time, so a double tap can't race on the .part file.
+  private val installing = AtomicBoolean(false)
 
   @JavascriptInterface
   fun startCallMode(title: String?, body: String?, hasCamera: Boolean) {
@@ -235,6 +250,190 @@ class NafaqAndroidBridge(private val activity: Activity) {
     }
   }
 
+  // ---- in-app update (APK download + system installer) ----
+
+  /**
+   * Download the release APK at [url] and hand it to the system package installer, which
+   * shows its own confirm dialog. Results go back to JS through
+   * `window.__NAFAQ_ANDROID_APK__` (onProgress / onReady / onError), tagged with [callbackId].
+   *
+   * On Android 8+ the app needs the per-app "install unknown apps" grant; without it we open
+   * that settings screen and report an error prefixed with [ERR_INSTALL_PERMISSION].
+   */
+  @JavascriptInterface
+  fun installApk(url: String?, callbackId: String?) {
+    val cbId = callbackId ?: ""
+    try {
+      if (url == null || !isTrustedUpdateUrl(url)) {
+        Log.w(TAG, "installApk: refusing untrusted URL")
+        emitApkError(cbId, "Update failed: untrusted download URL")
+        return
+      }
+
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+        !context.packageManager.canRequestPackageInstalls()
+      ) {
+        val settingsIntent = Intent(
+          Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+          Uri.parse("package:${context.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(settingsIntent)
+        emitApkError(cbId, "$ERR_INSTALL_PERMISSION Allow Nafaq to install apps, then tap Install again.")
+        return
+      }
+
+      if (!installing.compareAndSet(false, true)) {
+        emitApkError(cbId, "An update is already downloading. Try again in a moment.")
+        return
+      }
+
+      Thread {
+        try {
+          val apkFile = downloadApk(url, cbId)
+          launchInstaller(apkFile)
+          emitApkReady(cbId)
+        } catch (e: Exception) {
+          Log.e(TAG, "APK download/install failed: ${e.message}", e)
+          emitApkError(cbId, "Download failed: ${e.message}")
+        } finally {
+          installing.set(false)
+        }
+      }.start()
+    } catch (e: Exception) {
+      Log.e(TAG, "installApk error: ${e.message}", e)
+      emitApkError(cbId, "Update failed: ${e.message}")
+    }
+  }
+
+  /**
+   * Only an https link to one of this repo's GitHub release assets may be downloaded and
+   * handed to the installer — never an arbitrary URL from JS.
+   */
+  private fun isTrustedUpdateUrl(url: String): Boolean {
+    val uri = try { URI(url) } catch (e: Exception) { return false }
+    val path = uri.path ?: return false // decoded, so "%2e%2e" is seen as ".."
+    return uri.scheme.equals("https", ignoreCase = true) &&
+      uri.host.equals(UPDATE_HOST, ignoreCase = true) &&
+      uri.userInfo == null &&
+      (uri.port == -1 || uri.port == 443) &&
+      path.startsWith(UPDATE_PATH_PREFIX) &&
+      // no dot segments, so the prefix can't be climbed back out of
+      path.split('/').none { it == ".." || it == "." }
+  }
+
+  /**
+   * Open [url], following redirects by hand so every hop is checked: GitHub sends release
+   * downloads on to its asset CDN, which is fine — but only ever over https.
+   */
+  private fun openHttps(url: String): HttpURLConnection {
+    var current = URL(url)
+    repeat(MAX_REDIRECTS + 1) {
+      if (!current.protocol.equals("https", ignoreCase = true)) {
+        throw IOException("insecure redirect")
+      }
+      val connection = (current.openConnection() as HttpURLConnection).apply {
+        instanceFollowRedirects = false
+        connectTimeout = 30_000
+        readTimeout = 60_000
+        // Uncompressed, so Content-Length is the APK size and truncation can be detected.
+        setRequestProperty("Accept-Encoding", "identity")
+        connect()
+      }
+      if (connection.responseCode !in 300..399) return connection
+      val location = connection.getHeaderField("Location")
+      connection.disconnect()
+      if (location == null) throw IOException("redirect without a location")
+      current = URL(current, location)
+    }
+    throw IOException("too many redirects")
+  }
+
+  private fun downloadApk(url: String, cbId: String): File {
+    val outFile = File(context.cacheDir, UPDATE_APK_NAME)
+    val prefs = context.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE)
+
+    // A finished download of this same release is still here (the user backed out of the
+    // system install dialog and tapped Install again) — don't fetch it twice.
+    if (outFile.exists() && outFile.length() > 0 && prefs.getString(KEY_UPDATE_APK_URL, null) == url) {
+      emitApkProgress(cbId, outFile.length(), outFile.length())
+      return outFile
+    }
+    prefs.edit().remove(KEY_UPDATE_APK_URL).apply()
+
+    val connection = openHttps(url)
+    try {
+      if (connection.responseCode !in 200..299) {
+        throw IOException("HTTP ${connection.responseCode}")
+      }
+      val total = connection.contentLengthLong // -1 when the server doesn't say
+      // Write to .part and rename at the end, so an interrupted download can never be
+      // mistaken for a complete APK.
+      val partFile = File(context.cacheDir, "$UPDATE_APK_NAME.part")
+      var downloaded = 0L
+      var lastSent = 0L
+      emitApkProgress(cbId, 0, total)
+      connection.inputStream.use { input ->
+        partFile.outputStream().use { output ->
+          val buffer = ByteArray(64 * 1024)
+          while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            output.write(buffer, 0, n)
+            downloaded += n
+            val now = SystemClock.uptimeMillis()
+            if (now - lastSent >= PROGRESS_INTERVAL_MS) {
+              lastSent = now
+              emitApkProgress(cbId, downloaded, total)
+            }
+          }
+        }
+      }
+      if (downloaded == 0L || (total > 0 && downloaded != total)) {
+        partFile.delete()
+        throw IOException("connection dropped ($downloaded of $total bytes)")
+      }
+      emitApkProgress(cbId, downloaded, downloaded)
+      outFile.delete()
+      if (!partFile.renameTo(outFile)) {
+        partFile.delete()
+        throw IOException("couldn't save the update")
+      }
+      prefs.edit().putString(KEY_UPDATE_APK_URL, url).apply()
+      return outFile
+    } finally {
+      connection.disconnect()
+    }
+  }
+
+  private fun launchInstaller(apkFile: File) {
+    // The app's FileProvider (AndroidManifest.xml) already shares the cache dir.
+    val apkUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+      setDataAndType(apkUri, "application/vnd.android.package-archive")
+      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    context.startActivity(intent)
+  }
+
+  private fun evalJs(script: String) {
+    webView.post {
+      try {
+        webView.evaluateJavascript(script, null)
+      } catch (e: Exception) {
+        Log.w(TAG, "evaluateJavascript failed", e)
+      }
+    }
+  }
+
+  private fun emitApkProgress(cbId: String, downloaded: Long, total: Long) =
+    evalJs("window.__NAFAQ_ANDROID_APK__?.onProgress(${JSONObject.quote(cbId)}, $downloaded, $total)")
+
+  private fun emitApkReady(cbId: String) =
+    evalJs("window.__NAFAQ_ANDROID_APK__?.onReady(${JSONObject.quote(cbId)})")
+
+  private fun emitApkError(cbId: String, msg: String) =
+    evalJs("window.__NAFAQ_ANDROID_APK__?.onError(${JSONObject.quote(cbId)}, ${JSONObject.quote(msg)})")
+
   // ---- service ----
 
   private fun startService(title: String, body: String, hasCamera: Boolean) {
@@ -260,5 +459,15 @@ class NafaqAndroidBridge(private val activity: Activity) {
 
   companion object {
     private const val TAG = "NafaqBridge"
+
+    // The JS updater matches this prefix to show "allow installs" instead of a failure.
+    private const val ERR_INSTALL_PERMISSION = "[install-permission]"
+    private const val UPDATE_HOST = "github.com"
+    private const val UPDATE_PATH_PREFIX = "/KazBrekker1/nafaq/releases/download/"
+    private const val UPDATE_APK_NAME = "nafaq-update.apk"
+    private const val UPDATE_PREFS = "nafaq_update"
+    private const val KEY_UPDATE_APK_URL = "apk_url"
+    private const val MAX_REDIRECTS = 5
+    private const val PROGRESS_INTERVAL_MS = 120L
   }
 }

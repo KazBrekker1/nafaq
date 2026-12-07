@@ -11,7 +11,8 @@ const { conversationList } = useDM();
 const toast = useToast();
 const appVersion = useRuntimeConfig().public.appVersion;
 const {
-  status: updateStatus, isUpdateAvailable, latestVersion, dismissedVersion, checkForUpdateOnce, dismissUpdate,
+  status: updateStatus, errorKind: updateErrorKind, isUpdateAvailable, hasUpdate, latestVersion, dismissedVersion,
+  downloadProgress, progressKnown, startUpdateChecks, shouldPromptFor, dismissUpdate,
 } = useAppUpdate();
 const showUpdateModal = ref(false);
 const now = useNow({ interval: 60_000 });
@@ -71,16 +72,27 @@ const onlineContacts = computed(() =>
 );
 
 // ── Updates ──────────────────────────────────────────────
-// One silent automatic check per app session; only an available update the
-// user hasn't already dismissed opens the modal on its own.
+// Silent checks on launch, every few hours and on returning to the app. A new
+// release opens the modal by itself once; after that the footer is the reminder.
 
 onMounted(() => {
-  void checkForUpdateOnce();
+  startUpdateChecks();
 });
 
 watch(isUpdateAvailable, (available) => {
-  if (available && latestVersion.value !== dismissedVersion.value) openUpdateModal();
+  const version = latestVersion.value;
+  if (available && version && version !== dismissedVersion.value && shouldPromptFor(version)) openUpdateModal();
 }, { immediate: true });
+
+const updateFooterLabel = computed(() => {
+  switch (updateStatus.value) {
+    case "downloading": return progressKnown.value ? `Downloading update · ${downloadProgress.value}%` : "Downloading update…";
+    case "installing": return "Installing update…";
+    case "ready": return `Install v${latestVersion.value}`;
+    case "error": return updateErrorKind.value === "permission" ? "Allow installs to update" : "Update failed · retry";
+    default: return `Update to v${latestVersion.value}`;
+  }
+});
 
 watch(showUpdateModal, (open) => {
   if (!open && isUpdateAvailable.value) dismissUpdate();
@@ -307,14 +319,14 @@ const recentItems = computed<RecentItem[]>(() => conversationList.value
     <footer class="mx-auto max-w-xl border-t border-default px-4 py-3 text-center text-[10px] tracking-wider text-muted">
       <span>Nafaq v{{ appVersion }}</span>
       <UButton
-        v-if="isUpdateAvailable"
+        v-if="hasUpdate"
         size="xs"
         variant="subtle"
-        color="primary"
+        :color="updateStatus === 'error' ? (updateErrorKind === 'permission' ? 'warning' : 'error') : 'primary'"
         class="ml-2"
         @click="openUpdateModal"
       >
-        Update to v{{ latestVersion }}
+        {{ updateFooterLabel }}
       </UButton>
       <UButton
         v-else-if="updateStatus === 'error'"

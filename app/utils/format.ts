@@ -40,6 +40,11 @@ export function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** Download progress in MB, e.g. "12.3 MB" (also for 0 bytes, unlike formatSize). */
+export function formatMegabytes(bytes: number): string {
+  return `${(Math.max(0, bytes) / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export function avatarLetter(name: string): string {
   return (name || "?").charAt(0).toUpperCase();
 }

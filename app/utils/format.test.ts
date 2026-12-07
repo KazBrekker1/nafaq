@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatRelativeTime, formatTime } from "./format";
+import { formatMegabytes, formatRelativeTime, formatTime } from "./format";
 
 describe("formatRelativeTime", () => {
   const now = new Date(2026, 2, 10, 12, 0).getTime();
@@ -13,5 +13,12 @@ describe("formatRelativeTime", () => {
     expect(formatRelativeTime(lastWeek, now)).toBe(
       new Date(lastWeek).toLocaleDateString([], { month: "short", day: "numeric" }),
     );
+  });
+});
+
+describe("formatMegabytes", () => {
+  it("shows one decimal of MB, including zero", () => {
+    expect(formatMegabytes(0)).toBe("0.0 MB");
+    expect(formatMegabytes(12.5 * 1024 * 1024)).toBe("12.5 MB");
   });
 });

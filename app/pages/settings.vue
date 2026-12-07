@@ -107,7 +107,8 @@ function onReset() {
 
 // ── Updates ───────────────────────────────────────────────
 const {
-  status: updateStatus, latestVersion, errorMessage: updateError, isUpdateAvailable, checkForUpdate,
+  status: updateStatus, latestVersion, errorMessage: updateError, errorKind: updateErrorKind, updatePlatform,
+  downloadProgress, progressKnown, hasUpdate, checkForUpdate,
 } = useAppUpdate();
 const updateModalOpen = ref(false);
 
@@ -115,18 +116,30 @@ const updateLine = computed(() => {
   switch (updateStatus.value) {
     case "checking": return "Checking…";
     case "available": return `v${latestVersion.value} is available`;
-    case "downloading": return "Downloading update…";
+    case "downloading": return progressKnown.value ? `Downloading update… ${downloadProgress.value}%` : "Downloading update…";
     case "installing": return "Installing…";
+    case "ready": return `v${latestVersion.value} is downloaded. Tap Install to finish`;
     case "uptodate": return "You're on the latest version";
-    case "unsupported": return "Updates come from your app store on this device";
-    case "error": return `Check failed: ${updateError.value ?? "unknown error"}`;
+    case "unsupported":
+      return updatePlatform.value === "ios"
+        ? "Updates come from the App Store on this device"
+        : "In-app updates are available in the desktop and Android apps";
+    case "error":
+      if (updateErrorKind.value === "check") return `Check failed: ${updateError.value ?? "unknown error"}`;
+      return updateError.value ?? "Update failed";
     default: return "";
   }
 });
 
+const updateButtonLabel = computed(() => {
+  if (!hasUpdate.value) return "Check for updates";
+  if (updateStatus.value === "downloading" || updateStatus.value === "installing") return "Show progress";
+  return updateStatus.value === "ready" ? "Install" : "Install update";
+});
+
 async function onCheckUpdates() {
   await checkForUpdate();
-  if (isUpdateAvailable.value) updateModalOpen.value = true;
+  if (hasUpdate.value) updateModalOpen.value = true;
 }
 
 async function save(patch: Partial<AppSettings>): Promise<boolean> {
@@ -406,13 +419,18 @@ onMounted(loadDevices);
                 size="xs"
                 variant="subtle"
                 icon="i-heroicons-arrow-path"
-                :label="isUpdateAvailable ? 'Install update' : 'Check for updates'"
+                :label="updateButtonLabel"
                 :loading="updateStatus === 'checking'"
-                :disabled="updateStatus === 'downloading' || updateStatus === 'installing'"
-                @click="isUpdateAvailable ? (updateModalOpen = true) : onCheckUpdates()"
+                @click="hasUpdate ? (updateModalOpen = true) : onCheckUpdates()"
               />
             </div>
-            <p v-if="updateLine" class="text-[10px]" :class="updateStatus === 'error' ? 'text-error' : 'text-muted'">{{ updateLine }}</p>
+            <p
+              v-if="updateLine"
+              class="text-[10px]"
+              :class="updateStatus === 'error' ? (updateErrorKind === 'permission' ? 'text-warning' : 'text-error') : 'text-muted'"
+            >
+              {{ updateLine }}
+            </p>
           </div>
         </div>
       </section>

@@ -1,6 +1,6 @@
 {
   "productName": "Nafaq",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "identifier": "com.nafaq.app",
   "build": {
     "beforeBuildCommand": "bun generate",
@@ -10,7 +10,7 @@
   },
   "app": {
     "security": {
-      "csp": "default-src 'self' tauri: asset:; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset:; media-src 'self' blob: mediastream:; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:* http://127.0.0.1:* ws://localhost:* http://localhost:* tauri:; font-src 'self' data:;"
+      "csp": "default-src 'self' tauri: asset:; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset:; media-src 'self' blob: mediastream:; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:* http://127.0.0.1:* ws://localhost:* http://localhost:* tauri: https://api.github.com; font-src 'self' data:;"
     },
     "windows": [
       {

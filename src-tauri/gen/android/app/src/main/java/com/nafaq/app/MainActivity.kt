@@ -21,7 +21,7 @@ class MainActivity : TauriActivity() {
   // Provided by wry's WryActivity (wry 0.55.x): called once the WebView exists.
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
-    val b = NafaqAndroidBridge(this)
+    val b = NafaqAndroidBridge(this, webView)
     bridge = b
     webView.addJavascriptInterface(b, "__NAFAQ_ANDROID__")
   }
