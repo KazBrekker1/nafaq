@@ -292,7 +292,7 @@ watch(peerId, (newId) => {
       <div ref="messages-el" class="flex-1 overflow-y-auto bg-default">
         <!-- TODO(path): show DIRECT / RELAYED here once the backend reports the
              connection path per peer. -->
-        <div class="flex items-center gap-2 px-4 pt-2.5 font-mono text-[9px] font-bold tracking-[0.16em] text-dimmed lg:px-7 lg:pt-3" aria-hidden="true">
+        <div class="flex items-center gap-2 px-4 pt-2.5 font-mono text-[9px] font-bold tracking-[0.16em] text-dimmed lg:mx-auto lg:max-w-[880px] lg:px-7 lg:pt-3" aria-hidden="true">
           <UIcon name="i-lucide-lock" class="size-[13px]" />
           <span>E2E</span>
           <span class="nf-rule" />
@@ -306,7 +306,9 @@ watch(peerId, (newId) => {
           class="mt-10"
         />
 
-        <div class="space-y-3.5 px-3.5 py-3 lg:px-7 lg:pb-4">
+        <!-- Readable column on wide screens: bubbles and composer stay within
+             880px instead of drifting to opposite edges of a full screen. -->
+        <div class="space-y-3.5 px-3.5 py-3 lg:mx-auto lg:max-w-[880px] lg:px-7 lg:pb-4">
           <div
             v-for="msg in messages"
             :key="msg.id"
@@ -368,7 +370,7 @@ watch(peerId, (newId) => {
       <!-- Composer -->
       <form
         v-if="!blocked"
-        class="flex shrink-0 items-center gap-2 border-t border-seam bg-panel px-3 py-2.5 lg:px-4"
+        class="flex shrink-0 items-center gap-2 border-t border-seam bg-panel px-3 py-2.5 lg:px-[max(1rem,calc((100%-880px)/2+1rem))]"
         @submit.prevent="send"
       >
         <UButton
