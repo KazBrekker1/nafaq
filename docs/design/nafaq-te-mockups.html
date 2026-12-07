@@ -1,0 +1,1207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nafaq · TE-01 cyber-retro study</title>
+<style>
+/* ═══════════════════════════════════════════════════════════════════════════
+   NAFAQ · TE-01 — palette is Nuxt UI dark neutral + violet (unchanged).
+   Teenage-Engineering influence lives in form: panels, seams, LCDs, keys.
+   ═══════════════════════════════════════════════════════════════════════════ */
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  /* Nuxt UI neutral scale (Tailwind v4) */
+  --n950:#0a0a0a;--n925:#101010;--n900:#171717;--n875:#1b1b1b;--n850:#202020;--n800:#262626;--n750:#2e2e2e;--n700:#404040;--n600:#525252;--n500:#737373;--n400:#a1a1a1;--n300:#d4d4d4;--n200:#e5e5e5;
+  /* Primary: violet (dark mode uses 400 as --ui-primary) */
+  --v200:#ddd6ff;--v300:#c4b4ff;--v400:#a684ff;--v500:#8e51ff;--v600:#7f22fe;--v900:#4d179a;
+  /* Functional signals (already in Nuxt UI): LED-only use */
+  --ok:#05df72;--warn:#ffb900;--err:#fb2c36;--err-hi:#ff6467;
+
+  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,"Roboto Mono","JetBrains Mono","Cascadia Mono",Consolas,"Liberation Mono",monospace;
+  --sans:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+
+  --key:0 2px 0 #050505,0 3px 6px -1px rgba(0,0,0,.5);
+  --key-pressed:inset 0 1px 3px rgba(0,0,0,.7);
+  --recess:inset 0 1px 3px rgba(0,0,0,.85),inset 0 0 0 1px #050505;
+  --lcd-ink:var(--v300);--lcd-ghost:rgba(166,132,255,.085);
+}
+html{background:#0c0c0c;color:var(--n200);font-family:var(--sans);-webkit-font-smoothing:antialiased;font-size:14.5px}
+body{min-width:1360px;background-image:linear-gradient(rgba(255,255,255,.02) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.02) 1px,transparent 1px);background-size:24px 24px;line-height:1.4}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+b{font-weight:700}
+
+/* ── primitives ─────────────────────────────────────────────────────────── */
+.mono{font-family:var(--mono)}
+.lbl{font:700 10px/1.2 var(--mono);letter-spacing:.18em;text-transform:uppercase;color:var(--n400)}
+.legend{font:700 8px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--n500);white-space:nowrap}
+.num{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:16px;padding:0 4px;border-radius:2px;background:var(--n800);color:var(--n200);font:700 9px/1 var(--mono);letter-spacing:.06em;box-shadow:none;flex:none}
+.num.v{background:var(--v400);color:var(--n900);box-shadow:none}
+.ic{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:square;stroke-linejoin:miter;flex:none;display:block}
+.ic.sm{width:16px;height:16px}.ic.xs{width:13px;height:13px;stroke-width:2}
+.ell{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.sp{flex:1}
+
+/* section head inside screens: 01 ─ LABEL ┄┄┄┄ META */
+.sh{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+.sh .rule{flex:1;height:1px;background:repeating-linear-gradient(90deg,var(--n700) 0 2px,transparent 2px 5px)}
+.sh .meta{font:700 10px/1 var(--mono);color:var(--n500);letter-spacing:.1em}
+
+/* LEDs */
+.led{display:inline-block;width:6px;height:6px;border-radius:50%;background:#2f2f2f;box-shadow:inset 0 1px 1px rgba(0,0,0,.8),0 0 0 1px #0a0a0a;flex:none}
+.led.v{background:var(--v400);box-shadow:0 0 0 1px #0a0a0a,0 0 7px 1px rgba(166,132,255,.75)}
+.led.g{background:var(--ok);box-shadow:0 0 0 1px #0a0a0a,0 0 7px 1px rgba(5,223,114,.6)}
+.led.a{background:var(--warn);box-shadow:0 0 0 1px #0a0a0a,0 0 7px 1px rgba(255,185,0,.6)}
+.led.r{background:var(--err);box-shadow:0 0 0 1px #0a0a0a,0 0 7px 1px rgba(251,44,54,.6)}
+.led.hollow{background:transparent;box-shadow:inset 0 0 0 1.5px var(--n400)}
+.blink{animation:blink 1.2s steps(2,jump-none) infinite}
+@keyframes blink{50%{opacity:.25}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important}}
+
+/* LCD window */
+.lcd{position:relative;background:#0a0a0a;border-radius:3px;color:var(--lcd-ink);font-family:var(--mono);
+  box-shadow:inset 0 0 0 1px #000,inset 0 3px 8px rgba(0,0,0,.85),0 0 0 3px #131313,0 0 0 4px #2b2b2b}
+.lcd.flat{box-shadow:inset 0 0 0 1px #000,inset 0 2px 5px rgba(0,0,0,.8)}
+.lcd::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  background:repeating-linear-gradient(180deg,rgba(255,255,255,.02) 0 1px,transparent 1px 3px)}
+.ink{color:var(--lcd-ink);}
+.dim{color:rgba(196,180,255,.45)}
+.dotgrid{background-image:radial-gradient(circle,rgba(166,132,255,.075) 0 .8px,transparent 1.05px);background-size:3px 3px}
+/* dot-matrix type: mono glyphs through a dot mask */
+.dmw{filter:drop-shadow(0 0 5px rgba(166,132,255,.45));display:inline-block}
+.dm{display:inline-block;font-family:var(--mono);font-weight:800;letter-spacing:.06em;line-height:1;color:var(--lcd-ink);
+  -webkit-text-stroke:var(--sw,.6px) currentColor;-webkit-mask-image:radial-gradient(circle,#000 calc(var(--p,3px)*.31),transparent calc(var(--p,3px)*.38));-webkit-mask-size:var(--p,3px) var(--p,3px);
+  mask-image:radial-gradient(circle,#000 calc(var(--p,3px)*.31),transparent calc(var(--p,3px)*.38));mask-size:var(--p,3px) var(--p,3px)}
+/* 7-segment */
+.seg{display:block;height:26px;width:auto;overflow:visible}
+.seg .gh{fill:var(--lcd-ghost)}.seg .lit{fill:var(--lcd-ink);filter:drop-shadow(0 0 3px rgba(166,132,255,.6))}
+/* mini LCD count chip */
+.cnt{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:16px;padding:0 4px;border-radius:2px;background:#0a0a0a;color:var(--v300);
+  font:700 10px/1 var(--mono);letter-spacing:.04em;box-shadow:inset 0 0 0 1px #000,0 0 0 1px #333;flex:none}
+
+/* Keys */
+.key{--face:#2b2b2b;--face2:#232323;--ink:var(--n200);position:relative;display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  height:40px;min-width:40px;padding:0 13px;border-radius:5px;background:var(--face);color:var(--ink);
+  border:1px solid #0b0b0b;box-shadow:var(--key);font:700 11px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;white-space:nowrap;flex:none}
+.key.sm{height:32px;min-width:32px;padding:0 10px;font-size:10px;border-radius:4px}
+.key.sq{width:40px;padding:0}.key.sm.sq{width:32px}
+.key.pressed,.key.on.latch{transform:translateY(2px);box-shadow:var(--key-pressed);--face:#1e1e1e;--face2:#1c1c1c}
+.key.primary{--face:#b497ff;--face2:#a684ff;--ink:#141414;border-color:#2a1260;box-shadow:0 2px 0 #1d0c45,0 3px 6px -1px rgba(0,0,0,.5)}
+.key.primary.pressed{--face:#9a76f5;--face2:#9a76f5;box-shadow:inset 0 1px 3px rgba(40,10,100,.6)}
+.key.danger{--face:#f8333c;--face2:#dc1f29;--ink:#fff;border-color:#3d0508;box-shadow:0 2px 0 #3a0306,0 3px 6px -1px rgba(0,0,0,.5)}
+.key.ghost-danger{--ink:var(--err-hi)}
+.key.disabled{opacity:.38;box-shadow:none;background:repeating-linear-gradient(135deg,#222 0 4px,#1d1d1d 4px 8px);transform:none}
+.key .led{position:absolute;top:5px;left:5px;width:5px;height:5px}
+.key .kn{font:700 9px/1 var(--mono);opacity:.55;letter-spacing:.1em}
+
+/* recessed well (key groups, segmented controls, dock pills) */
+.well{display:flex;gap:2px;padding:3px;border-radius:8px;background:#0b0b0b;box-shadow:var(--recess)}
+.well .key{border-radius:5px}
+.seg-ctl{display:flex;gap:2px;padding:3px;border-radius:7px;background:#0b0b0b;box-shadow:var(--recess)}
+.seg-ctl .key{flex:1;height:34px;font-size:10px;border-radius:4px;--ink:var(--n400)}
+.seg-ctl .key.on{transform:translateY(1px);box-shadow:var(--key-pressed),inset 0 0 0 1px rgba(166,132,255,.35);--face:#141414;--face2:#141414;--ink:var(--v200)}
+
+/* fields */
+.field{display:flex;align-items:center;gap:8px;height:44px;padding:0 12px;border-radius:4px;background:#0f0f0f;box-shadow:var(--recess);font:14px var(--sans);color:var(--n500);min-width:0}
+.field .val{color:var(--n200)}
+.caret{display:inline-block;width:2px;height:17px;background:var(--v400);margin-left:-5px;animation:blink 1s steps(2,jump-none) infinite}
+
+/* avatars: square monogram + presence LED */
+.av{position:relative;width:40px;height:40px;border-radius:4px;display:flex;align-items:center;justify-content:center;flex:none;
+  background:#2d2d2d;border:1px solid #070707;box-shadow:none;font:800 15px/1 var(--mono);color:var(--n200)}
+.av .led{position:absolute;right:-3px;bottom:-3px;outline:2px solid var(--n900)}
+.av.sm{width:32px;height:32px;font-size:13px}
+.av.req{background:transparent;border:1px dashed var(--n600);box-shadow:none;color:var(--n400)}
+
+/* segmented progress + meters */
+.segbar{display:grid;grid-template-columns:repeat(24,1fr);gap:2px;height:8px}
+.segbar i{background:#1f1f1f;border-radius:1px}.segbar i.on{background:var(--v400);box-shadow:0 0 4px rgba(166,132,255,.55)}
+.meter{display:grid;grid-template-columns:repeat(20,1fr);gap:2px;height:12px}
+.meter i{background:#1d1d1d;border-radius:1px}.meter i.on{background:var(--v400);box-shadow:0 0 4px rgba(166,132,255,.5)}.meter i.pk{background:var(--v200)}
+.scale{display:flex;justify-content:space-between;font:700 8px/1 var(--mono);color:var(--n600);margin-top:5px;letter-spacing:.06em}
+.q{display:inline-flex;align-items:flex-end;gap:2px;height:24px;padding:5px 7px 5px 6px;border-radius:2px;background:rgba(10,10,10,.85);box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
+.q span{font:700 9px/1 var(--mono);color:var(--n400);margin-right:3px;letter-spacing:.1em;align-self:center}
+.q i{width:3px;background:#363636}.q i.on{background:var(--v400);box-shadow:0 0 4px rgba(166,132,255,.6)}
+.q i:nth-of-type(1){height:4px}.q i:nth-of-type(2){height:7px}.q i:nth-of-type(3){height:10px}.q i:nth-of-type(4){height:13px}
+.path{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 8px;border-radius:2px;font:700 10px/1 var(--mono);letter-spacing:.16em;background:rgba(10,10,10,.85);color:var(--v300);box-shadow:inset 0 0 0 1px rgba(166,132,255,.6)}
+.path.relayed{color:var(--n300);box-shadow:inset 0 0 0 1px #5a5a5a}
+
+/* ── document chrome ────────────────────────────────────────────────────── */
+.doc{padding:0 44px 96px}
+.dhead{display:grid;grid-template-columns:1fr auto;gap:24px;align-items:end;padding:40px 0 30px;border-bottom:1px solid #050505;box-shadow:none}
+.brandline{display:flex;align-items:center;gap:12px;margin-bottom:26px}
+.brandline .logo{width:28px;height:28px}
+.brandline .wm{font:900 18px/1 var(--sans);letter-spacing:.38em;color:#fff}
+.brandline .model{font:700 10px/1 var(--mono);letter-spacing:.16em;color:var(--n900);background:var(--v400);padding:4px 6px;border-radius:2px}
+.dhead h1{font:800 46px/1.02 var(--sans);letter-spacing:-.03em;color:#fff;max-width:880px}
+.dhead h1 em{font-style:normal;color:var(--v400)}
+.dhead p{margin-top:14px;max-width:780px;color:var(--n400);font-size:15px}
+.spec{display:grid;grid-template-columns:auto auto;gap:6px 18px;padding:14px 16px;font:700 10px/1.3 var(--mono);letter-spacing:.12em;text-transform:uppercase}
+.spec dt{color:var(--n500)}.spec dd{color:var(--v300)}
+.idx{display:flex;flex-wrap:wrap;gap:6px;margin-top:22px}
+.idx span{display:inline-flex;align-items:center;gap:7px;padding:5px 9px 5px 5px;border-radius:3px;background:#141414;box-shadow:inset 0 0 0 1px #262626;font:700 10px/1 var(--mono);letter-spacing:.12em;color:var(--n400);text-transform:uppercase}
+
+.dsec{margin-top:56px}
+.dsh{display:flex;align-items:center;gap:12px;margin-bottom:28px}
+.dsh .letter{width:30px;height:30px;border-radius:3px;display:flex;align-items:center;justify-content:center;background:var(--v400);color:var(--n900);font:800 14px/1 var(--mono)}
+.dsh h2{font:800 13px/1 var(--mono);letter-spacing:.24em;text-transform:uppercase;color:#fff}
+.dsh .rule{flex:1;height:1px;background:repeating-linear-gradient(90deg,#3a3a3a 0 2px,transparent 2px 6px)}
+.dsh .meta{font:700 10px/1 var(--mono);letter-spacing:.14em;color:var(--n500);text-transform:uppercase}
+
+.frames{display:flex;flex-wrap:wrap;gap:60px 44px}
+.fw{display:flex;flex-direction:column;gap:14px;width:390px}
+.fw figcaption{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;align-items:center;align-content:start;min-height:54px}
+.fw figcaption b{font:800 11px/1.2 var(--mono);letter-spacing:.18em;text-transform:uppercase;color:#fff}
+.fw figcaption em{grid-column:2;font-style:normal;font-size:12.5px;color:var(--n500)}
+
+/* ── Android phone frame (390×844) ──────────────────────────────────────── */
+.phone{position:relative;width:390px;height:844px;border-radius:46px;background:#000;flex:none;
+  box-shadow:0 0 0 1px #2a2a2a,0 0 0 9px #0b0b0b,0 0 0 10px #303030,0 50px 90px -30px rgba(0,0,0,.95)}
+.screen{position:absolute;inset:0;border-radius:46px;overflow:hidden;background:var(--n900);display:flex;flex-direction:column}
+.screen.black{background:#000}
+.sbar{height:34px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:4px 26px 0 30px;font:600 12.5px/1 var(--mono);color:var(--n200);position:relative}
+.sbar .punch{position:absolute;left:50%;top:11px;width:13px;height:13px;margin-left:-6.5px;border-radius:50%;background:#000;box-shadow:0 0 0 1.5px #1a1a1a}
+.sbar .r{display:flex;align-items:center;gap:6px}
+.sig{display:flex;align-items:flex-end;gap:1.5px;height:11px}.sig i{width:3px;background:var(--n200);border-radius:.5px}
+.sig i:nth-child(1){height:4px}.sig i:nth-child(2){height:6px}.sig i:nth-child(3){height:8.5px}.sig i:nth-child(4){height:11px;opacity:.35}
+.bat{width:22px;height:11px;border-radius:2px;box-shadow:inset 0 0 0 1.2px var(--n300);padding:2px;position:relative}
+.bat::after{content:"";position:absolute;right:-3px;top:3.5px;width:2px;height:4px;background:var(--n300);border-radius:0 1px 1px 0}
+.bat i{display:block;height:100%;width:74%;background:var(--n200);border-radius:1px}
+.gesture{height:22px;flex:none;display:flex;align-items:center;justify-content:center}
+.gesture i{width:108px;height:4px;border-radius:2px;background:var(--n300);opacity:.55}
+
+/* app bar */
+.appbar{height:52px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 16px 0 18px;
+  background:#1a1a1a;border-bottom:1px solid #050505;box-shadow:none;position:relative;z-index:2}
+.brand{display:flex;align-items:center;gap:9px}
+.brand .logo{width:20px;height:20px}
+.brand span{font:900 14px/1 var(--sans);letter-spacing:.36em;color:#fff}
+.crumb{display:flex;align-items:center;gap:8px}
+.content{flex:1;min-height:0;overflow:hidden;position:relative}
+.blk{padding:16px 16px 4px}
+
+/* tab bar = key row */
+.tabbar{flex:none;display:grid;grid-template-columns:repeat(4,1fr);background:#1b1b1b;border-top:1px solid #050505;box-shadow:none}
+.tab{position:relative;height:62px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:var(--n500)}
+.tab+.tab{border-left:1px solid #0a0a0a;box-shadow:none}
+.tab .tn{position:absolute;top:8px;right:9px;font:700 8px/1 var(--mono);color:var(--n600);letter-spacing:.08em}
+.tab>.led{position:absolute;top:9px;left:10px;width:5px;height:5px}
+.tab b{font:700 9px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase}
+.tab.on{background:#111;box-shadow:inset 0 2px 5px rgba(0,0,0,.7);color:var(--v300)}
+.tab.on b{color:var(--v300)}
+.tab .cnt{position:absolute;top:9px;left:calc(50% + 4px);height:14px;min-width:20px;font-size:9px}
+.tabwrap{flex:none;background:#161616}
+
+/* list rows with machined seams */
+.rows>*{border-bottom:1px solid #0b0b0b;box-shadow:none}
+.row{display:flex;align-items:center;gap:12px;padding:12px 16px;min-height:68px}
+.row .main{flex:1;min-width:0}
+.row .t1{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.row .name{font:700 15px/1.2 var(--sans);color:#fff}
+.row .time{font:600 10px/1 var(--mono);color:var(--n500);letter-spacing:.06em;flex:none}
+.row .t2{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:5px}
+.row .pv{font-size:13px;color:var(--n400)}
+.row .ix{font:700 9px/1 var(--mono);color:var(--n600);width:14px;letter-spacing:.04em}
+.row.active{background:#121212;box-shadow:inset 3px 0 0 var(--v400)}
+.daysep{display:flex;align-items:center;gap:8px;padding:14px 16px 6px}
+.daysep .rule{flex:1;height:1px;background:#262626}
+
+/* home */
+.status{padding:12px 14px 11px}
+.st-row{display:flex;align-items:center;gap:8px;font-size:11px;letter-spacing:.14em;font-weight:700}
+.st-title{font-size:12px;letter-spacing:.18em}
+.st-meta{margin-left:auto;font-size:10px}
+.st-id{margin:12px 0 10px}
+.st-foot{font-size:9px}
+.pips{display:flex;gap:3px}.pips i{width:12px;height:5px;border-radius:1px;background:rgba(166,132,255,.12)}.pips i.on{background:var(--v400);box-shadow:0 0 4px rgba(166,132,255,.6)}
+.id-row{display:flex;align-items:center;justify-content:space-between;margin-top:14px;padding:0 2px}
+.id-row .who{display:flex;align-items:baseline;gap:10px}
+.id-name{font:700 15px var(--sans);color:#fff}
+.hero-keys{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.bigkey{height:100px;flex-direction:column;align-items:stretch;justify-content:space-between;padding:11px 12px 12px;text-align:left;border-radius:6px}
+.bigkey .top{display:flex;justify-content:space-between;align-items:center}
+.bigkey .name{display:block;font:800 15px/1.1 var(--mono);letter-spacing:.14em}
+.bigkey .sub{display:block;font:600 9px/1.3 var(--mono);letter-spacing:.1em;opacity:.72;margin-top:5px;white-space:normal;text-transform:uppercase}
+.carts{display:flex;gap:10px}
+.cart{width:112px;flex:none;padding:10px;border-radius:5px;background:#1d1d1d;border:1px solid #070707;box-shadow:none}
+.cart .nm{display:block;font:700 13px/1.2 var(--sans);color:#fff;margin-top:9px}
+.cart .nid{display:block;font:600 9px/1 var(--mono);color:var(--n500);margin-top:3px;letter-spacing:.04em}
+.cart .ks{display:flex;gap:6px;margin-top:10px}
+.cart .ks .key{flex:1}
+
+/* dm */
+.dmhead{height:60px;flex:none;display:flex;align-items:center;gap:10px;padding:0 12px;background:#1a1a1a;border-bottom:1px solid #050505;box-shadow:none;position:relative;z-index:2}
+.dmhead .who{flex:1;min-width:0}
+.dmhead .nm{font:700 16px/1.1 var(--sans);color:#fff}
+.dmhead .st{display:flex;align-items:center;gap:6px;margin-top:4px;font:700 9.5px/1 var(--mono);letter-spacing:.12em;color:var(--n400)}
+.pathstrip{display:flex;align-items:center;gap:8px;padding:10px 16px 0;font:700 9px/1 var(--mono);letter-spacing:.16em;color:var(--n500)}
+.pathstrip .rule{flex:1;height:1px;background:repeating-linear-gradient(90deg,#333 0 2px,transparent 2px 5px)}
+.thread{padding:12px 14px 12px;display:flex;flex-direction:column;gap:14px}
+.m{display:flex;flex-direction:column;align-items:flex-start;max-width:100%}
+.m.out{align-items:flex-end}
+.mh{display:flex;gap:8px;margin-bottom:5px;font:700 9px/1 var(--mono);letter-spacing:.14em;color:var(--n500)}
+.m.out .mh .who{color:var(--v300)}
+.bub{max-width:82%;padding:9px 12px;border-radius:4px;font:14px/1.42 var(--sans)}
+.bub.in{background:#242424;border:1px solid #0a0a0a;box-shadow:none;color:var(--n200);border-top-left-radius:0}
+.bub.out{background:var(--v400);color:#141414;border-top-right-radius:0;box-shadow:none}
+.mstat{margin-top:5px;font:700 9px/1 var(--mono);letter-spacing:.14em;color:var(--n500)}
+.filecard{width:270px;border-radius:5px;background:#1f1f1f;border:1px solid #070707;box-shadow:none;overflow:hidden}
+.fc-h{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid #0a0a0a;box-shadow:none}
+.fc-b{display:flex;align-items:center;gap:11px;padding:11px 10px}
+.fglyph{width:34px;height:42px;flex:none;position:relative;background:#0e0e0e;border-radius:2px;box-shadow:inset 0 0 0 1px #333;display:flex;align-items:flex-end;justify-content:center;padding-bottom:5px;font:800 8px/1 var(--mono);letter-spacing:.08em;color:var(--v300)}
+.fglyph::before{content:"";position:absolute;right:0;top:0;width:9px;height:9px;background:linear-gradient(225deg,#171717 50%,#3a3a3a 50%)}
+.fn{font:700 13.5px/1.25 var(--sans);color:#fff}
+.fs{font:600 10px/1 var(--mono);letter-spacing:.08em;color:var(--n500);margin-top:4px}
+.fc-k{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:0 10px 10px}
+.fc-k .key{width:100%}
+.fc-p{padding:0 10px 11px}
+.fc-p .lcd{padding:8px 9px}
+.fc-p .rd{display:flex;justify-content:space-between;margin-top:7px;font:700 9px/1 var(--mono);letter-spacing:.1em}
+.composer{flex:none;display:flex;align-items:center;gap:8px;padding:10px 12px;background:#1a1a1a;border-top:1px solid #050505;box-shadow:none}
+.composer .field{flex:1;height:42px}
+
+/* contacts / settings */
+.youstrip{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid #0b0b0b;box-shadow:none}
+.youstrip .lcd{flex:1;display:flex;align-items:center;gap:8px;height:34px;padding:0 10px;font:700 11px/1 var(--mono);letter-spacing:.12em}
+.req{display:flex;align-items:center;gap:12px;padding:12px 16px;background:rgba(166,132,255,.05);box-shadow:inset 2px 0 0 var(--v400)}
+.req .main{flex:1;min-width:0}
+.req .nid{font:700 13px/1.2 var(--mono);color:#fff;letter-spacing:.04em}
+.req .why{font-size:12px;color:var(--n400);margin-top:3px}
+.crow .nid{font:600 10px/1 var(--mono);color:var(--n500);letter-spacing:.06em;margin-top:5px;display:flex;gap:8px;align-items:center}
+.ksgroup{display:flex;gap:2px;padding:3px;border-radius:7px;background:#0b0b0b;box-shadow:var(--recess)}
+.ksgroup .key{height:34px;width:36px;min-width:0;padding:0;border-radius:4px}
+.setrow{padding:13px 16px;border-bottom:1px solid #0b0b0b;box-shadow:none}
+.setrow .hd{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:9px}
+.setrow .desc{font-size:12px;color:var(--n500);margin-top:3px}
+.selector{display:flex;align-items:center;gap:10px;height:42px;padding:0 6px 0 12px;border-radius:4px;background:#0f0f0f;box-shadow:var(--recess);font:14px var(--sans);color:var(--n200)}
+.selector .sp{flex:1}
+.selector .chev{width:30px;height:30px;border-radius:4px;display:flex;align-items:center;justify-content:center;background:#2b2b2b;box-shadow:var(--key);color:var(--n300)}
+.slide{position:relative;width:62px;height:30px;border-radius:4px;background:#0b0b0b;box-shadow:var(--recess);flex:none}
+.slide i{position:absolute;top:3px;left:3px;width:28px;height:24px;border-radius:3px;background:#2e2e2e;box-shadow:var(--key);
+  background-image:repeating-linear-gradient(90deg,transparent 0 9px,rgba(0,0,0,.45) 9px 10px,rgba(255,255,255,.06) 10px 11px,transparent 11px 13px),#2e2e2e}
+.slide.on i{left:31px}
+.slide b{position:absolute;top:10px;font:800 8px/1 var(--mono);letter-spacing:.1em}
+.slide.on b{left:8px;color:var(--v300);}
+.slide:not(.on) b{right:7px;color:var(--n600)}
+.nodehex{padding:10px 12px;font:700 12px/1.65 var(--mono);letter-spacing:.08em;word-spacing:.25em}
+.knobrow{display:flex;align-items:center;gap:14px}
+.knob{width:68px;height:68px;flex:none}
+
+/* call screens */
+.callwrap{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
+.vid{position:absolute;inset:0;overflow:hidden}
+.vid .person{position:absolute;left:50%;bottom:0;transform:translateX(-50%);width:92%}
+.v-omar{background:radial-gradient(55% 40% at 80% 16%,rgba(255,196,140,.26),transparent 70%),radial-gradient(45% 35% at 12% 38%,rgba(90,110,150,.2),transparent 70%),linear-gradient(170deg,#29262e 0%,#1d1b20 52%,#111014 100%)}
+.v-omar::before{content:"";position:absolute;left:6%;top:12%;width:34%;height:32%;opacity:.55;
+  background:repeating-linear-gradient(90deg,rgba(255,255,255,.05) 0 7px,transparent 7px 10px,rgba(255,220,180,.05) 10px 19px,transparent 19px 23px),linear-gradient(transparent 48%,rgba(0,0,0,.4) 48% 52%,transparent 52%)}
+.v-self{background:radial-gradient(70% 50% at 30% 10%,rgba(160,190,220,.22),transparent 70%),#25303a}
+.v-sara{background:radial-gradient(60% 50% at 18% 18%,rgba(120,210,190,.18),transparent 70%),linear-gradient(160deg,#1e2927,#111715)}
+.v-karim{background:radial-gradient(60% 50% at 82% 10%,rgba(230,200,160,.2),transparent 70%),linear-gradient(170deg,#2a2622,#13110f)}
+.callbar{position:absolute;top:0;left:0;right:0;z-index:3;display:flex;justify-content:space-between;align-items:flex-start;gap:8px;padding:10px 12px 28px;background:linear-gradient(180deg,rgba(0,0,0,.78),transparent)}
+.cl{display:flex;align-items:center;gap:10px;padding:7px 10px 7px 9px;background:rgba(10,10,10,.88)}
+.cl .who{font:700 9.5px/1.25 var(--mono);letter-spacing:.14em;color:var(--n300)}
+.cl .who small{display:block;font-size:8.5px;color:var(--n500);letter-spacing:.12em}
+.cr{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+.cr .rowx{display:flex;gap:6px}
+.tag{position:absolute;display:flex;align-items:center;gap:6px;padding:4px 7px;background:rgba(10,10,10,.85);border-radius:2px;font:700 9.5px/1 var(--mono);letter-spacing:.14em;color:var(--n200);box-shadow:inset 0 0 0 1px rgba(255,255,255,.07);z-index:2}
+.pip{position:absolute;right:12px;bottom:12px;width:96px;height:128px;border-radius:4px;overflow:hidden;box-shadow:0 0 0 1px #3a3a3a,0 10px 24px -8px #000;z-index:3}
+.pip .person{width:120%}
+.ticks::before,.ticks::after{content:"";position:absolute;width:10px;height:10px;z-index:2;border-color:rgba(255,255,255,.5);border-style:solid}
+.ticks::before{left:8px;top:8px;border-width:1px 0 0 1px}.ticks::after{right:8px;bottom:8px;border-width:0 1px 1px 0}
+
+/* call dock (restyled CallControls) */
+.dockrow{flex:none;display:flex;justify-content:center;padding:10px 8px 6px}
+.dock{display:flex;align-items:flex-start;gap:4px;padding:7px 7px 6px;border-radius:12px;background:#1b1b1b;border:1px solid #050505;
+  box-shadow:0 0 0 1px #262626,0 18px 40px -16px rgba(0,0,0,.9)}
+.dock .cell{display:flex;flex-direction:column;align-items:center;gap:5px}
+.dock .well{border-radius:8px;padding:3px}
+.dk{width:42px;height:42px;min-width:0;padding:0;border-radius:6px}
+.dk.chev{width:24px}
+.dk.end{width:54px}
+.dk .lvl{position:absolute;left:50%;bottom:5px;transform:translateX(-50%);display:flex;gap:1.5px}
+.dk .lvl i{width:3px;height:2px;background:rgba(255,255,255,.14)}.dk .lvl i.on{background:var(--v400);box-shadow:none}
+.dk.off{--face:#f8333c;--face2:#dc1f29;--ink:#fff;border-color:#3d0508}
+.dk .cnt{position:absolute;top:-6px;right:-6px;height:14px;min-width:16px;font-size:9px;padding:0 3px}
+.dock .div{width:1px;align-self:stretch;margin:4px 2px 15px;background:#050505;box-shadow:none}
+.dock.lg{gap:7px;padding:9px 10px 7px}.dock.lg .dk{width:48px;height:48px}.dock.lg .dk.chev{width:26px}.dock.lg .dk.end{width:auto;padding:0 18px;gap:9px}
+
+/* lobby */
+.lobby{flex:1;display:flex;flex-direction:column;align-items:stretch;padding:4px 18px 0;gap:14px}
+.lob-top{display:flex;align-items:center;justify-content:space-between}
+.callee{display:flex;align-items:center;gap:16px;padding:6px 2px}
+.ringav{position:relative;width:76px;height:76px;flex:none}
+.ringav .av{width:76px;height:76px;font-size:30px;border-radius:6px;color:var(--v300)}
+.ringav span{position:absolute;inset:0;border-radius:8px;border:1px solid rgba(166,132,255,.55);animation:ring 2.2s ease-out infinite}
+.ringav span:nth-child(2){animation-delay:1.1s}
+@keyframes ring{0%{transform:scale(1);opacity:.9}100%{transform:scale(1.45);opacity:0}}
+.preview{position:relative;flex:1;min-height:196px;border-radius:5px;overflow:hidden;box-shadow:0 0 0 1px #2e2e2e}
+.preview .person{width:58%}
+
+/* group */
+.ggrid{position:absolute;inset:66px 8px 8px;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1.25fr 1fr;gap:6px}
+.tile{position:relative;overflow:hidden;border-radius:4px;box-shadow:0 0 0 1px #2a2a2a}
+.tile.speak{grid-column:1/3;box-shadow:0 0 0 2px var(--v400),0 0 18px rgba(166,132,255,.3)}
+.tile .person{position:absolute;left:50%;bottom:0;transform:translateX(-50%);width:88%}
+.camoff{background:#0b0b0b;display:flex;align-items:center;justify-content:center}
+.mutechip{position:absolute;top:7px;left:7px;width:22px;height:22px;border-radius:3px;background:var(--err);color:#fff;display:flex;align-items:center;justify-content:center;z-index:2}
+.selfpill{position:absolute;right:14px;bottom:14px;z-index:4;display:flex;align-items:center;gap:6px;height:28px;padding:0 9px;border-radius:3px;background:rgba(10,10,10,.9);box-shadow:inset 0 0 0 1px #3a3a3a;font:700 9.5px/1 var(--mono);letter-spacing:.14em;color:var(--v300)}
+
+/* ── desktop frames (1280×800) ─────────────────────────────────────────── */
+.dframes{display:flex;flex-direction:column;gap:56px}
+.dfw{display:flex;flex-direction:column;gap:14px}
+.dfw figcaption{display:flex;align-items:center;gap:10px}
+.dfw figcaption b{font:800 11px/1.2 var(--mono);letter-spacing:.18em;text-transform:uppercase;color:#fff}
+.dfw figcaption em{font-style:normal;font-size:12.5px;color:var(--n500)}
+.desk{width:1280px;height:800px;border-radius:12px;overflow:hidden;display:flex;flex-direction:column;background:var(--n900);box-shadow:0 0 0 1px #2e2e2e,0 50px 100px -30px #000}
+.titlebar{height:34px;flex:none;display:flex;align-items:center;gap:8px;padding:0 14px;background:#121212;border-bottom:1px solid #050505;box-shadow:none}
+.titlebar .tl{width:11px;height:11px;border-radius:50%;background:#3a3a3a;box-shadow:inset 0 0 0 1px rgba(0,0,0,.4)}
+.titlebar .ttl{position:absolute;left:50%;transform:translateX(-50%);font:700 10px/1 var(--mono);letter-spacing:.3em;color:var(--n500)}
+.titlebar .rt{margin-left:auto;display:flex;align-items:center;gap:8px;font:700 9px/1 var(--mono);letter-spacing:.14em;color:var(--n500)}
+.dbody{flex:1;min-height:0;display:grid}
+.rail{display:flex;flex-direction:column;align-items:center;gap:8px;padding:14px 0;background:linear-gradient(90deg,#1a1a1a,#161616);border-right:1px solid #050505;box-shadow:none}
+.rk{position:relative;width:58px;height:58px;border-radius:6px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:var(--n500)}
+.rk b{font:700 8px/1 var(--mono);letter-spacing:.12em}
+.rk .tn{position:absolute;top:5px;right:6px;font:700 7.5px/1 var(--mono);color:var(--n600)}
+.rk>.led{position:absolute;top:6px;left:6px;width:5px;height:5px}
+.rk.on{background:#0f0f0f;box-shadow:var(--recess);color:var(--v300)}
+.rk .cnt{position:absolute;bottom:22px;right:6px;height:13px;min-width:18px;font-size:8.5px}
+.pane{display:flex;flex-direction:column;min-width:0;min-height:0;border-right:1px solid #050505;box-shadow:none}
+.panehead{height:56px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 16px;border-bottom:1px solid #050505;box-shadow:none}
+.inspector{display:flex;flex-direction:column;padding:16px;gap:16px;background:#151515;overflow:hidden}
+.kv{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #0b0b0b;box-shadow:none;font:700 10px/1 var(--mono);letter-spacing:.12em}
+.kv span:first-child{color:var(--n500)}.kv span:last-child{color:var(--n200)}
+.popover{position:absolute;bottom:122px;left:50%;margin-left:-298px;width:260px;border-radius:6px;background:#161616;box-shadow:0 0 0 1px #050505,0 0 0 2px #262626,0 24px 50px -12px #000;padding:6px;z-index:6}
+.popover .opt{display:flex;align-items:center;gap:10px;height:40px;padding:0 10px;border-radius:4px;font-size:13.5px;color:var(--n400)}
+.popover .opt.sel{background:#0e0e0e;box-shadow:var(--recess);color:#fff}
+
+/* ── design system strip ────────────────────────────────────────────────── */
+.ds{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.mod{padding:16px 18px 18px;border-radius:6px;background:#1a1a1a;border:1px solid #070707;box-shadow:none}
+.mod.wide{grid-column:span 2}
+.sw{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.sw div{font:700 9px/1.35 var(--mono);letter-spacing:.06em;color:var(--n400)}
+.sw div i{display:block;height:46px;border-radius:3px;margin-bottom:7px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.07)}
+.sw div b{display:block;color:#fff;letter-spacing:.1em;font-size:9.5px}
+.typerow{display:grid;grid-template-columns:118px 1fr;align-items:baseline;gap:12px;padding:8px 0;border-bottom:1px solid #0b0b0b;box-shadow:none}
+.typerow .k{font:700 9px/1.3 var(--mono);letter-spacing:.1em;color:var(--n500)}
+.keystates{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;align-items:end}
+.keystates div{display:flex;flex-direction:column;align-items:center;gap:9px}
+.lcdset{display:grid;grid-template-columns:1fr 1fr;gap:16px 18px}
+.lcdset .cap{margin-top:8px}
+.ledset{display:flex;flex-direction:column;gap:10px}
+.ledset div{display:flex;align-items:center;gap:10px;font:700 10px/1 var(--mono);letter-spacing:.12em;color:var(--n300)}
+.ledset small{margin-left:auto;font:600 10px/1 var(--sans);letter-spacing:0;color:var(--n500)}
+
+/* ── build notes ───────────────────────────────────────────────────────── */
+.build{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.build .mod h3{display:flex;align-items:center;gap:9px;font:800 11px/1 var(--mono);letter-spacing:.18em;text-transform:uppercase;color:#fff;margin-bottom:12px}
+.build p,.build li{font-size:13.5px;color:var(--n400);line-height:1.55}
+.build ul{padding-left:18px;margin-top:6px}.build li{margin:3px 0}
+.build li b,.build p b{color:var(--n200)}
+.build code{font:12px/1.5 var(--mono);color:var(--v300)}
+pre{margin-top:10px;padding:12px 14px;border-radius:4px;background:#0b0b0b;box-shadow:var(--recess);font:11.5px/1.6 var(--mono);color:var(--n300);overflow:auto;white-space:pre}
+pre .c{color:var(--n500)}pre .v{color:var(--v300)}
+</style>
+</head>
+<body><!-- v3: v1 layout with bevel highlights, surface gradients and violet glows removed -->
+
+<!-- ═══════════════ SPRITE: 7-seg digits, pictograms, gradients ═══════════════ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <polygon id="sa" points="2,2 3,1 9,1 10,2 9,3 3,3"/>
+    <polygon id="sg" points="2,10 3,9 9,9 10,10 9,11 3,11"/>
+    <polygon id="sd" points="2,18 3,17 9,17 10,18 9,19 3,19"/>
+    <polygon id="sf" points="1.5,2.5 2.5,3.5 2.5,8.5 1.5,9.5 .5,8.5 .5,3.5"/>
+    <polygon id="sb" points="10.5,2.5 11.5,3.5 11.5,8.5 10.5,9.5 9.5,8.5 9.5,3.5"/>
+    <polygon id="se" points="1.5,10.5 2.5,11.5 2.5,16.5 1.5,17.5 .5,16.5 .5,11.5"/>
+    <polygon id="sc" points="10.5,10.5 11.5,11.5 11.5,16.5 10.5,17.5 9.5,16.5 9.5,11.5"/>
+    <g id="d0"><use href="#sa"/><use href="#sb"/><use href="#sc"/><use href="#sd"/><use href="#se"/><use href="#sf"/></g>
+    <g id="d1"><use href="#sb"/><use href="#sc"/></g>
+    <g id="d2"><use href="#sa"/><use href="#sb"/><use href="#sg"/><use href="#se"/><use href="#sd"/></g>
+    <g id="d3"><use href="#sa"/><use href="#sb"/><use href="#sg"/><use href="#sc"/><use href="#sd"/></g>
+    <g id="d4"><use href="#sf"/><use href="#sg"/><use href="#sb"/><use href="#sc"/></g>
+    <g id="d5"><use href="#sa"/><use href="#sf"/><use href="#sg"/><use href="#sc"/><use href="#sd"/></g>
+    <g id="d6"><use href="#sa"/><use href="#sf"/><use href="#sg"/><use href="#se"/><use href="#sc"/><use href="#sd"/></g>
+    <g id="d7"><use href="#sa"/><use href="#sb"/><use href="#sc"/></g>
+    <g id="d8"><use href="#d0"/><use href="#sg"/></g>
+    <g id="d9"><use href="#sa"/><use href="#sb"/><use href="#sc"/><use href="#sd"/><use href="#sf"/><use href="#sg"/></g>
+    <g id="col"><rect x=".5" y="5.5" width="2.2" height="2.2"/><rect x=".5" y="12.5" width="2.2" height="2.2"/></g>
+    <!-- ghost 88:88 -->
+    <g id="g4"><use href="#d8"/><use href="#d8" x="14"/><use href="#col" x="28"/><use href="#d8" x="34"/><use href="#d8" x="48"/></g>
+    <g id="g2"><use href="#d8"/><use href="#d8" x="14"/></g>
+
+    <radialGradient id="knobg" cx="38%" cy="28%" r="85%"><stop offset="0" stop-color="#3b3b3b"/><stop offset=".6" stop-color="#222"/><stop offset="1" stop-color="#151515"/></radialGradient>
+    <linearGradient id="skinA" x1="0" y1="0" x2=".9" y2="1"><stop offset="0" stop-color="#5d4c45"/><stop offset=".55" stop-color="#352b28"/><stop offset="1" stop-color="#181312"/></linearGradient>
+    <linearGradient id="skinB" x1="0" y1="0" x2=".9" y2="1"><stop offset="0" stop-color="#606b76"/><stop offset=".55" stop-color="#363e46"/><stop offset="1" stop-color="#161b20"/></linearGradient>
+    <linearGradient id="skinC" x1="0" y1="0" x2=".9" y2="1"><stop offset="0" stop-color="#53615b"/><stop offset=".55" stop-color="#2e3733"/><stop offset="1" stop-color="#131816"/></linearGradient>
+    <linearGradient id="skinD" x1="0" y1="0" x2=".9" y2="1"><stop offset="0" stop-color="#5f554c"/><stop offset=".55" stop-color="#372f29"/><stop offset="1" stop-color="#16120f"/></linearGradient>
+  </defs>
+
+  <symbol id="person" viewBox="0 0 200 220"><ellipse cx="100" cy="82" rx="35" ry="43"/><rect x="90" y="116" width="20" height="26"/><path d="M12 220c4-52 40-80 88-82 48 2 84 30 88 82z"/></symbol>
+  <symbol id="logo" viewBox="0 0 20 20"><rect width="20" height="20" rx="3" fill="#a684ff"/><path d="M4.5 16.5V10a5.5 5.5 0 0 1 11 0v6.5h-3.2V10a2.3 2.3 0 0 0-4.6 0v6.5z" fill="#171717"/></symbol>
+
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></symbol>
+  <symbol id="i-mic-off" viewBox="0 0 24 24"><path d="M15 10V6a3 3 0 0 0-5.6-1.5M9 9v2a3 3 0 0 0 4.6 2.5M18.5 11a6.5 6.5 0 0 1-1.2 3.8M5.5 11a6.5 6.5 0 0 0 10 5.5M12 17.5V21M8.5 21h7M3.5 3.5l17 17"/></symbol>
+  <symbol id="i-cam" viewBox="0 0 24 24"><rect x="2.5" y="6" width="13" height="12" rx="1"/><path d="M15.5 10.5l6-3.5v10l-6-3.5z"/></symbol>
+  <symbol id="i-cam-off" viewBox="0 0 24 24"><path d="M15.5 13v5h-13V6h3M9 6h6.5v4.5M15.5 10.5l6-3.5v10l-3-1.7M3.5 3.5l17 17"/></symbol>
+  <symbol id="i-flip" viewBox="0 0 24 24"><path d="M3 7.5h3.5L8.5 5h7l2 2.5H21V19H3z"/><path d="M8.6 12.5a3.5 3.5 0 0 1 6.1-2.1M15.4 13.5a3.5 3.5 0 0 1-6.1 2.1"/><path d="M14.8 8.6v2h-2M9.2 17.4v-2h2"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M3.5 4.5h17v12h-10l-5 4v-4h-2z"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.7" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><path d="M5 3.5h4l2 5-2.6 1.6a11 11 0 0 0 5.5 5.5L15.5 13l5 2v4a1.5 1.5 0 0 1-1.5 1.5A16.5 16.5 0 0 1 3.5 5 1.5 1.5 0 0 1 5 3.5z"/></symbol>
+  <symbol id="i-hang" viewBox="0 0 24 24"><path d="M2.5 14.5v-2.3c0-1 .5-1.8 1.4-2.2C6.4 8.8 9.1 8.2 12 8.2s5.6.6 8.1 1.8c.9.4 1.4 1.2 1.4 2.2v2.3l-4.6 1.2-1.2-3.2a10 10 0 0 0-7.4 0l-1.2 3.2z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-chev-up" viewBox="0 0 24 24"><path d="M6.5 14.5L12 9l5.5 5.5"/></symbol>
+  <symbol id="i-chev-down" viewBox="0 0 24 24"><path d="M6.5 9.5L12 15l5.5-5.5"/></symbol>
+  <symbol id="i-chev-right" viewBox="0 0 24 24"><path d="M9.5 6.5L15 12l-5.5 5.5"/></symbol>
+  <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M3.5 9h4l5-4v14l-5-4h-4z"/><path d="M16 9.2a4 4 0 0 1 0 5.6M18.6 6.6a7.6 7.6 0 0 1 0 10.8"/></symbol>
+  <symbol id="i-qr" viewBox="0 0 24 24"><path d="M3.5 3.5h7v7h-7zM13.5 3.5h7v7h-7zM3.5 13.5h7v7h-7z"/><path d="M6 6h2v2H6zM16 6h2v2h-2zM6 16h2v2H6z" fill="currentColor" stroke="none"/><path d="M13.5 13.5h3v3h-3zM17.5 17.5h3v3h-3zM18 13.5h2.5M13.5 18v2.5"/></symbol>
+  <symbol id="i-user-plus" viewBox="0 0 24 24"><circle cx="9.5" cy="8" r="3.5"/><path d="M3 20.5a6.5 6.5 0 0 1 13 0M19 8v6M16 11h6"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><path d="M19.5 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.4 3.4 0 0 1 4.8 4.8l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6L14.5 7"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M3.5 11.5l17-8-6.5 17-3-6.5z"/><path d="M11 14l9.5-10.5"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.5 5.5L8 12l6.5 6.5"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3.5v11M7 10l5 5 5-5M4.5 20.5h15"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3.5 11L12 3.5l8.5 7.5v9.5h-6V15h-5v5.5h-6z"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20.5a6.5 6.5 0 0 1 13 0"/><path d="M15.5 4.8a3.5 3.5 0 0 1 0 6.4M18 14.5a6.5 6.5 0 0 1 3.5 6"/></symbol>
+  <symbol id="i-msgs" viewBox="0 0 24 24"><path d="M2.5 4h13v9h-7l-4 3v-3h-2z"/><path d="M18.5 8h3v9h-2v3l-4-3h-5.5v-2"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M3.5 7h9M18.5 7h2M3.5 17h3M12.5 17h8"/><rect x="12.5" y="4.5" width="6" height="5" rx="1"/><rect x="6.5" y="14.5" width="6" height="5" rx="1"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4.5" y="10.5" width="15" height="10" rx="1"/><path d="M8 10.5V7a4 4 0 0 1 8 0v3.5M12 14.5v2"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="12" height="12" rx="1"/><path d="M15.5 8.5v-5h-12v12h5"/></symbol>
+  <symbol id="i-ticket" viewBox="0 0 24 24"><path d="M2.5 6.5h19v3.5a2 2 0 0 0 0 4v3.5h-19V14a2 2 0 0 0 0-4z"/><path d="M14.5 7v1.5M14.5 11v2M14.5 15.5V17"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5l5 5"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5 10-11"/></symbol>
+  <symbol id="i-block" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/></symbol>
+  <symbol id="i-direct" viewBox="0 0 24 24"><rect x="2.5" y="10" width="4" height="4"/><rect x="17.5" y="10" width="4" height="4"/><path d="M6.5 12h11"/></symbol>
+  <symbol id="i-relay" viewBox="0 0 24 24"><rect x="2.5" y="14" width="4" height="4"/><rect x="17.5" y="14" width="4" height="4"/><rect x="10" y="4" width="4" height="4"/><path d="M5.5 14l5-6M18.5 14l-5-6"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l1-4.5L15.5 5l3.5 3.5L8.5 19z"/></symbol>
+  <symbol id="i-chevd" viewBox="0 0 24 24"><path d="M7 10.5l5 5 5-5"/></symbol>
+</svg>
+
+<div class="doc">
+
+<!-- ═════════════════════════════ HEADER ═════════════════════════════ -->
+<header class="dhead">
+  <div>
+    <div class="brandline"><svg class="logo"><use href="#logo"/></svg><span class="wm">NAFAQ</span><span class="model">TE-01</span></div>
+    <h1>Same colours, new chassis. <em>A pocket instrument</em> for private calls.</h1>
+    <p>The palette stays exactly as it is today: Nuxt UI dark neutral and violet-400 as the primary. The Teenage Engineering influence is all in form. Screens are machined panels with fine seams and numbered modules. Status shows in LCD windows, actions are chunky keys with real travel, and labels are small and printed. The brutalist 3&nbsp;px offset shadow becomes straight-down key travel. Green, amber and red appear only as LEDs.</p>
+    <div class="idx">
+      <span><i class="num">01</i>Home</span><span><i class="num">02</i>Messages</span><span><i class="num">03</i>DM</span><span><i class="num">04</i>Contacts</span><span><i class="num">05</i>Settings</span><span><i class="num">06</i>Lobby</span><span><i class="num">07</i>1:1 call</span><span><i class="num">08</i>Group</span><span><i class="num">09</i>Desktop chat</span><span><i class="num">10</i>Desktop call</span><span><i class="num">11</i>System</span><span><i class="num">12</i>Build</span>
+    </div>
+  </div>
+  <dl class="lcd spec">
+    <dt>Rev</dt><dd>A · 2026-12-07</dd>
+    <dt>Base</dt><dd>Nuxt UI 4.13</dd>
+    <dt>Primary</dt><dd>Violet-400</dd>
+    <dt>Neutral</dt><dd>Neutral-900</dd>
+    <dt>Signal</dt><dd>LED only</dd>
+    <dt>Target</dt><dd>Android first</dd>
+  </dl>
+</header>
+
+<!-- ═════════════════════════════ A · MOBILE ═════════════════════════════ -->
+<section class="dsec">
+  <div class="dsh"><span class="letter">A</span><h2>Mobile · Android 390×844</h2><i class="rule"></i><span class="meta">8 screens</span></div>
+  <div class="frames">
+
+  <!-- ───────────── 01 HOME ───────────── -->
+  <figure class="fw">
+    <figcaption><span class="num v">01</span><b>Home · call launcher</b><em>Identity, relay and boot progress in one LCD. Two hero keys.</em></figcaption>
+    <div class="phone"><div class="screen">
+      <div class="sbar"><span>9:41</span><i class="punch"></i><span class="r"><span class="sig"><i></i><i></i><i></i><i></i></span><span class="bat"><i></i></span></span></div>
+      <header class="appbar"><div class="brand"><svg class="logo"><use href="#logo"/></svg><span>NAFAQ</span></div><div class="crumb"><span class="lbl">Home</span><span class="num">01</span></div></header>
+      <div class="content">
+        <section class="blk">
+          <div class="sh"><span class="num">01</span><span class="lbl">Node</span><i class="rule"></i><span class="meta">IROH 1.4</span></div>
+          <div class="lcd status">
+            <div class="st-row"><span class="led g"></span><span class="ink st-title">RELAY ONLINE</span><span class="dim st-meta">EU-1 · 38 MS</span></div>
+            <div class="st-id"><span class="dmw"><span class="dm" style="--p:3px;font-size:31px">3753…EBC4</span></span></div>
+            <div class="st-row st-foot"><span class="pips"><i class="on"></i><i class="on"></i><i class="on"></i></span><span class="dim">NODE · RELAY · READY</span><span class="ink" style="margin-left:auto">PERSISTENT</span></div>
+          </div>
+          <div class="id-row">
+            <div class="who"><span class="lbl">You</span><span class="id-name">Hamza</span></div>
+            <div style="display:flex;gap:8px"><button class="key sm"><svg class="ic xs"><use href="#i-qr"/></svg>QR</button><button class="key sm"><svg class="ic xs"><use href="#i-copy"/></svg>Copy</button></div>
+          </div>
+        </section>
+        <section class="blk" style="padding-top:20px">
+          <div class="sh"><span class="num">02</span><span class="lbl">Call</span><i class="rule"></i></div>
+          <div class="hero-keys">
+            <button class="key primary bigkey"><span class="top"><svg class="ic"><use href="#i-cam"/></svg><span class="kn">A</span></span><span><span class="name">Start</span><span class="sub">New call · share ticket</span></span></button>
+            <button class="key bigkey"><span class="top"><svg class="ic"><use href="#i-ticket"/></svg><span class="kn">B</span></span><span><span class="name">Join</span><span class="sub">Paste or scan a ticket</span></span></button>
+          </div>
+        </section>
+        <section class="blk" style="padding-top:20px">
+          <div class="sh"><span class="num">03</span><span class="lbl">Online now</span><i class="rule"></i><span class="cnt">03</span></div>
+          <div class="carts">
+            <div class="cart"><div class="av">O<span class="led g"></span></div><span class="nm">Omar</span><span class="nid">3753…ebc4</span><div class="ks"><button class="key sm"><svg class="ic xs"><use href="#i-chat"/></svg></button><button class="key sm"><svg class="ic xs"><use href="#i-phone"/></svg></button></div></div>
+            <div class="cart"><div class="av">S<span class="led g"></span></div><span class="nm">Sara</span><span class="nid">a90c…31fe</span><div class="ks"><button class="key sm"><svg class="ic xs"><use href="#i-chat"/></svg></button><button class="key sm"><svg class="ic xs"><use href="#i-phone"/></svg></button></div></div>
+            <div class="cart"><div class="av">L<span class="led g"></span></div><span class="nm">Layla</span><span class="nid">5be2…08d7</span><div class="ks"><button class="key sm"><svg class="ic xs"><use href="#i-chat"/></svg></button><button class="key sm"><svg class="ic xs"><use href="#i-phone"/></svg></button></div></div>
+          </div>
+        </section>
+        <section style="padding-top:20px">
+          <div class="sh" style="padding:0 16px"><span class="num">04</span><span class="lbl">Recent</span><i class="rule"></i></div>
+          <div class="rows">
+            <div class="row"><span class="ix">01</span><span class="led v"></span><div class="main"><div class="t1"><span class="name">Omar</span><span class="time">14:02</span></div><div class="t2"><span class="pv ell">Sending you the deck now</span><span class="cnt">02</span></div></div></div>
+            <div class="row"><span class="ix">02</span><span class="led" style="visibility:hidden"></span><div class="main"><div class="t1"><span class="name">Sara</span><span class="time">13:15</span></div><div class="t2"><span class="pv ell">See you at 9 then</span></div></div></div>
+          </div>
+        </section>
+      </div>
+      <div class="tabwrap">
+        <nav class="tabbar">
+          <a class="tab on"><span class="led v"></span><span class="tn">01</span><svg class="ic"><use href="#i-home"/></svg><b>Home</b></a>
+          <a class="tab"><span class="led"></span><span class="tn">02</span><svg class="ic"><use href="#i-msgs"/></svg><b>Messages</b><span class="cnt">03</span></a>
+          <a class="tab"><span class="led"></span><span class="tn">03</span><svg class="ic"><use href="#i-users"/></svg><b>Contacts</b></a>
+          <a class="tab"><span class="led"></span><span class="tn">04</span><svg class="ic"><use href="#i-sliders"/></svg><b>Settings</b></a>
+        </nav>
+        <div class="gesture"><i></i></div>
+      </div>
+    </div></div>
+  </figure>
+
+  <!-- ───────────── 02 MESSAGES ───────────── -->
+  <figure class="fw">
+    <figcaption><span class="num v">02</span><b>Messages</b><em>Chats and requests on a recessed two-key switch. Unread counts sit in mini LCDs.</em></figcaption>
+    <div class="phone"><div class="screen">
+      <div class="sbar"><span>9:41</span><i class="punch"></i><span class="r"><span class="sig"><i></i><i></i><i></i><i></i></span><span class="bat"><i></i></span></span></div>
+      <header class="appbar"><div class="brand"><svg class="logo"><use href="#logo"/></svg><span>NAFAQ</span></div><div class="crumb"><span class="lbl">Messages</span><span class="num">02</span></div></header>
+      <div class="content">
+        <div style="padding:14px 16px 4px">
+          <div class="seg-ctl">
+            <button class="key on"><span class="led v"></span>Chats <span class="cnt" style="height:14px;min-width:18px;font-size:9px">03</span></button>
+            <button class="key"><span class="led"></span>Requests <span class="cnt" style="height:14px;min-width:18px;font-size:9px">01</span></button>
+          </div>
+          <div class="field" style="margin-top:12px;height:40px"><svg class="ic sm"><use href="#i-search"/></svg><span>Search conversations</span></div>
+        </div>
+        <div class="daysep"><span class="lbl" style="font-size:9px">Today</span><i class="rule"></i></div>
+        <div class="rows">
+          <div class="row"><div class="av">O<span class="led g"></span></div><div class="main"><div class="t1"><span class="name">Omar</span><span class="time">14:02</span></div><div class="t2"><span class="pv ell" style="color:var(--n200)">Sending you the deck now, check section 2</span><span class="cnt">02</span></div></div></div>
+          <div class="row"><div class="av">S<span class="led g"></span></div><div class="main"><div class="t1"><span class="name">Sara</span><span class="time">13:15</span></div><div class="t2"><span class="pv ell"><span class="mono" style="font-size:10px;color:var(--v300)">✓✓</span> You: See you at 9 then</span></div></div></div>
+          <div class="row"><div class="av">L<span class="led"></span></div><div class="main"><div class="t1"><span class="name">Layla</span><span class="time">11:48</span></div><div class="t2"><span class="pv ell" style="display:flex;align-items:center;gap:6px;color:var(--n200)"><svg class="ic xs" style="color:var(--v300)"><use href="#i-file"/></svg>architecture.pdf · 4.2 MB</span><span class="cnt">01</span></div></div></div>
+        </div>
+        <div class="daysep"><span class="lbl" style="font-size:9px">Earlier</span><i class="rule"></i></div>
+        <div class="rows">
+          <div class="row"><div class="av">K<span class="led"></span></div><div class="main"><div class="t1"><span class="name">Karim</span><span class="time">YDAY</span></div><div class="t2"><span class="pv ell">You: Call dropped, try again?</span><span class="mono" style="font-size:9px;letter-spacing:.14em;color:var(--warn)">QUEUED</span></div></div></div>
+          <div class="row"><div class="av">N<span class="led g"></span></div><div class="main"><div class="t1"><span class="name">Nour</span><span class="time">MON</span></div><div class="t2"><span class="pv ell">Thanks, got the photos</span></div></div></div>
+          <div class="row"><div class="av">H<span class="led"></span></div><div class="main"><div class="t1"><span class="name">Hana</span><span class="time">SUN</span></div><div class="t2"><span class="pv ell">You: Talk later</span></div></div></div>
+          <div class="row"><div class="av">T<span class="led"></span></div><div class="main"><div class="t1"><span class="name">Tarek</span><span class="time">02 DEC</span></div><div class="t2"><span class="pv ell">Ok</span></div></div></div>
+        </div>
+      </div>
+      <div class="tabwrap">
+        <nav class="tabbar">
+          <a class="tab"><span class="led"></span><span class="tn">01</span><svg class="ic"><use href="#i-home"/></svg><b>Home</b></a>
+          <a class="tab on"><span class="led v"></span><span class="tn">02</span><svg class="ic"><use href="#i-msgs"/></svg><b>Messages</b><span class="cnt">03</span></a>
+          <a class="tab"><span class="led"></span><span class="tn">03</span><svg class="ic"><use href="#i-users"/></svg><b>Contacts</b></a>
+          <a class="tab"><span class="led"></span><span class="tn">04</span><svg class="ic"><use href="#i-sliders"/></svg><b>Settings</b></a>
+        </nav>
+        <div class="gesture"><i></i></div>
+      </div>
+    </div></div>
+  </figure>
+
+  <!-- ───────────── 03 DM ───────────── -->
+  <figure class="fw">
+    <figcaption><span class="num v">03</span><b>DM · Omar</b><em>Hard-edged bubbles, a file offer with keys, and a segmented send meter</em></figcaption>
+    <div class="phone"><div class="screen">
+      <div class="sbar"><span>9:41</span><i class="punch"></i><span class="r"><span class="sig"><i></i><i></i><i></i><i></i></span><span class="bat"><i></i></span></span></div>
+      <header class="dmhead">
+        <button class="key sq"><svg class="ic"><use href="#i-back"/></svg></button>
+        <div class="av sm">O<span class="led g"></span></div>
+        <div class="who"><div class="nm">Omar</div><div class="st"><span>ONLINE</span><span style="color:var(--n600)">·</span><span style="color:var(--n500)">3753…EBC4</span></div></div>
+        <button class="key primary"><svg class="ic sm"><use href="#i-phone"/></svg>Call</button>
+      </header>
+      <div class="content" style="display:flex;flex-direction:column">
+        <div class="pathstrip"><svg class="ic xs"><use href="#i-lock"/></svg>E2E · DIRECT<i class="rule"></i>TODAY</div>
+        <div class="thread">
+          <div class="m in"><div class="mh"><span>OMAR</span><span>13:58</span></div><div class="bub in">Did you get a chance to look at the relay numbers?</div></div>
+          <div class="m out"><div class="mh"><span>14:00</span><span class="who">YOU</span></div><div class="bub out">Yes. Median handshake is 38 ms on direct, 120 relayed.</div><div class="mstat">✓✓ DELIVERED</div></div>
+          <div class="m in"><div class="mh"><span>OMAR</span><span>14:02</span></div>
+            <div class="filecard">
+              <div class="fc-h"><span class="num">01</span><span class="lbl" style="font-size:9px">File offer</span><span class="sp"></span><span class="led v blink"></span></div>
+              <div class="fc-b"><div class="fglyph">PDF</div><div class="main" style="min-width:0"><div class="fn ell">architecture.pdf</div><div class="fs">4.2 MB · FROM OMAR</div></div></div>
+              <div class="fc-k"><button class="key primary sm"><svg class="ic xs"><use href="#i-down"/></svg>Accept</button><button class="key sm">Decline</button></div>
+            </div>
+          </div>
+          <div class="m out"><div class="mh"><span>14:04</span><span class="who">YOU</span></div>
+            <div class="filecard" style="box-shadow:none">
+              <div class="fc-h"><span class="num">02</span><span class="lbl" style="font-size:9px">Sending</span><span class="sp"></span><button class="key sm sq" style="height:24px;width:24px;min-width:0"><svg class="ic xs"><use href="#i-x"/></svg></button></div>
+              <div class="fc-b"><div class="fglyph">ZIP</div><div class="main" style="min-width:0"><div class="fn ell">site-photos.zip</div><div class="fs">18.6 MB · TO OMAR</div></div></div>
+              <div class="fc-p"><div class="lcd flat">
+                <div class="segbar"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+                <div class="rd"><span class="ink">62%</span><span class="dim">11.5 / 18.6 MB</span><span class="dim">2.1 MB/S</span></div>
+              </div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <form class="composer" onsubmit="return false">
+        <button class="key sq" type="button"><svg class="ic"><use href="#i-clip"/></svg></button>
+        <div class="field"><span>Message Omar…</span></div>
+        <button class="key primary sq" type="button"><svg class="ic"><use href="#i-send"/></svg></button>
+      </form>
+      <div class="gesture" style="background:#171717"><i></i></div>
+    </div></div>
+  </figure>
+
+  <!-- ───────────── 04 CONTACTS ───────────── -->
+  <figure class="fw">
+    <figcaption><span class="num v">04</span><b>Contacts</b><em>Requests sit in their own module, above Trusted. Each row gets one well of actions.</em></figcaption>
+    <div class="phone"><div class="screen">
+      <div class="sbar"><span>9:41</span><i class="punch"></i><span class="r"><span class="sig"><i></i><i></i><i></i><i></i></span><span class="bat"><i></i></span></span></div>
+      <header class="appbar"><div class="brand"><svg class="logo"><use href="#logo"/></svg><span>NAFAQ</span></div><div class="crumb"><span class="lbl">Contacts</span><span class="num">03</span></div></header>
+      <div class="content">
+        <div class="youstrip">
+          <div class="lcd flat"><span class="dim">YOU</span><span class="ink">3753…EBC4</span><span class="sp"></span><svg class="ic xs dim"><use href="#i-qr"/></svg></div>
+          <button class="key primary"><svg class="ic sm"><use href="#i-plus"/></svg>Add</button>
+        </div>
+        <div class="sh" style="padding:16px 16px 0"><span class="num v">01</span><span class="lbl" style="color:var(--v300)">Requests</span><i class="rule"></i><span class="cnt">02</span></div>
+        <div class="rows">
+          <div class="req"><div class="av req">?</div><div class="main"><div class="nid">a1f0…77c2</div><div class="why">Sent you 2 messages · not a contact</div></div><button class="key primary sm">Accept</button><button class="key sm sq ghost-danger"><svg class="ic xs"><use href="#i-block"/></svg></button></div>
+          <div class="req"><div class="av req">?</div><div class="main"><div class="nid">9c2e…41ab</div><div class="why">Tried to call · 10:22</div></div><button class="key primary sm">Accept</button><button class="key sm sq ghost-danger"><svg class="ic xs"><use href="#i-block"/></svg></button></div>
+        </div>
+        <div class="sh" style="padding:20px 16px 0"><span class="num">02</span><span class="lbl">Trusted</span><i class="rule"></i><span class="cnt">06</span></div>
+        <div class="rows">
+          <div class="row crow"><div class="av">O<span class="led g"></span></div><div class="main"><div class="name">Omar</div><div class="nid">3753…ebc4 <span style="color:var(--ok)">● ON</span></div></div><div class="ksgroup"><button class="key"><svg class="ic sm"><use href="#i-chat"/></svg></button><button class="key"><svg class="ic sm"><use href="#i-phone"/></svg></button><button class="key"><svg class="ic sm"><use href="#i-more"/></svg></button></div></div>
+          <div class="row crow"><div class="av">S<span class="led g"></span></div><div class="main"><div class="name">Sara</div><div class="nid">a90c…31fe <span style="color:var(--ok)">● ON</span></div></div><div class="ksgroup"><button class="key"><svg class="ic sm"><use href="#i-chat"/></svg></button><button class="key"><svg class="ic sm"><use href="#i-phone"/></svg></button><button class="key"><svg class="ic sm"><use href="#i-more"/></svg></button></div></div>
+          <div class="row crow"><div class="av">L<span class="led g"></span></div><div class="main"><div class="name">Layla</div><div class="nid">5be2…08d7 <span style="color:var(--ok)">● ON</span></div></div><div class="ksgroup"><button class="key"><svg class="ic sm"><use href="#i-chat"/></svg></button><button class="key"><svg class="ic sm"><use href="#i-phone"/></svg></button><button class="key"><svg class="ic sm"><use href="#i-more"/></svg></button></div></div>
+          <div class="row crow"><div class="av">K<span class="led"></span></div><div class="main"><div class="name">Karim</div><div class="nid">e71d…c09a <span>SEEN 2H</span></div></div><div class="ksgroup"><button class="key"><svg class="ic sm"><use href="#i-chat"/></svg></button><button class="key"><svg class="ic sm"><use href="#i-phone"/></svg></button><button class="key"><svg class="ic sm"><use href="#i-more"/></svg></button></div></div>
+          <div class="row crow"><div class="av">N<span class="led"></span></div><div class="main"><div class="name">Nour</div><div class="nid">04ab…6f13 <span>SEEN 1D</span></div></div><div class="ksgroup"><button class="key"><svg class="ic sm"><use href="#i-chat"/></svg></button><button class="key"><svg class="ic sm"><use href="#i-phone"/></svg></button><button class="key"><svg class="ic sm"><use href="#i-more"/></svg></button></div></div>
+        </div>
+      </div>
+      <div class="tabwrap">
+        <nav class="tabbar">
+          <a class="tab"><span class="led"></span><span class="tn">01</span><svg class="ic"><use href="#i-home"/></svg><b>Home</b></a>
+          <a class="tab"><span class="led"></span><span class="tn">02</span><svg class="ic"><use href="#i-msgs"/></svg><b>Messages</b><span class="cnt">03</span></a>
+          <a class="tab on"><span class="led v"></span><span class="tn">03</span><svg class="ic"><use href="#i-users"/></svg><b>Contacts</b></a>
+          <a class="tab"><span class="led"></span><span class="tn">04</span><svg class="ic"><use href="#i-sliders"/></svg><b>Settings</b></a>
+        </nav>
+        <div class="gesture"><i></i></div>
+      </div>
+    </div></div>
+  </figure>
+
+  <!-- ───────────── 05 SETTINGS ───────────── -->
+  <figure class="fw">
+    <figcaption><span class="num v">05</span><b>Settings</b><em>The full node ID as grouped hex in an LCD. Selectors, a slide switch and an output knob.</em></figcaption>
+    <div class="phone"><div class="screen">
+      <div class="sbar"><span>9:41</span><i class="punch"></i><span class="r"><span class="sig"><i></i><i></i><i></i><i></i></span><span class="bat"><i></i></span></span></div>
+      <header class="appbar"><div class="brand"><svg class="logo"><use href="#logo"/></svg><span>NAFAQ</span></div><div class="crumb"><span class="lbl">Settings</span><span class="num">04</span></div></header>
+      <div class="content">
+        <div class="sh" style="padding:16px 16px 0"><span class="num">01</span><span class="lbl">Identity</span><i class="rule"></i><span class="meta">KEYSTORE</span></div>
+        <div class="setrow" style="padding-top:6px">
+          <div class="hd"><span class="lbl">Display name</span></div>
+          <div class="field"><span class="val">Hamza</span><span class="caret" style="margin-left:1px"></span><span class="sp"></span><svg class="ic sm"><use href="#i-pen"/></svg></div>
+        </div>
+        <div class="setrow">
+          <div class="hd"><span class="lbl">Node ID</span><div style="display:flex;gap:6px"><button class="key sm"><svg class="ic xs"><use href="#i-qr"/></svg>QR</button><button class="key sm"><svg class="ic xs"><use href="#i-copy"/></svg>Copy</button></div></div>
+          <div class="lcd flat nodehex"><span class="ink">3753</span> <span class="dim">a9f2 0c1d 4e8b 7f61 c0a2 5d9e 3b44 18cf 6a07 e2d9 5b31 c4a8 f0e6 927d</span> <span class="ink">ebc4</span></div>
+          <div style="display:flex;gap:6px;margin-top:12px"><button class="key sm" style="flex:1"><svg class="ic xs"><use href="#i-lock"/></svg>Export</button><button class="key sm" style="flex:1"><svg class="ic xs"><use href="#i-down"/></svg>Import</button><button class="key sm ghost-danger" style="flex:1">Reset</button></div>
+        </div>
+        <div class="sh" style="padding:16px 16px 0"><span class="num">02</span><span class="lbl">Devices</span><i class="rule"></i></div>
+        <div class="setrow" style="padding-top:6px">
+          <div class="hd"><span class="lbl">Microphone</span><span class="cnt" style="min-width:auto">-18 DB</span></div>
+          <div class="selector"><svg class="ic sm" style="color:var(--n400)"><use href="#i-mic"/></svg><span class="sp">Built-in microphone</span><span class="chev"><svg class="ic xs"><use href="#i-chevd"/></svg></span></div>
+        </div>
+        <div class="setrow">
+          <div class="knobrow">
+            <svg class="knob" viewBox="0 0 64 64" aria-label="Output level 72">
+              <g stroke="#4a4a4a" stroke-width="1.4">
+                <line x1="32" y1="2.5" x2="32" y2="6" transform="rotate(-135 32 32)"/><line x1="32" y1="2.5" x2="32" y2="6" transform="rotate(-108 32 32)"/><line x1="32" y1="2.5" x2="32" y2="6" transform="rotate(-81 32 32)"/><line x1="32" y1="2.5" x2="32" y2="6" transform="rotate(-54 32 32)"/><line x1="32" y1="2.5" x2="32" y2="6" transform="rotate(-27 32 32)"/><line x1="32" y1="2.5" x2="32" y2="6" transform="rotate(0 32 32)"/><line x1="32" y1="2.5" x2="32" y2="6" transform="rotate(27 32 32)"/><line x1="32" y1="2.5" x2="32" y2="6" transform="rotate(54 32 32)"/><line x1="32" y1="2.5" x2="32" y2="6" transform="rotate(81 32 32)"/><line x1="32" y1="2.5" x2="32" y2="6" transform="rotate(108 32 32)"/><line x1="32" y1="2.5" x2="32" y2="6" transform="rotate(135 32 32)"/>
+              </g>
+              <path d="M15.03 48.97A24 24 0 1 1 48.97 48.97" fill="none" stroke="#1f1f1f" stroke-width="2.5"/>
+              <path d="M15.03 48.97A24 24 0 1 1 52.66 19.78" fill="none" stroke="#a684ff" stroke-width="2.5" style="filter:drop-shadow(0 0 3px rgba(166,132,255,.7))"/>
+              <circle cx="32" cy="32" r="18.5" fill="url(#knobg)" stroke="#060606"/>
+              <circle cx="32" cy="32" r="14.5" fill="none" stroke="rgba(255,255,255,.05)"/>
+              <line x1="37.2" y1="28.9" x2="45.6" y2="24" stroke="#c4b4ff" stroke-width="2.6" stroke-linecap="square"/>
+            </svg>
+            <div style="flex:1">
+              <div class="lbl">Output level</div>
+              <div class="setrow desc" style="padding:0;border:0;box-shadow:none;margin-top:4px">Speaker · earpiece in calls</div>
+            </div>
+            <div class="lcd flat" style="padding:6px 8px"><svg class="seg" viewBox="0 0 29 20" style="height:22px"><g transform="translate(2.8 0) skewX(-8)"><g class="gh"><use href="#g2"/></g><g class="lit"><use href="#d7"/><use href="#d2" x="14"/></g></g></svg></div>
+          </div>
+        </div>
+        <div class="sh" style="padding:16px 16px 0"><span class="num">03</span><span class="lbl">Call quality</span><i class="rule"></i></div>
+        <div class="setrow" style="padding-top:6px">
+          <div class="hd"><span class="lbl">Video quality</span></div>
+          <div class="seg-ctl"><button class="key on"><span class="led v"></span>Auto</button><button class="key">Low</button><button class="key">Med</button><button class="key">High</button></div>
+        </div>
+        <div class="setrow" style="display:flex;align-items:center;gap:12px">
+          <div style="flex:1"><div class="lbl">Data saver</div><div class="desc">Lower resolution, less bandwidth</div></div>
+          <span class="slide on"><b>ON</b><i></i></span>
+        </div>
+      </div>
+      <div class="tabwrap">
+        <nav class="tabbar">
+          <a class="tab"><span class="led"></span><span class="tn">01</span><svg class="ic"><use href="#i-home"/></svg><b>Home</b></a>
+          <a class="tab"><span class="led"></span><span class="tn">02</span><svg class="ic"><use href="#i-msgs"/></svg><b>Messages</b><span class="cnt">03</span></a>
+          <a class="tab"><span class="led"></span><span class="tn">03</span><svg class="ic"><use href="#i-users"/></svg><b>Contacts</b></a>
+          <a class="tab on"><span class="led v"></span><span class="tn">04</span><svg class="ic"><use href="#i-sliders"/></svg><b>Settings</b></a>
+        </nav>
+        <div class="gesture"><i></i></div>
+      </div>
+    </div></div>
+  </figure>
+
+  <!-- ───────────── 06 LOBBY / RINGING ───────────── -->
+  <figure class="fw">
+    <figcaption><span class="num v">06</span><b>Lobby · ringing</b><em>Dot-matrix callee name, a ring timer, preview with registration ticks, and a 20-step mic meter</em></figcaption>
+    <div class="phone"><div class="screen black">
+      <div class="sbar"><span>9:41</span><i class="punch"></i><span class="r"><span class="sig"><i></i><i></i><i></i><i></i></span><span class="bat"><i></i></span></span></div>
+      <div class="lobby">
+        <div class="lob-top"><span class="lbl" style="display:flex;align-items:center;gap:8px"><span class="led v blink"></span>Outgoing · 1:1</span><span class="lbl" style="display:flex;align-items:center;gap:6px"><svg class="ic xs"><use href="#i-lock"/></svg>E2E</span></div>
+        <div class="lcd" style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;margin:0 4px">
+          <span class="ink" style="font:700 11px/1 var(--mono);letter-spacing:.24em">CALLING<span class="blink">…</span></span>
+          <svg class="seg" viewBox="0 0 63 20" style="height:20px"><g transform="translate(2.8 0) skewX(-8)"><g class="gh"><use href="#g4"/></g><g class="lit"><use href="#d0"/><use href="#d0" x="14"/><use href="#col" x="28"/><use href="#d0" x="34"/><use href="#d7" x="48"/></g></g></svg>
+        </div>
+        <div class="callee">
+          <div class="ringav"><span></span><span></span><div class="av">O</div></div>
+          <div>
+            <span class="dmw"><span class="dm" style="--p:3.4px;--sw:1.4px;font-size:44px">OMAR</span></span>
+            <div class="mono" style="font-size:10.5px;letter-spacing:.14em;color:var(--n400);margin-top:8px">3753…EBC4 · CONTACT</div>
+          </div>
+        </div>
+        <div class="preview ticks v-self">
+          <svg class="person" viewBox="0 0 200 220" style="fill:url(#skinB)"><use href="#person"/></svg>
+          <span class="tag" style="left:8px;bottom:8px"><span class="led r"></span>CAM · FRONT</span>
+          <span class="tag" style="right:8px;top:8px;color:var(--n400)">PREVIEW</span>
+        </div>
+        <div>
+          <div style="display:flex;justify-content:space-between;margin-bottom:7px"><span class="lbl" style="font-size:9px">Mic in</span><span class="mono" style="font-size:9px;letter-spacing:.12em;color:var(--v300)">-18 DB</span></div>
+          <div class="meter"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="pk"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <div class="scale"><span>-60</span><span>-36</span><span>-24</span><span>-12</span><span>-6</span><span>0</span></div>
+        </div>
+      </div>
+      <div class="dockrow">
+        <div class="dock">
+          <div class="cell"><div class="well"><button class="key dk"><span class="led v"></span><svg class="ic"><use href="#i-mic"/></svg><span class="lvl"><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></span></button></div><span class="legend">Mic</span></div>
+          <div class="cell"><div class="well"><button class="key dk"><span class="led v"></span><svg class="ic"><use href="#i-cam"/></svg></button><button class="key dk"><svg class="ic"><use href="#i-flip"/></svg></button></div><span class="legend">Cam · Flip</span></div>
+          <i class="div"></i>
+          <div class="cell"><button class="key danger dk" style="width:118px;gap:8px"><svg class="ic"><use href="#i-hang"/></svg>Cancel</button><span class="legend">End</span></div>
+        </div>
+      </div>
+      <div class="gesture"><i></i></div>
+    </div></div>
+  </figure>
+
+  <!-- ───────────── 07 IN-CALL 1:1 ───────────── -->
+  <figure class="fw">
+    <figcaption><span class="num v">07</span><b>In call · 1:1</b><em>Segment timer, DIRECT path badge and Q meter. The restyled dock carries printed legends.</em></figcaption>
+    <div class="phone"><div class="screen black">
+      <div class="sbar" style="position:absolute;top:0;left:0;right:0;z-index:5"><span>9:41</span><i class="punch"></i><span class="r"><span class="sig"><i></i><i></i><i></i><i></i></span><span class="bat"><i></i></span></span></div>
+      <div class="callwrap">
+        <div class="vid v-omar" style="bottom:0">
+          <svg class="person" viewBox="0 0 200 220" style="fill:url(#skinA);width:104%"><use href="#person"/></svg>
+        </div>
+        <div class="callbar" style="padding-top:42px">
+          <div class="lcd flat cl">
+            <svg class="seg" viewBox="0 0 63 20" style="height:22px"><g transform="translate(2.8 0) skewX(-8)"><g class="gh"><use href="#g4"/></g><g class="lit"><use href="#d1"/><use href="#d2" x="14"/><use href="#col" x="28"/><use href="#d4" x="34"/><use href="#d7" x="48"/></g></g></svg>
+            <span class="who">OMAR<small>E2E · 1:1</small></span>
+          </div>
+          <div class="cr">
+            <span class="path"><span class="led v"></span>DIRECT</span>
+            <span class="q"><span>Q</span><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span>
+          </div>
+        </div>
+        <span class="tag" style="left:12px;bottom:12px"><span class="led g"></span>OMAR</span>
+        <div class="pip v-self"><svg class="person" viewBox="0 0 200 220" style="fill:url(#skinB);position:absolute;left:50%;bottom:0;transform:translateX(-50%)"><use href="#person"/></svg><span class="tag" style="left:5px;bottom:5px;font-size:8.5px;padding:3px 5px;color:var(--v300)">YOU</span><span class="tag" style="left:5px;top:5px;padding:3px"><svg class="ic xs"><use href="#i-chev-down"/></svg></span></div>
+      </div>
+      <div class="dockrow">
+        <div class="dock">
+          <div class="cell"><div class="well"><button class="key dk"><span class="led v"></span><svg class="ic"><use href="#i-mic"/></svg><span class="lvl"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i></span></button></div><span class="legend">Mic</span></div>
+          <div class="cell"><div class="well"><button class="key dk"><span class="led v"></span><svg class="ic"><use href="#i-cam"/></svg></button><button class="key dk"><svg class="ic"><use href="#i-flip"/></svg></button></div><span class="legend">Cam · Flip</span></div>
+          <div class="cell"><button class="key dk"><svg class="ic"><use href="#i-speaker"/></svg></button><span class="legend">Out</span></div>
+          <div class="cell"><button class="key dk"><svg class="ic"><use href="#i-chat"/></svg><span class="cnt">2</span></button><span class="legend">Chat</span></div>
+          <div class="cell"><button class="key dk"><svg class="ic"><use href="#i-more"/></svg></button><span class="legend">More</span></div>
+          <i class="div"></i>
+          <div class="cell"><button class="key danger dk end"><svg class="ic"><use href="#i-hang"/></svg></button><span class="legend">End</span></div>
+        </div>
+      </div>
+      <div class="gesture"><i></i></div>
+    </div></div>
+  </figure>
+
+  <!-- ───────────── 08 GROUP ───────────── -->
+  <figure class="fw">
+    <figcaption><span class="num v">08</span><b>Group call · 3 tiles</b><em>The speaker tile gets a violet frame. Muted shows as a red key-cap. Camera-off shows a dot-matrix monogram.</em></figcaption>
+    <div class="phone"><div class="screen black">
+      <div class="sbar"><span>9:41</span><i class="punch"></i><span class="r"><span class="sig"><i></i><i></i><i></i><i></i></span><span class="bat"><i></i></span></span></div>
+      <div class="callwrap">
+        <div class="callbar" style="background:none;padding-bottom:0">
+          <div class="lcd flat cl">
+            <svg class="seg" viewBox="0 0 63 20" style="height:22px"><g transform="translate(2.8 0) skewX(-8)"><g class="gh"><use href="#g4"/></g><g class="lit"><use href="#d2"/><use href="#d7" x="14"/><use href="#col" x="28"/><use href="#d0" x="34"/><use href="#d3" x="48"/></g></g></svg>
+            <span class="who">3 PEERS<small>GROUP · E2E</small></span>
+          </div>
+          <div class="cr" style="flex-direction:row;align-items:center">
+            <span class="path relayed"><span class="led hollow"></span>RELAYED</span>
+            <span class="q"><span>Q</span><i class="on"></i><i class="on"></i><i></i><i></i></span>
+          </div>
+        </div>
+        <div class="ggrid">
+          <div class="tile speak v-sara"><svg class="person" viewBox="0 0 200 220" style="fill:url(#skinC);width:62%"><use href="#person"/></svg>
+            <span class="tag" style="left:8px;bottom:8px"><span class="led g"></span>SARA</span>
+            <span class="tag" style="right:8px;top:8px;color:var(--v300);box-shadow:inset 0 0 0 1px rgba(166,132,255,.55)">SPEAKER</span>
+          </div>
+          <div class="tile v-karim"><svg class="person" viewBox="0 0 200 220" style="fill:url(#skinD);width:110%"><use href="#person"/></svg>
+            <span class="mutechip"><svg class="ic xs"><use href="#i-mic-off"/></svg></span>
+            <span class="tag" style="left:6px;bottom:6px"><span class="led"></span>KARIM</span>
+          </div>
+          <div class="tile camoff dotgrid">
+            <span class="dmw"><span class="dm" style="--p:4px;--sw:4px;font-size:96px">L</span></span>
+            <span class="tag" style="left:6px;top:6px;padding:4px"><svg class="ic xs" style="color:var(--n400)"><use href="#i-cam-off"/></svg></span>
+            <span class="tag" style="left:6px;bottom:6px"><span class="led"></span>LAYLA</span>
+          </div>
+        </div>
+        <span class="selfpill"><svg class="ic xs"><use href="#i-cam"/></svg>YOU<svg class="ic xs"><use href="#i-chev-up"/></svg></span>
+      </div>
+      <div class="dockrow">
+        <div class="dock">
+          <div class="cell"><div class="well"><button class="key dk off"><svg class="ic"><use href="#i-mic-off"/></svg></button></div><span class="legend" style="color:var(--err-hi)">Muted</span></div>
+          <div class="cell"><div class="well"><button class="key dk"><span class="led v"></span><svg class="ic"><use href="#i-cam"/></svg></button><button class="key dk"><svg class="ic"><use href="#i-flip"/></svg></button></div><span class="legend">Cam · Flip</span></div>
+          <div class="cell"><button class="key dk"><svg class="ic"><use href="#i-speaker"/></svg></button><span class="legend">Out</span></div>
+          <div class="cell"><button class="key dk primary pressed"><span class="led v"></span><svg class="ic"><use href="#i-chat"/></svg></button><span class="legend" style="color:var(--v300)">Chat</span></div>
+          <div class="cell"><button class="key dk"><svg class="ic"><use href="#i-more"/></svg></button><span class="legend">More</span></div>
+          <i class="div"></i>
+          <div class="cell"><button class="key danger dk end"><svg class="ic"><use href="#i-hang"/></svg></button><span class="legend">End</span></div>
+        </div>
+      </div>
+      <div class="gesture"><i></i></div>
+    </div></div>
+  </figure>
+
+  </div>
+</section>
+
+<!-- ═════════════════════════════ B · DESKTOP ═════════════════════════════ -->
+<section class="dsec">
+  <div class="dsh"><span class="letter">B</span><h2>Desktop · macOS 1280×800</h2><i class="rule"></i><span class="meta">2 frames</span></div>
+  <div class="dframes">
+
+  <!-- ───────────── 09 DESKTOP MESSAGES ───────────── -->
+  <figure class="dfw">
+    <figcaption><span class="num v">09</span><b>Messages · list / detail</b><em>The tab bar becomes a key rail. The list and the chat share one screen, with a peer inspector on the right.</em></figcaption>
+    <div class="desk">
+      <div class="titlebar" style="position:relative"><i class="tl"></i><i class="tl"></i><i class="tl"></i><span class="ttl">NAFAQ</span><span class="rt"><span class="led g"></span>RELAY EU-1 · 38 MS</span></div>
+      <div class="dbody" style="grid-template-columns:76px 340px 1fr 272px">
+        <nav class="rail">
+          <svg class="logo" style="width:26px;height:26px;margin-bottom:10px"><use href="#logo"/></svg>
+          <a class="rk"><span class="led"></span><span class="tn">01</span><svg class="ic"><use href="#i-home"/></svg><b>HOME</b></a>
+          <a class="rk on"><span class="led v"></span><span class="tn">02</span><svg class="ic"><use href="#i-msgs"/></svg><b>MSGS</b><span class="cnt">03</span></a>
+          <a class="rk"><span class="led"></span><span class="tn">03</span><svg class="ic"><use href="#i-users"/></svg><b>PEOPLE</b></a>
+          <a class="rk"><span class="led"></span><span class="tn">04</span><svg class="ic"><use href="#i-sliders"/></svg><b>SETUP</b></a>
+          <span class="sp"></span>
+          <button class="key primary sq" style="width:46px;height:46px"><svg class="ic"><use href="#i-cam"/></svg></button>
+          <span class="legend" style="margin-top:2px">Call</span>
+        </nav>
+        <div class="pane">
+          <div class="panehead"><span style="display:flex;align-items:center;gap:8px"><span class="num">02</span><span class="lbl" style="color:#fff">Messages</span></span><button class="key sm sq"><svg class="ic xs"><use href="#i-plus"/></svg></button></div>
+          <div style="padding:12px 14px 6px">
+            <div class="seg-ctl"><button class="key on"><span class="led v"></span>Chats <span class="cnt" style="height:14px;min-width:18px;font-size:9px">03</span></button><button class="key"><span class="led"></span>Requests <span class="cnt" style="height:14px;min-width:18px;font-size:9px">01</span></button></div>
+            <div class="field" style="margin-top:10px;height:36px;font-size:13px"><svg class="ic sm"><use href="#i-search"/></svg><span>Search</span><span class="sp"></span><span class="mono" style="font-size:9px;letter-spacing:.1em;color:var(--n600)">⌘K</span></div>
+          </div>
+          <div class="rows" style="margin-top:6px">
+            <div class="row active"><div class="av">O<span class="led g"></span></div><div class="main"><div class="t1"><span class="name">Omar</span><span class="time">14:04</span></div><div class="t2"><span class="pv ell">You: [File] site-photos.zip</span></div></div></div>
+            <div class="row"><div class="av">S<span class="led g"></span></div><div class="main"><div class="t1"><span class="name">Sara</span><span class="time">13:15</span></div><div class="t2"><span class="pv ell">See you at 9 then</span><span class="cnt">01</span></div></div></div>
+            <div class="row"><div class="av">L<span class="led g"></span></div><div class="main"><div class="t1"><span class="name">Layla</span><span class="time">11:48</span></div><div class="t2"><span class="pv ell">Can you resend the floor plan?</span><span class="cnt">02</span></div></div></div>
+            <div class="row"><div class="av">K<span class="led"></span></div><div class="main"><div class="t1"><span class="name">Karim</span><span class="time">YDAY</span></div><div class="t2"><span class="pv ell">You: Call dropped, try again?</span></div></div></div>
+            <div class="row"><div class="av">N<span class="led"></span></div><div class="main"><div class="t1"><span class="name">Nour</span><span class="time">MON</span></div><div class="t2"><span class="pv ell">Thanks, got the photos</span></div></div></div>
+            <div class="row"><div class="av">H<span class="led"></span></div><div class="main"><div class="t1"><span class="name">Hana</span><span class="time">SUN</span></div><div class="t2"><span class="pv ell">You: Talk later</span></div></div></div>
+            <div class="row"><div class="av">T<span class="led"></span></div><div class="main"><div class="t1"><span class="name">Tarek</span><span class="time">02 DEC</span></div><div class="t2"><span class="pv ell">Ok</span></div></div></div>
+          </div>
+        </div>
+        <div class="pane" style="background:#161616">
+          <div class="panehead" style="height:60px">
+            <div style="display:flex;align-items:center;gap:12px"><div class="av sm">O<span class="led g"></span></div><div><div style="font:700 16px/1.1 var(--sans);color:#fff">Omar</div><div class="mono" style="font-size:9.5px;letter-spacing:.12em;color:var(--n400);margin-top:4px">ONLINE · 3753…EBC4</div></div></div>
+            <div style="display:flex;gap:8px"><button class="key primary"><svg class="ic sm"><use href="#i-phone"/></svg>Call</button><button class="key sq"><svg class="ic sm"><use href="#i-more"/></svg></button></div>
+          </div>
+          <div class="pathstrip" style="padding:12px 24px 0"><svg class="ic xs"><use href="#i-lock"/></svg>E2E · DIRECT<i class="rule"></i>TODAY</div>
+          <div class="thread" style="flex:1;padding:8px 24px 16px;gap:16px">
+            <div class="m in"><div class="mh"><span>OMAR</span><span>13:58</span></div><div class="bub in" style="max-width:62%">Did you get a chance to look at the relay numbers?</div></div>
+            <div class="m out"><div class="mh"><span>14:00</span><span class="who">YOU</span></div><div class="bub out" style="max-width:62%">Yes. Median handshake is 38 ms on direct, 120 relayed. Sending the photos from site too.</div><div class="mstat">✓✓ DELIVERED</div></div>
+            <div class="m in"><div class="mh"><span>OMAR</span><span>14:02</span></div>
+              <div class="filecard">
+                <div class="fc-h"><span class="num">01</span><span class="lbl" style="font-size:9px">File offer</span><span class="sp"></span><span class="led v blink"></span></div>
+                <div class="fc-b"><div class="fglyph">PDF</div><div style="min-width:0"><div class="fn ell">architecture.pdf</div><div class="fs">4.2 MB · FROM OMAR</div></div></div>
+                <div class="fc-k"><button class="key primary sm"><svg class="ic xs"><use href="#i-down"/></svg>Accept</button><button class="key sm">Decline</button></div>
+              </div>
+            </div>
+            <div class="m out"><div class="mh"><span>14:04</span><span class="who">YOU</span></div>
+              <div class="filecard" style="box-shadow:none">
+                <div class="fc-h"><span class="num">02</span><span class="lbl" style="font-size:9px">Sending</span><span class="sp"></span><button class="key sm sq" style="height:24px;width:24px;min-width:0"><svg class="ic xs"><use href="#i-x"/></svg></button></div>
+                <div class="fc-b"><div class="fglyph">ZIP</div><div style="min-width:0"><div class="fn ell">site-photos.zip</div><div class="fs">18.6 MB · TO OMAR</div></div></div>
+                <div class="fc-p"><div class="lcd flat"><div class="segbar"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="rd"><span class="ink">62%</span><span class="dim">11.5 / 18.6 MB</span><span class="dim">2.1 MB/S</span></div></div></div>
+              </div>
+            </div>
+          </div>
+          <form class="composer" style="padding:12px 20px" onsubmit="return false"><button class="key sq" type="button"><svg class="ic"><use href="#i-clip"/></svg></button><div class="field"><span>Message Omar…</span><span class="sp"></span><span class="mono" style="font-size:9px;letter-spacing:.1em;color:var(--n600)">↵ SEND</span></div><button class="key primary sq" type="button"><svg class="ic"><use href="#i-send"/></svg></button></form>
+        </div>
+        <aside class="inspector">
+          <div class="sh" style="margin:0"><span class="num">03</span><span class="lbl">Peer</span><i class="rule"></i></div>
+          <div style="display:flex;align-items:center;gap:12px"><div class="av" style="width:52px;height:52px;font-size:20px">O<span class="led g"></span></div><div><div style="font:700 17px/1.1 var(--sans);color:#fff">Omar</div><div class="lbl" style="font-size:9px;margin-top:5px;color:var(--ok)">● Trusted · online</div></div></div>
+          <div class="lcd flat nodehex" style="font-size:11.5px"><span class="ink">3753</span> <span class="dim">a9f2 0c1d 4e8b 7f61 c0a2 5d9e 3b44 18cf 6a07 e2d9 5b31 c4a8 f0e6 927d</span> <span class="ink">ebc4</span></div>
+          <div>
+            <div class="kv"><span>PATH</span><span style="color:var(--v300)">DIRECT · QUIC</span></div>
+            <div class="kv"><span>RTT</span><span>24 MS</span></div>
+            <div class="kv"><span>ADDED</span><span>14 OCT 2026</span></div>
+            <div class="kv"><span>FILES</span><span>02</span></div>
+          </div>
+          <div class="sh" style="margin:4px 0 0"><span class="num">04</span><span class="lbl">Shared</span><i class="rule"></i></div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <div style="display:flex;align-items:center;gap:10px"><div class="fglyph" style="width:26px;height:32px;font-size:7px">PDF</div><div style="min-width:0;flex:1"><div class="fn ell" style="font-size:12.5px">architecture.pdf</div><div class="fs">4.2 MB · OFFERED</div></div></div>
+            <div style="display:flex;align-items:center;gap:10px"><div class="fglyph" style="width:26px;height:32px;font-size:7px">ZIP</div><div style="min-width:0;flex:1"><div class="fn ell" style="font-size:12.5px">site-photos.zip</div><div class="fs">18.6 MB · 62%</div></div></div>
+          </div>
+          <span class="sp"></span>
+          <div style="display:flex;gap:8px"><button class="key" style="flex:1"><svg class="ic sm"><use href="#i-pen"/></svg>Rename</button><button class="key ghost-danger" style="flex:1"><svg class="ic sm"><use href="#i-block"/></svg>Block</button></div>
+        </aside>
+      </div>
+    </div>
+  </figure>
+
+  <!-- ───────────── 10 DESKTOP CALL ───────────── -->
+  <figure class="dfw">
+    <figcaption><span class="num v">10</span><b>In call · desktop</b><em>Full dock with attached device chevrons. The mic picker is open as a flat panel. Chat sits in a side module.</em></figcaption>
+    <div class="desk" style="background:#000">
+      <div class="titlebar" style="position:relative"><i class="tl"></i><i class="tl"></i><i class="tl"></i><span class="ttl">NAFAQ · CALL</span><span class="rt"><span class="led v"></span>DIRECT · E2E</span></div>
+      <div class="dbody" style="grid-template-columns:1fr 330px">
+        <div style="position:relative;display:flex;flex-direction:column;min-height:0;background:#000">
+          <div style="position:relative;flex:1;margin:12px 12px 0;border-radius:5px;overflow:hidden;box-shadow:0 0 0 1px #262626">
+            <div class="vid v-omar"><svg class="person" viewBox="0 0 200 220" style="fill:url(#skinA);width:58%"><use href="#person"/></svg></div>
+            <div class="callbar" style="padding:14px 16px 40px">
+              <div style="display:flex;gap:10px;align-items:center">
+                <div class="lcd flat cl" style="padding:8px 12px"><svg class="seg" viewBox="0 0 63 20" style="height:26px"><g transform="translate(2.8 0) skewX(-8)"><g class="gh"><use href="#g4"/></g><g class="lit"><use href="#d1"/><use href="#d2" x="14"/><use href="#col" x="28"/><use href="#d4" x="34"/><use href="#d7" x="48"/></g></g></svg><span class="who" style="font-size:10.5px">OMAR<small>3753…EBC4 · 1:1</small></span></div>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center">
+                <span class="path"><svg class="ic xs"><use href="#i-direct"/></svg>DIRECT</span>
+                <span class="q"><span>Q</span><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span>
+                <button class="key sm sq" style="background:rgba(20,20,20,.9)"><svg class="ic xs"><use href="#i-expand"/></svg></button>
+              </div>
+            </div>
+            <span class="tag" style="left:16px;bottom:16px;font-size:10.5px;padding:5px 9px"><span class="led g"></span>OMAR</span>
+            <div class="pip v-self" style="width:220px;height:124px;right:16px;bottom:16px"><svg class="person" viewBox="0 0 200 220" style="fill:url(#skinB);position:absolute;left:50%;bottom:0;transform:translateX(-50%);width:52%"><use href="#person"/></svg><span class="tag" style="left:6px;bottom:6px;color:var(--v300)">YOU</span></div>
+          </div>
+          <div class="popover">
+            <div style="display:flex;align-items:center;gap:8px;padding:8px 10px 10px"><span class="num">01</span><span class="lbl" style="font-size:9px">Microphone</span><span class="sp"></span><span class="mono" style="font-size:9px;color:var(--n600);letter-spacing:.1em">M</span></div>
+            <div class="opt sel"><span class="led v"></span>MacBook Pro Microphone</div>
+            <div class="opt"><span class="led"></span>AirPods Pro</div>
+            <div class="opt"><span class="led"></span>Studio Display Microphone</div>
+          </div>
+          <div class="dockrow" style="padding:14px 0 16px">
+            <div class="dock lg">
+              <div class="cell"><div class="well"><button class="key dk"><span class="led v"></span><svg class="ic"><use href="#i-mic"/></svg><span class="lvl"><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></span></button><button class="key dk chev pressed"><svg class="ic sm" style="transform:rotate(180deg)"><use href="#i-chev-up"/></svg></button></div><span class="legend">Mic · M</span></div>
+              <div class="cell"><div class="well"><button class="key dk"><span class="led v"></span><svg class="ic"><use href="#i-cam"/></svg></button><button class="key dk chev"><svg class="ic sm"><use href="#i-chev-up"/></svg></button></div><span class="legend">Cam · V</span></div>
+              <div class="cell"><button class="key dk primary pressed"><span class="led v"></span><svg class="ic"><use href="#i-chat"/></svg></button><span class="legend" style="color:var(--v300)">Chat · C</span></div>
+              <div class="cell"><button class="key dk"><svg class="ic"><use href="#i-qr"/></svg></button><span class="legend">Ticket</span></div>
+              <div class="cell"><button class="key dk"><svg class="ic"><use href="#i-user-plus"/></svg></button><span class="legend">Invite</span></div>
+              <i class="div"></i>
+              <div class="cell"><button class="key danger dk end"><svg class="ic"><use href="#i-hang"/></svg>End call</button><span class="legend">End</span></div>
+            </div>
+          </div>
+        </div>
+        <aside style="display:flex;flex-direction:column;min-height:0;background:var(--n900);border-left:1px solid #050505;box-shadow:none">
+          <div class="panehead"><span style="display:flex;align-items:center;gap:8px"><span class="num">02</span><span class="lbl" style="color:#fff">Chat</span><span class="cnt">05</span></span><button class="key sm sq"><svg class="ic xs"><use href="#i-x"/></svg></button></div>
+          <div class="thread" style="flex:1;padding:14px 14px;gap:14px">
+            <div class="m in"><div class="mh"><span>OMAR</span><span>14:21</span></div><div class="bub in" style="font-size:13px">Can you see my screen ok?</div></div>
+            <div class="m out"><div class="mh"><span>14:21</span><span class="who">YOU</span></div><div class="bub out" style="font-size:13px">Yes, crisp. Path says direct.</div><div class="mstat">✓✓ DELIVERED</div></div>
+            <div class="m in"><div class="mh"><span>OMAR</span><span>14:23</span></div><div class="bub in" style="font-size:13px">Sending the floor plan here so we can mark it up.</div></div>
+            <div class="m in"><div class="mh"><span>OMAR</span><span>14:23</span></div>
+              <div class="filecard" style="width:100%">
+                <div class="fc-b"><div class="fglyph">PDF</div><div style="min-width:0"><div class="fn ell">architecture.pdf</div><div class="fs">4.2 MB</div></div></div>
+                <div class="fc-k"><button class="key primary sm"><svg class="ic xs"><use href="#i-down"/></svg>Accept</button><button class="key sm">Decline</button></div>
+              </div>
+            </div>
+          </div>
+          <form class="composer" onsubmit="return false"><div class="field" style="font-size:13px"><span>Message…</span></div><button class="key primary sq" type="button"><svg class="ic"><use href="#i-send"/></svg></button></form>
+        </aside>
+      </div>
+    </div>
+  </figure>
+  </div>
+</section>
+
+<!-- ═════════════════════════════ C · SYSTEM ═════════════════════════════ -->
+<section class="dsec">
+  <div class="dsh"><span class="letter">C</span><h2>Design system · TE-01</h2><i class="rule"></i><span class="meta">11 · tokens / type / keys / LCD / status / labels</span></div>
+  <div class="ds">
+
+    <div class="mod wide">
+      <div class="sh"><span class="num">01</span><span class="lbl">Colour · unchanged palette</span><i class="rule"></i><span class="meta">NUXT UI DARK</span></div>
+      <div class="sw">
+        <div><i style="background:#0a0a0a"></i><b>--nf-well</b>neutral-950 · #0A0A0A<br>LCDs, inputs, key wells</div>
+        <div><i style="background:#171717"></i><b>--ui-bg</b>neutral-900 · #171717<br>panel face</div>
+        <div><i style="background:#2b2b2b"></i><b>--nf-key-face</b>neutral-800 → 850<br>key caps</div>
+        <div><i style="background:#404040"></i><b>--ui-border-accented</b>neutral-700 · #404040<br>bezels, ticks</div>
+        <div><i style="background:#a684ff"></i><b>--ui-primary</b>violet-400 · #A684FF<br>primary keys, active LED</div>
+        <div><i style="background:#c4b4ff"></i><b>--nf-lcd-ink</b>violet-300 · #C4B4FF<br>LCD/OLED readouts</div>
+        <div><i style="background:#e5e5e5"></i><b>--ui-text</b>neutral-200 · #E5E5E5<br>body (#A1A1A1 muted)</div>
+        <div><i style="background:#000"></i><b>call bg</b>black · #000<br>call screens only</div>
+        <div><i style="background:#05df72"></i><b>--ui-success</b>green-400<br>LED: online, relay ok</div>
+        <div><i style="background:#ffb900"></i><b>--ui-warning</b>amber-400<br>LED: degraded, queued</div>
+        <div><i style="background:#fb2c36"></i><b>--ui-error</b>red-500<br>hang-up, muted, block</div>
+        <div><i style="background:repeating-linear-gradient(135deg,#222 0 4px,#1d1d1d 4px 8px)"></i><b>disabled</b>hatched · 38%<br>no travel</div>
+      </div>
+    </div>
+
+    <div class="mod">
+      <div class="sh"><span class="num">02</span><span class="lbl">Type</span><i class="rule"></i><span class="meta">SYSTEM STACKS</span></div>
+      <div class="typerow"><span class="k">WORDMARK<br>SANS 900 · .36EM</span><span style="font:900 15px var(--sans);letter-spacing:.36em;color:#fff">NAFAQ</span></div>
+      <div class="typerow"><span class="k">TITLE<br>SANS 700 · 16</span><span style="font:700 16px var(--sans);color:#fff">Omar</span></div>
+      <div class="typerow"><span class="k">BODY<br>SANS 400 · 14</span><span style="font:14px var(--sans)">See you at 9 then</span></div>
+      <div class="typerow"><span class="k">KEY<br>MONO 700 · 11 · .14EM</span><span style="font:700 11px var(--mono);letter-spacing:.14em">ACCEPT</span></div>
+      <div class="typerow"><span class="k">LABEL<br>MONO 700 · 10 · .18EM</span><span class="lbl">Online now</span></div>
+      <div class="typerow" style="border:0;box-shadow:none"><span class="k">LEGEND<br>MONO 700 · 8 · .14EM</span><span class="legend">Cam · Flip</span></div>
+    </div>
+
+    <div class="mod wide">
+      <div class="sh"><span class="num">03</span><span class="lbl">Keys · states</span><i class="rule"></i><span class="meta">2 PX TRAVEL REPLACES 3 PX OFFSET</span></div>
+      <div class="keystates">
+        <div><button class="key">Default</button><span class="legend">Default</span></div>
+        <div><button class="key pressed">Pressed</button><span class="legend">Pressed · −2 px</span></div>
+        <div><button class="key pressed" style="--ink:var(--v300)"><span class="led v"></span>Active</button><span class="legend">Active · LED</span></div>
+        <div><button class="key primary">Primary</button><span class="legend">Primary</span></div>
+        <div><button class="key danger"><svg class="ic sm"><use href="#i-hang"/></svg>End</button><span class="legend">Danger</span></div>
+        <div><button class="key disabled">Disabled</button><span class="legend">Disabled</span></div>
+      </div>
+      <div style="display:flex;gap:22px;align-items:flex-end;margin-top:22px;padding-top:16px;border-top:1px solid #0b0b0b;box-shadow:none">
+        <div style="display:flex;flex-direction:column;align-items:center;gap:6px"><div class="well"><button class="key dk"><span class="led v"></span><svg class="ic"><use href="#i-mic"/></svg><span class="lvl"><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></span></button><button class="key dk chev"><svg class="ic sm"><use href="#i-chev-up"/></svg></button></div><span class="legend">Key well + chevron</span></div>
+        <div style="display:flex;flex-direction:column;align-items:center;gap:6px"><div class="well"><button class="key dk off"><svg class="ic"><use href="#i-mic-off"/></svg></button></div><span class="legend">Toggle · off</span></div>
+        <div style="display:flex;flex-direction:column;align-items:center;gap:6px;width:240px"><div class="seg-ctl" style="width:100%"><button class="key on"><span class="led v"></span>Auto</button><button class="key">Low</button><button class="key">High</button></div><span class="legend">Segmented</span></div>
+        <div style="display:flex;flex-direction:column;align-items:center;gap:6px"><span class="slide on"><b>ON</b><i></i></span><span class="legend">Slide switch</span></div>
+        <div style="display:flex;flex-direction:column;align-items:center;gap:6px"><span class="slide"><b>OFF</b><i></i></span><span class="legend">Off</span></div>
+      </div>
+    </div>
+
+    <div class="mod">
+      <div class="sh"><span class="num">04</span><span class="lbl">Status indicator</span><i class="rule"></i></div>
+      <div class="ledset">
+        <div><span class="led g"></span>RELAY ONLINE<small>steady green</small></div>
+        <div><span class="led v blink"></span>CONNECTING<small>violet blink</small></div>
+        <div><span class="led a blink"></span>DEGRADED<small>amber blink + retry key</small></div>
+        <div><span class="led r"></span>OFFLINE<small>red, retry key</small></div>
+        <div><span class="led"></span>IDLE<small>unlit</small></div>
+        <div><span class="led hollow"></span>RELAYED PATH<small>info, not an error</small></div>
+      </div>
+      <div class="lcd" style="margin-top:16px;padding:9px 12px;display:flex;align-items:center;gap:8px;font:700 10px/1 var(--mono);letter-spacing:.16em"><span class="led a blink"></span><span class="ink">RELAY DEGRADED</span><span class="sp"></span><button class="key sm" style="height:24px">Retry</button></div>
+    </div>
+
+    <div class="mod wide">
+      <div class="sh"><span class="num">05</span><span class="lbl">LCD components</span><i class="rule"></i><span class="meta">VIOLET-300 ON NEUTRAL-950</span></div>
+      <div class="lcdset">
+        <div><div class="lcd" style="padding:10px 12px;display:inline-flex"><svg class="seg" viewBox="0 0 63 20" style="height:32px"><g transform="translate(2.8 0) skewX(-8)"><g class="gh"><use href="#g4"/></g><g class="lit"><use href="#d1"/><use href="#d2" x="14"/><use href="#col" x="28"/><use href="#d4" x="34"/><use href="#d7" x="48"/></g></g></svg></div><div class="legend cap">SegDigits · timer · ghost 88:88</div></div>
+        <div><div class="lcd" style="padding:12px 14px;display:inline-flex"><span class="dmw"><span class="dm" style="--p:3px;font-size:30px">3753…EBC4</span></span></div><div class="legend cap">Dot matrix · node fragment / names</div></div>
+        <div><div class="lcd flat" style="padding:9px 10px"><div class="segbar"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="rd" style="display:flex;justify-content:space-between;margin-top:7px;font:700 9px/1 var(--mono);letter-spacing:.1em"><span class="ink">62%</span><span class="dim">11.5 / 18.6 MB</span></div></div><div class="legend cap">Segment progress · 24 steps</div></div>
+        <div><div class="meter"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="pk"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="scale"><span>-60</span><span>-36</span><span>-24</span><span>-12</span><span>-6</span><span>0</span></div><div class="legend cap">Level meter · 20 steps + peak</div></div>
+        <div style="display:flex;gap:10px;align-items:center"><span class="cnt">02</span><span class="cnt">99+</span><span class="path"><span class="led v"></span>DIRECT</span><span class="path relayed"><span class="led hollow"></span>RELAYED</span><span class="q"><span>Q</span><i class="on"></i><i class="on"></i><i class="on"></i><i></i></span></div>
+        <div style="display:flex;gap:14px;align-items:center"><svg class="knob" viewBox="0 0 64 64" style="width:56px;height:56px"><path d="M15.03 48.97A24 24 0 1 1 48.97 48.97" fill="none" stroke="#1f1f1f" stroke-width="2.5"/><path d="M15.03 48.97A24 24 0 1 1 52.66 19.78" fill="none" stroke="#a684ff" stroke-width="2.5"/><circle cx="32" cy="32" r="18.5" fill="url(#knobg)" stroke="#060606"/><line x1="37.2" y1="28.9" x2="45.6" y2="24" stroke="#c4b4ff" stroke-width="2.6"/></svg><span class="legend">Count chip · path badge · Q meter · knob</span></div>
+      </div>
+    </div>
+
+    <div class="mod">
+      <div class="sh"><span class="num">06</span><span class="lbl">Labels / sections</span><i class="rule"></i></div>
+      <div class="sh"><span class="num">01</span><span class="lbl">Online now</span><i class="rule"></i><span class="cnt">03</span></div>
+      <div class="sh"><span class="num v">02</span><span class="lbl" style="color:var(--v300)">Requests</span><i class="rule"></i><span class="meta">PRIORITY</span></div>
+      <p style="font-size:12.5px;color:var(--n500);margin-top:6px;line-height:1.5">Every module starts with a numbered chip, a mono label, a dotted leader and an optional readout. A violet chip marks the module that needs action. Numbers are stable per screen, so <span class="mono" style="color:var(--n300)">04 · Recent</span> stays <span class="mono" style="color:var(--n300)">04</span> even when 03 is empty.</p>
+      <div style="display:flex;gap:10px;align-items:center;margin-top:14px"><div class="av">O<span class="led g"></span></div><div class="av req">?</div><span class="legend">Mono avatar · request</span></div>
+    </div>
+
+  </div>
+</section>
+
+<!-- ═════════════════════════════ D · BUILD ═════════════════════════════ -->
+<section class="dsec">
+  <div class="dsh"><span class="letter">D</span><h2>How we'd build it in Nuxt UI v4</h2><i class="rule"></i><span class="meta">12 · main.css + app.config.ts + 8 components</span></div>
+  <div class="build">
+
+    <div class="mod">
+      <h3><span class="num">01</span>Tokens · main.css</h3>
+      <p>Colours don't change: <code>primary: 'violet'</code> and <code>neutral: 'neutral'</code> stay. We add a mono font, a small radius and a few <code>--nf-*</code> surface tokens. They go in the <b>.dark</b> block so dark mode never inherits light values.</p>
+<pre><span class="c">/* main.css */</span>
+@theme { --font-mono: ui-monospace, "SF Mono", Menlo, "Roboto Mono", monospace; }
+:root  { <span class="v">--ui-radius: 0.1875rem;</span> }   <span class="c">/* was 0: keys ≈ 4–6 px, panels 3 px */</span>
+.dark {
+  --ui-bg: var(--ui-color-neutral-900);      <span class="c">/* unchanged, pinned here */</span>
+  <span class="v">--nf-well</span>: var(--ui-color-neutral-950);   <span class="c">/* LCD, input, key well */</span>
+  <span class="v">--nf-lcd-ink</span>: var(--ui-color-primary-300);
+  <span class="v">--nf-key</span>: inset 0 1px 0 rgb(255 255 255/.09), inset 0 -1px 0 rgb(0 0 0/.4), 0 2px 0 #050505;
+  <span class="v">--nf-key-pressed</span>: inset 0 1px 3px rgb(0 0 0/.7);
+  <span class="v">--nf-recess</span>: inset 0 1px 3px rgb(0 0 0/.85), inset 0 0 0 1px #050505;
+  <span class="v">--nf-seam</span>: 0 1px 0 rgb(255 255 255/.045);  <span class="c">/* + border #050505 */</span>
+}
+.label { font-family: var(--font-mono); letter-spacing: .18em; }
+<span class="c">/* delete: --ui-shadow-offset-*, --ui-shadow-hard{,-sm,-lg,-half} */</span></pre>
+    </div>
+
+    <div class="mod">
+      <h3><span class="num">02</span>Replacing the hard shadow</h3>
+      <p>The 3&nbsp;px down-right shadow on every surface goes. In its place there are three depth roles, and each component uses exactly one:</p>
+      <ul>
+        <li><b>Raised</b> (<code>--nf-key</code>): buttons and toggles only. Pressing moves the key down 2&nbsp;px (<code>active:translate-y-[2px]</code>) and switches to <code>--nf-key-pressed</code>. Toggles hold that pressed state through <code>aria-pressed</code>.</li>
+        <li><b>Flush</b> (<code>--nf-seam</code>): cards, the header and the tab bar. A 1&nbsp;px black line plus a 1&nbsp;px highlight replaces the floating offset.</li>
+        <li><b>Recessed</b> (<code>--nf-recess</code>): inputs, selects, tabs lists, LCDs and key wells.</li>
+      </ul>
+      <p style="margin-top:8px">Overlays (dropdown, popover, modal, toast) use a ring plus one soft drop shadow. They are the only blurred shadows in the app.</p>
+    </div>
+
+    <div class="mod">
+      <h3><span class="num">03</span>app.config.ts slot overrides</h3>
+<pre>button: {
+  slots: { base: 'font-mono uppercase tracking-[.14em] rounded-md shadow-(--nf-key)
+    active:translate-y-[2px] active:shadow-(--nf-key-pressed)
+    aria-pressed:translate-y-[2px] aria-pressed:shadow-(--nf-key-pressed)
+    transition-[translate,box-shadow,background-color]' },
+  compoundVariants: [{ variant: ['ghost','link'], class: 'shadow-none active:translate-y-0' }]
+},
+card:   { slots: { root: 'rounded-sm ring-1 ring-black shadow-(--nf-seam) divide-y divide-black',
+                   header: 'label py-2.5' } },
+badge:  { slots: { base: 'font-mono rounded-xs bg-(--nf-well) text-(--nf-lcd-ink) ring-1 ring-black shadow-none' } },
+input:  { slots: { base: 'bg-(--nf-well) ring-0 shadow-(--nf-recess)' } },  <span class="c">// + textarea, select*, inputMenu</span>
+tabs:   { slots: { list: 'bg-(--nf-well) shadow-(--nf-recess) rounded-md p-[3px]',
+                   indicator: 'rounded-sm shadow-(--nf-key-pressed) bg-neutral-900',
+                   trigger: 'font-mono uppercase tracking-[.14em] data-[state=active]:text-primary-300' } },
+switch: { slots: { base: 'rounded-sm', thumb: 'rounded-xs shadow-(--nf-key)' } },
+dropdownMenu / popover / modal / drawer / toast:
+        { content: 'ring-1 ring-black shadow-[0_24px_50px_-12px_rgb(0_0_0/.9)]' }</pre>
+      <p style="margin-top:8px">The default <code>size: 'xs'</code> overrides on inputs go, because they make the phone UI cramped. Phones get <code>md</code> (40–44&nbsp;px) everywhere and <code>sm</code> on desktop, keyed off a <code>useBreakpoints</code> flag that feeds a single <code>defaultVariants.size</code>.</p>
+    </div>
+
+    <div class="mod">
+      <h3><span class="num">04</span>New shared components</h3>
+      <ul>
+        <li><b><code>PanelSection</code></b>: <code>index</code>, <code>label</code>, <code>meta | count</code>, <code>priority</code>, plus default and actions slots. It replaces the <code>UCard</code>-with-header pattern on Home, Contacts and Settings.</li>
+        <li><b><code>LcdReadout</code></b>: <code>mode: 'text'|'matrix'|'segment'</code>, <code>bezel</code>, <code>ghost</code>. <b><code>SegDigits</code></b> renders the SVG seven-segment digits, with the <code>&lt;defs&gt;</code> sprite mounted once in <code>app.vue</code>.</li>
+        <li><b><code>KeyButton</code></b>: wraps <code>UButton</code> or <code>UToggle</code>, adding <code>legend</code>, <code>led</code>, <code>tone: neutral|primary|danger</code> and <code>size: md|dock|hero</code>.</li>
+        <li><b><code>KeyWell</code></b>: the recessed group used for the dock's mic and camera pills, segmented controls and contact row actions.</li>
+        <li><b><code>StatusLcd</code></b>: relay, node fragment and boot pips. It replaces <code>IdentityCard</code>, <code>ConnectionProgress</code> and the relay <code>UBadge</code> on Home.</li>
+        <li><b><code>LedDot</code></b>, <b><code>LevelMeter</code></b> (mic and transfer progress), <b><code>PathBadge</code></b>, <b><code>QualityMeter</code></b> (a restyle of <code>CallConnectionQuality</code>), <b><code>MonoAvatar</code></b>.</li>
+        <li><b><code>CallControls</code></b> keeps all its props and emits. Only the <code>BTN_*</code>/<code>PILL</code> constants change: rounded-full becomes rounded-md, the pill becomes a <code>KeyWell</code>, the halo becomes the in-key level strip, and a legend row is added.</li>
+      </ul>
+    </div>
+
+    <div class="mod">
+      <h3><span class="num">05</span>Mobile navigation pattern</h3>
+      <ul>
+        <li><b>Phones:</b> <code>TabBar</code> becomes a 62&nbsp;px row of four keys plus the safe area. Each key has an LED, a printed index and an icon, and unread counts show in a mini LCD. It stays hidden on <code>/dm/*</code> and <code>/call</code>, as today.</li>
+        <li>The app header shrinks to 52&nbsp;px, with the wordmark on the left and the page index on the right. The page title moves into that index chip, so content starts higher.</li>
+        <li>A DM is a full-screen push with a back key. Its call key is a primary key in the header, inside thumb reach.</li>
+        <li><b>md+ (≥ 768&nbsp;px):</b> the same <code>TabBar</code> takes <code>orientation="vertical"</code> and becomes a 76&nbsp;px rail. <code>/messages</code> becomes list/detail through a nested <code>pages/messages/[nodeId].vue</code> that reuses the DM view. Phones keep the <code>/dm</code> push.</li>
+        <li>The dock's "More" menu opens as a <code>UDrawer</code> bottom sheet on phones and stays a <code>UDropdownMenu</code> on desktop.</li>
+      </ul>
+    </div>
+
+    <div class="mod">
+      <h3><span class="num">06</span>Sunlight &amp; accessibility</h3>
+      <ul>
+        <li>Body text #E5E5E5 on #171717 is ≈ 14:1. Primary key ink #141414 on violet-400 is ≈ 7:1. LCD ink violet-300 on #0A0A0A is ≈ 10:1. Muted #A1A1A1 is ≈ 6.9:1.</li>
+        <li>Dimmed #737373 (≈ 3.8:1) is kept for legends and timestamps only. Nothing actionable relies on it.</li>
+        <li>Dot-matrix and segment readouts are decoration over real text. Each one carries an <code>aria-label</code> with the plain value, and node IDs stay selectable in the settings LCD.</li>
+        <li>Keys are at least 40&nbsp;px visible, and printed legends extend the hit area to 48&nbsp;px or more. LED state is never the only signal: muted also turns the key red and changes its icon.</li>
+        <li>Only three things animate: LED blink, the ring pulse and the caret. All of them stop under <code>prefers-reduced-motion</code>.</li>
+      </ul>
+    </div>
+
+  </div>
+</section>
+
+</div>
+</body>
+</html>
