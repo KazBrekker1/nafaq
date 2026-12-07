@@ -8,16 +8,16 @@ defineProps<{
 <template>
   <div class="absolute inset-0 pointer-events-none">
     <!-- Camera off overlay -->
-    <div v-if="videoMuted" class="absolute inset-0 bg-black/70 flex items-center justify-center">
-      <UIcon name="i-heroicons-video-camera-slash" class="text-dimmed text-2xl" />
+    <div v-if="videoMuted" class="absolute inset-0 flex items-center justify-center bg-black/75">
+      <UIcon name="i-lucide-video-off" class="size-6 text-dimmed" />
     </div>
 
-    <!-- Mic off badge -->
+    <!-- Mic off: a red key-cap -->
     <div
       v-if="audioMuted"
-      class="absolute top-1 right-1 size-5 sm:size-[22px] bg-error flex items-center justify-center z-20"
+      class="absolute top-1 right-1 z-20 flex size-5 items-center justify-center rounded-[3px] bg-(--ui-color-error-500) sm:size-[22px]"
     >
-      <UIcon name="i-lucide-mic-off" class="text-inverted text-[10px] sm:text-xs" />
+      <UIcon name="i-lucide-mic-off" class="size-3 text-white" />
     </div>
   </div>
 </template>

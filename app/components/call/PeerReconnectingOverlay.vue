@@ -18,8 +18,10 @@ const lost = computed(() => status === "failed" || status === "disconnected");
     v-if="status === 'reconnecting'"
     class="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/80 pointer-events-none"
   >
-    <div class="reconnect-spinner" aria-hidden="true" />
-    <span class="text-[10px] font-black uppercase tracking-[3px] text-warning">Reconnecting&hellip;</span>
+    <span class="flex items-center gap-2 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-warning">
+      <StatusLed color="warning" blink />
+      Reconnecting&hellip;
+    </span>
   </div>
 
   <!-- Gave up: offer a way forward instead of a frozen tile. -->
@@ -28,27 +30,14 @@ const lost = computed(() => status === "failed" || status === "disconnected");
     class="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/85 p-3 text-center"
     role="alert"
   >
-    <UIcon name="i-heroicons-signal-slash" class="text-xl text-error" />
-    <span class="text-[10px] font-black uppercase tracking-[3px] text-error">Connection lost</span>
-    <span v-if="!canRetry" class="text-[10px] text-dimmed">Waiting for them to rejoin&hellip;</span>
+    <span class="flex items-center gap-2 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-error">
+      <StatusLed color="error" />
+      Connection lost
+    </span>
+    <span v-if="!canRetry" class="text-[12px] text-muted">Waiting for them to rejoin&hellip;</span>
     <div class="flex flex-wrap justify-center gap-2">
-      <UButton v-if="canRetry" size="xs" icon="i-heroicons-arrow-path" label="Retry" @click="emit('retry')" />
-      <UButton size="xs" color="error" variant="subtle" icon="i-heroicons-phone-x-mark" label="Hang up" @click="emit('hangUp')" />
+      <UButton v-if="canRetry" size="sm" color="neutral" icon="i-lucide-refresh-cw" label="Retry" @click="emit('retry')" />
+      <UButton size="sm" color="error" variant="solid" icon="i-lucide-phone-off" label="Hang up" @click="emit('hangUp')" />
     </div>
   </div>
 </template>
-
-<style scoped>
-.reconnect-spinner {
-  width: 22px;
-  height: 22px;
-  border: 3px solid var(--ui-warning);
-  border-right-color: transparent;
-  border-bottom-color: transparent;
-  animation: call-reconnect-spin 0.9s linear infinite;
-}
-
-@keyframes call-reconnect-spin {
-  to { transform: rotate(360deg); }
-}
-</style>

@@ -25,7 +25,7 @@ const {
   audioRoute?: string | null;
   hasBluetooth?: boolean;
   canInvite?: boolean;
-  /** 0..1 input level; drawn as a halo around the mic button. */
+  /** 0..1 input level; drawn as a level strip inside the mic key. */
   micLevel?: number;
 }>();
 
@@ -77,218 +77,231 @@ const moreItems = computed<DropdownMenuItem[]>(() => [
     : []),
 ]);
 
-// Speaking halo around the mic toggle (inline so it tracks the meter cheaply).
-const micHalo = computed(() => {
-  if (audioMuted || micLevel <= 0.02) return undefined;
-  const spread = Math.min(1, micLevel) * 5;
-  return { boxShadow: `0 0 0 ${spread.toFixed(1)}px color-mix(in oklab, var(--ui-primary) 55%, transparent)` };
-});
+// Five-step level strip inside the mic key (replaces the old halo).
+const micBars = computed(() => (audioMuted ? 0 : Math.round(Math.min(1, Math.max(0, micLevel)) * 5)));
 
 // ── Dock styling ────────────────────────────────────────────────────────────
-// Every control is variant="ghost" so the global brutalist hard shadow /
-// translate never applies (app.config ghost compound variant), and the
-// classes below fully own colour + shape. One size: 44px phones, 48px sm+.
-const BTN_BASE = [
-  "relative shrink-0 justify-center rounded-full p-0",
-  "shadow-none hover:shadow-none active:shadow-none",
-  "hover:translate-x-0 hover:translate-y-0 active:translate-x-0 active:translate-y-0 active:scale-95",
-  "transition-[background-color,color,scale,box-shadow] duration-150",
-  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
-  "disabled:opacity-40 hover:disabled:bg-white/10",
-].join(" ");
-const BTN = `${BTN_BASE} size-[44px] sm:size-[48px]`;
-/** Hang-up: same height, a wider pill on sm+. */
-const BTN_HANGUP = `${BTN_BASE} h-[44px] w-[44px] sm:h-[48px] sm:w-[64px] bg-red-600 text-white hover:bg-red-500 active:bg-red-500`;
-/** Stand-alone neutral circle. */
-const BTN_NEUTRAL = `${BTN} bg-white/10 text-highlighted hover:bg-white/20 active:bg-white/20`;
-/** Circle inside a split pill (the pill provides the resting background). */
-const BTN_IN_PILL = `${BTN} bg-transparent text-highlighted hover:bg-white/10 active:bg-white/15`;
-/** Muted mic / camera off. */
-const BTN_OFF = `${BTN} bg-red-500 text-white hover:bg-red-400 active:bg-red-400`;
-/** Chat open. */
-const BTN_PRIMARY = `${BTN} bg-primary text-inverted hover:bg-primary/85 active:bg-primary/85`;
+// A hardware strip: keys sit in recessed wells with printed legends below.
+// Keys use the global key theme (app.config); these classes only set the dock
+// size: 42px on phones so the dock fits one row at ~360px, 48px from sm up.
+const KEY = "relative size-[42px] sm:size-[48px] p-0 justify-center rounded-[6px]";
+const END_KEY = "relative h-[42px] w-[50px] sm:h-[48px] sm:w-[64px] p-0 justify-center rounded-[6px]";
 const ICON_UI = { leadingIcon: "size-[20px]" };
-
-const PILL = "flex shrink-0 items-center rounded-full bg-white/10";
+/** Muted mic / camera off: a red key that doesn't stay sunk. */
+const OFF_KEY = "aria-pressed:translate-y-0 aria-pressed:shadow-(--nf-key-danger)";
+const CELL = "flex shrink-0 flex-col items-center gap-[5px]";
 
 const MENU_UI = {
-  content: "dark min-w-[13rem] rounded-[14px] bg-neutral-900/95 ring-white/10 backdrop-blur-xl shadow-[0_16px_48px_-12px_rgba(0,0,0,0.85)]",
+  content: "dark min-w-[13rem]",
   group: "p-[6px]",
-  item: "px-[12px] py-[11px] text-sm gap-[10px] before:rounded-[8px]",
+  item: "px-[12px] py-[11px] text-sm gap-[10px] before:rounded-[4px]",
   itemLeadingIcon: "size-[18px]",
 };
-const TOOLTIP_UI = {
-  content: "dark rounded-[8px] bg-neutral-800 ring-white/10 shadow-[0_6px_20px_-6px_rgba(0,0,0,0.8)]",
-};
+const TOOLTIP_UI = { content: "dark" };
 </script>
 
 <template>
   <div
-    class="flex max-w-full flex-nowrap items-center gap-[4px] rounded-full border border-white/10 bg-neutral-900/70 p-[5px] shadow-[0_12px_40px_-12px_rgba(0,0,0,0.9)] backdrop-blur-xl backdrop-saturate-150 sm:gap-[8px] sm:p-[8px]"
+    class="flex max-w-full flex-nowrap items-start gap-[3px] rounded-[12px] border border-seam bg-panel p-[6px] pb-[5px] shadow-[0_0_0_1px_#262626,0_18px_40px_-16px_rgba(0,0,0,0.9)] sm:gap-[7px] sm:p-[9px] sm:pb-[7px]"
     role="toolbar"
     aria-label="Call controls"
   >
-    <!-- Mic: toggle + attached device picker (split pill) -->
-    <div :class="PILL" role="group" aria-label="Microphone">
-      <UTooltip text="Toggle mic" :kbds="['M']" :ui="TOOLTIP_UI">
-        <UToggle
-          :model-value="audioMuted"
-          :icon="audioMuted ? 'i-lucide-mic-off' : 'i-lucide-mic'"
-          color="neutral"
-          variant="ghost"
-          active-color="neutral"
-          active-variant="ghost"
-          size="xl"
-          :class="audioMuted ? BTN_OFF : BTN_IN_PILL"
-          :style="micHalo"
-          :ui="ICON_UI"
-          aria-label="Mute microphone"
-          @update:model-value="emit('toggleAudio')"
-        />
-      </UTooltip>
+    <!-- Mic: toggle + attached device picker, in one well -->
+    <div :class="CELL">
+      <KeyWell role="group" aria-label="Microphone">
+        <UTooltip text="Toggle mic" :kbds="['M']" :ui="TOOLTIP_UI">
+          <UToggle
+            :model-value="audioMuted"
+            :icon="audioMuted ? 'i-lucide-mic-off' : 'i-lucide-mic'"
+            color="neutral"
+            variant="subtle"
+            active-color="error"
+            active-variant="solid"
+            :class="[KEY, OFF_KEY]"
+            :ui="ICON_UI"
+            aria-label="Mute microphone"
+            @update:model-value="emit('toggleAudio')"
+          >
+            <template #trailing>
+              <StatusLed v-if="!audioMuted" color="primary" size="sm" class="absolute top-[5px] left-[5px]" />
+              <span v-if="!audioMuted" class="absolute bottom-[5px] left-1/2 flex -translate-x-1/2 gap-[1.5px]" aria-hidden="true">
+                <i
+                  v-for="i in 5"
+                  :key="i"
+                  class="h-[2px] w-[3px]"
+                  :class="i <= micBars ? 'bg-(--ui-color-primary-400)' : 'bg-white/15'"
+                />
+              </span>
+            </template>
+          </UToggle>
+        </UTooltip>
 
-      <!-- Mic device picker; on Android the audio-route button replaces it on
-           small screens. -->
-      <CallDeviceDropdown
-        :class="isAndroid ? 'hidden sm:flex' : ''"
-        label="MICROPHONE"
-        :devices="microphones"
-        :selected-id="selectedMic"
-        @select="emit('switchMic', $event)"
-      />
+        <!-- Mic device picker; on Android the audio-route key replaces it on
+             small screens. -->
+        <CallDeviceDropdown
+          :class="isAndroid ? 'hidden sm:flex' : ''"
+          label="MICROPHONE"
+          :devices="microphones"
+          :selected-id="selectedMic"
+          @select="emit('switchMic', $event)"
+        />
+      </KeyWell>
+      <span class="legend" :class="{ 'text-error': audioMuted }">{{ audioMuted ? "Muted" : "Mic" }}</span>
     </div>
 
     <!-- Camera: toggle + attached device picker (sm+) or flip (phones) -->
-    <div :class="PILL" role="group" aria-label="Camera">
-      <UTooltip text="Toggle camera" :kbds="['V']" :ui="TOOLTIP_UI">
-        <UToggle
-          :model-value="videoMuted"
-          :icon="videoMuted ? 'i-lucide-video-off' : 'i-lucide-video'"
-          color="neutral"
-          variant="ghost"
-          active-color="neutral"
-          active-variant="ghost"
-          size="xl"
-          :class="videoMuted ? BTN_OFF : BTN_IN_PILL"
-          :ui="ICON_UI"
-          aria-label="Turn camera off"
-          @update:model-value="emit('toggleVideo')"
-        />
-      </UTooltip>
+    <div :class="CELL">
+      <KeyWell role="group" aria-label="Camera">
+        <UTooltip text="Toggle camera" :kbds="['V']" :ui="TOOLTIP_UI">
+          <UToggle
+            :model-value="videoMuted"
+            :icon="videoMuted ? 'i-lucide-video-off' : 'i-lucide-video'"
+            color="neutral"
+            variant="subtle"
+            active-color="error"
+            active-variant="solid"
+            :class="[KEY, OFF_KEY]"
+            :ui="ICON_UI"
+            aria-label="Turn camera off"
+            @update:model-value="emit('toggleVideo')"
+          >
+            <template #trailing>
+              <StatusLed v-if="!videoMuted" color="primary" size="sm" class="absolute top-[5px] left-[5px]" />
+            </template>
+          </UToggle>
+        </UTooltip>
 
-      <CallDeviceDropdown
-        :class="canFlip ? 'hidden sm:flex' : ''"
-        label="CAMERA"
-        :devices="cameras"
-        :selected-id="selectedCamera"
-        @select="emit('switchCamera', $event)"
-      />
-      <UButton
-        v-if="canFlip"
-        icon="i-lucide-switch-camera"
-        color="neutral"
-        variant="ghost"
-        size="xl"
-        :class="[BTN_IN_PILL, 'sm:hidden']"
-        :ui="ICON_UI"
-        aria-label="Flip camera"
-        @click="emit('flipCamera')"
-      />
+        <CallDeviceDropdown
+          :class="canFlip ? 'hidden sm:flex' : ''"
+          label="CAMERA"
+          :devices="cameras"
+          :selected-id="selectedCamera"
+          @select="emit('switchCamera', $event)"
+        />
+        <UButton
+          v-if="canFlip"
+          icon="i-lucide-switch-camera"
+          color="neutral"
+          :class="[KEY, 'sm:hidden']"
+          :ui="ICON_UI"
+          aria-label="Flip camera"
+          @click="emit('flipCamera')"
+        />
+      </KeyWell>
+      <span class="legend" :class="{ 'text-error': videoMuted }">
+        <template v-if="videoMuted">Cam off</template>
+        <template v-else-if="canFlip"><span class="sm:hidden">Cam · Flip</span><span class="hidden sm:inline">Cam</span></template>
+        <template v-else>Cam</template>
+      </span>
     </div>
 
     <!-- Audio route (Android) -->
-    <UDropdownMenu v-if="isAndroid" :items="routeItems" :content="{ side: 'top', sideOffset: 10 }" :ui="MENU_UI">
-      <UButton
-        :icon="routeIcon"
-        color="neutral"
-        variant="ghost"
-        size="xl"
-        :class="BTN_NEUTRAL"
-        :ui="ICON_UI"
-        :aria-label="`Audio output: ${routeLabel}`"
-      />
-    </UDropdownMenu>
+    <div v-if="isAndroid" :class="CELL">
+      <UDropdownMenu :items="routeItems" :content="{ side: 'top', sideOffset: 10 }" :ui="MENU_UI">
+        <UButton
+          :icon="routeIcon"
+          color="neutral"
+          :class="KEY"
+          :ui="ICON_UI"
+          :aria-label="`Audio output: ${routeLabel}`"
+        />
+      </UDropdownMenu>
+      <span class="legend">Out</span>
+    </div>
 
     <!-- Chat toggle -->
-    <UTooltip text="Toggle chat" :kbds="['C']" :ui="TOOLTIP_UI">
-      <div class="relative shrink-0">
-        <UToggle
-          :model-value="chatOpen"
-          icon="i-lucide-message-square"
-          color="neutral"
-          variant="ghost"
-          active-color="neutral"
-          active-variant="ghost"
-          size="xl"
-          :class="chatOpen ? BTN_PRIMARY : BTN_NEUTRAL"
-          :ui="ICON_UI"
-          aria-label="Chat"
-          @update:model-value="emit('toggleChat')"
-        />
-        <span
-          v-if="unreadCount > 0 && !chatOpen"
-          class="pointer-events-none absolute top-[3px] right-[3px] size-[11px] rounded-full bg-primary ring-[2.5px] ring-neutral-900"
-          aria-hidden="true"
-        />
-      </div>
-    </UTooltip>
+    <div :class="CELL">
+      <UTooltip text="Toggle chat" :kbds="['C']" :ui="TOOLTIP_UI">
+        <div class="relative shrink-0">
+          <UToggle
+            :model-value="chatOpen"
+            icon="i-lucide-message-square"
+            color="neutral"
+            variant="subtle"
+            active-color="primary"
+            active-variant="solid"
+            :class="KEY"
+            :ui="ICON_UI"
+            aria-label="Chat"
+            @update:model-value="emit('toggleChat')"
+          >
+            <template #trailing>
+              <StatusLed v-if="chatOpen" color="primary" size="sm" class="absolute top-[5px] left-[5px]" />
+            </template>
+          </UToggle>
+          <CountChip
+            v-if="unreadCount > 0 && !chatOpen"
+            :value="unreadCount"
+            :max="9"
+            :label="`${unreadCount} unread`"
+            class="pointer-events-none absolute -top-[6px] -right-[6px] h-[14px] min-w-[16px] px-[3px] text-[9px]"
+          />
+        </div>
+      </UTooltip>
+      <span class="legend" :class="{ 'text-primary': chatOpen }">Chat</span>
+    </div>
 
     <!-- Share connection (sm+; in the overflow menu on phones) -->
-    <UTooltip text="Show QR / connection string" :ui="TOOLTIP_UI">
-      <UButton
-        icon="i-lucide-qr-code"
-        color="neutral"
-        variant="ghost"
-        size="xl"
-        :class="[BTN_NEUTRAL, 'hidden sm:inline-flex']"
-        :ui="ICON_UI"
-        aria-label="Show QR / connection string"
-        :disabled="!canShareConnection"
-        @click="emit('showConnection')"
-      />
-    </UTooltip>
+    <div :class="[CELL, 'hidden sm:flex']">
+      <UTooltip text="Show QR / connection string" :ui="TOOLTIP_UI">
+        <UButton
+          icon="i-lucide-qr-code"
+          color="neutral"
+          :class="KEY"
+          :ui="ICON_UI"
+          aria-label="Show QR / connection string"
+          :disabled="!canShareConnection"
+          @click="emit('showConnection')"
+        />
+      </UTooltip>
+      <span class="legend">Ticket</span>
+    </div>
 
     <!-- Invite a contact (sm+; in the overflow menu on phones) -->
-    <UTooltip v-if="canInvite" text="Invite a contact" :ui="TOOLTIP_UI">
-      <UButton
-        icon="i-lucide-user-plus"
-        color="neutral"
-        variant="ghost"
-        size="xl"
-        :class="[BTN_NEUTRAL, 'hidden sm:inline-flex']"
-        :ui="ICON_UI"
-        aria-label="Invite a contact"
-        @click="emit('invite')"
-      />
-    </UTooltip>
+    <div v-if="canInvite" :class="[CELL, 'hidden sm:flex']">
+      <UTooltip text="Invite a contact" :ui="TOOLTIP_UI">
+        <UButton
+          icon="i-lucide-user-plus"
+          color="neutral"
+          :class="KEY"
+          :ui="ICON_UI"
+          aria-label="Invite a contact"
+          @click="emit('invite')"
+        />
+      </UTooltip>
+      <span class="legend">Invite</span>
+    </div>
 
     <!-- Overflow (phones only) -->
-    <UDropdownMenu :items="moreItems" :content="{ side: 'top', align: 'end', sideOffset: 10 }" :ui="MENU_UI">
-      <UButton
-        icon="i-lucide-ellipsis"
-        color="neutral"
-        variant="ghost"
-        size="xl"
-        :class="[BTN_NEUTRAL, 'sm:hidden']"
-        :ui="ICON_UI"
-        aria-label="More options"
-      />
-    </UDropdownMenu>
+    <div :class="[CELL, 'sm:hidden']">
+      <UDropdownMenu :items="moreItems" :content="{ side: 'top', align: 'end', sideOffset: 10 }" :ui="MENU_UI">
+        <UButton
+          icon="i-lucide-ellipsis"
+          color="neutral"
+          :class="KEY"
+          :ui="ICON_UI"
+          aria-label="More options"
+        />
+      </UDropdownMenu>
+      <span class="legend">More</span>
+    </div>
 
-    <div class="mx-[2px] hidden h-[24px] w-px shrink-0 bg-white/15 sm:block" aria-hidden="true" />
+    <div class="mx-[2px] mt-[4px] mb-[15px] hidden w-px shrink-0 self-stretch bg-seam sm:block" aria-hidden="true" />
 
     <!-- End call -->
-    <UTooltip text="End call" :ui="TOOLTIP_UI">
-      <UButton
-        icon="i-lucide-phone-off"
-        color="neutral"
-        variant="ghost"
-        size="xl"
-        :class="BTN_HANGUP"
-        :ui="ICON_UI"
-        aria-label="End call"
-        @click="emit('endCall')"
-      />
-    </UTooltip>
+    <div :class="CELL">
+      <UTooltip text="End call" :ui="TOOLTIP_UI">
+        <UButton
+          icon="i-lucide-phone-off"
+          color="error"
+          variant="solid"
+          :class="END_KEY"
+          :ui="ICON_UI"
+          aria-label="End call"
+          @click="emit('endCall')"
+        />
+      </UTooltip>
+      <span class="legend">End</span>
+    </div>
   </div>
 </template>

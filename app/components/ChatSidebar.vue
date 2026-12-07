@@ -36,48 +36,61 @@ const { height: viewportHeight, keyboardOpen } = useVisualViewport("100dvh");
     of app color mode.
   -->
   <div
-    class="fixed inset-x-0 top-0 z-40 flex w-full flex-col border-l-0 border-neutral-800 bg-neutral-950 safe-area-top safe-area-x sm:static sm:inset-auto sm:w-[280px] sm:border-l-2"
+    class="dark fixed inset-x-0 top-0 z-40 flex w-full flex-col border-seam bg-default safe-area-top safe-area-x sm:static sm:inset-auto sm:w-[330px] sm:border-l"
     :class="{ 'safe-area-bottom': !keyboardOpen }"
     :style="{ height: viewportHeight }"
   >
-    <div class="flex items-center justify-between border-b-2 border-neutral-800 px-4 py-4">
-      <span class="label">MESSAGES</span>
-      <UButton
-        icon="i-heroicons-x-mark"
-        variant="ghost"
-        color="neutral"
-        size="sm"
-        class="text-neutral-400 hover:text-neutral-100"
-        aria-label="Close chat"
-        @click="emit('close')"
-      />
+    <div class="flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-seam bg-panel px-4">
+      <span class="flex items-center gap-2">
+        <span class="nf-num" aria-hidden="true">02</span>
+        <span class="label text-highlighted">Chat</span>
+        <CountChip v-if="messages.length > 0" :value="messages.length" :label="`${messages.length} messages`" />
+      </span>
+      <UButton icon="i-lucide-x" color="neutral" size="sm" aria-label="Close chat" @click="emit('close')" />
     </div>
 
-    <div ref="messages" class="flex-1 overflow-y-auto">
-      <div v-for="msg in messages" :key="msg.id"
-        class="border-b border-neutral-800 px-5 py-3"
-        :class="msg.sender === 'you' ? 'bg-neutral-900' : ''">
-        <span class="text-[9px] tracking-widest" :class="msg.sender === 'you' ? 'text-primary' : 'text-neutral-500'">
-          {{ msg.sender === "you" ? (displayName || "You") : (peerNames[msg.peerId || ""] || "Peer") }} · {{ formatTime(msg.timestamp) }}
-        </span><br />
-        <span class="mt-1 block select-text break-words text-xs text-neutral-200">{{ msg.text }}</span>
+    <div ref="messages" class="flex-1 space-y-3.5 overflow-y-auto px-3.5 py-3.5">
+      <div
+        v-for="msg in messages"
+        :key="msg.id"
+        class="flex flex-col"
+        :class="msg.sender === 'you' ? 'items-end' : 'items-start'"
+      >
+        <div
+          class="mb-1.5 flex gap-2 font-mono text-[9px] leading-none font-bold tracking-[0.14em] text-dimmed uppercase"
+          :class="msg.sender === 'you' ? 'flex-row-reverse' : ''"
+        >
+          <span :class="msg.sender === 'you' ? 'text-primary' : ''">
+            {{ msg.sender === "you" ? (displayName || "You") : (peerNames[msg.peerId || ""] || "Peer") }}
+          </span>
+          <span>{{ formatTime(msg.timestamp) }}</span>
+        </div>
+        <div
+          class="max-w-[85%] rounded-[4px] px-3 py-2 text-[13px] leading-[1.42] break-words whitespace-pre-wrap select-text"
+          :class="msg.sender === 'you'
+            ? 'rounded-tr-none bg-primary text-inverted'
+            : 'rounded-tl-none border border-seam-soft bg-(--nf-bubble-in) text-default'"
+        >
+          {{ msg.text }}
+        </div>
       </div>
-      <div v-if="messages.length === 0" class="p-6 text-center text-xs text-neutral-500">No messages yet</div>
+      <p v-if="messages.length === 0" class="pt-6 text-center font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-dimmed">
+        No messages yet
+      </p>
     </div>
 
-    <form class="flex items-center gap-2 border-t-2 border-neutral-800 p-2" @submit.prevent="submit">
+    <form class="flex shrink-0 items-center gap-2 border-t border-seam bg-panel px-3 py-2.5" @submit.prevent="submit">
       <UInput
         v-model="input"
-        placeholder="Type a message..."
-        variant="none"
+        placeholder="Message…"
+        aria-label="Message"
         enterkeyhint="send"
-        class="min-w-0 flex-1 text-xs text-neutral-100 placeholder:text-neutral-500"
+        class="min-w-0 flex-1"
       />
       <UButton
         type="submit"
-        icon="i-heroicons-paper-airplane"
-        color="primary"
-        size="sm"
+        icon="i-lucide-send"
+        variant="solid"
         class="shrink-0"
         :disabled="!input.trim()"
         aria-label="Send message"

@@ -3,7 +3,7 @@ import { useEventListener, useIntervalFn, useMediaQuery, useWakeLock } from "@vu
 import { platform } from "@tauri-apps/plugin-os";
 import { useNodeRuntime } from "~/composables/useNodeRuntime";
 import type { AndroidAudioRoute } from "~/composables/useMedia";
-import { avatarLetter } from "~/utils/format";
+import { avatarLetter, truncateNodeId } from "~/utils/format";
 import { waitForMediaWsOpen } from "~/composables/media/mediaWs";
 
 const MEDIA_WS_WARN_AFTER_MS = 8000;
@@ -86,9 +86,30 @@ const { resume: startDurationTimer, pause: stopDurationTimer } = useIntervalFn((
 
 const isLobby = computed(() => call.state.value !== "connected");
 
+// ── Lobby readouts (display only) ────────────────────────────────────
+// Ring/wait time since the lobby opened, for the seven-segment readout.
+const lobbyStartedAt = Date.now();
+const lobbyElapsed = ref("00:00");
+useIntervalFn(() => {
+  if (!isLobby.value) return;
+  const elapsed = Math.floor((Date.now() - lobbyStartedAt) / 1000);
+  lobbyElapsed.value = `${String(Math.floor(elapsed / 60) % 100).padStart(2, "0")}:${String(elapsed % 60).padStart(2, "0")}`;
+}, 1000);
+
+const lobbyStatus = computed(() => {
+  if (call.state.value === "joining") return "CONNECTING";
+  if (call.state.value === "creating") return "STARTING";
+  return directCallee.value ? "CALLING" : "WAITING";
+});
+
 // 1:1 ring (we invited one contact over DM) vs. an open group call whose
 // ticket is shared by hand.
 const directCallee = computed(() => call.invitedPeerId.value);
+const calleeIsContact = computed(() => contacts.value.some(c => c.node_id === directCallee.value && !c.blocked));
+
+function shortId(id: string) {
+  return truncateNodeId(id).replace("...", "…").toUpperCase();
+}
 
 // The call ticket (from create_call or the one we joined with), never the
 // node's raw endpoint ticket, which join_call can't use.
@@ -468,135 +489,190 @@ async function flipCamera() {
 
     <!-- ═══════════════════════ LOBBY VIEW ═══════════════════════ -->
     <template v-if="isLobby">
-      <div class="flex-1 min-h-0 overflow-y-auto">
-        <div class="min-h-full flex flex-col items-center justify-center p-6 sm:p-8 gap-6 sm:gap-8">
+      <div class="flex min-h-0 flex-1 flex-col">
+        <div class="min-h-0 flex-1 overflow-y-auto">
+          <div class="mx-auto flex min-h-full w-full max-w-md flex-col justify-center gap-4 px-[18px] pt-3 pb-4">
 
-          <!-- 1:1 ringing: who we're calling -->
-          <div v-if="directCallee" class="flex flex-col items-center gap-3 text-center">
-            <div class="ring-pulse">
-              <UAvatar :text="avatarLetter(contactName(directCallee))" size="3xl" color="primary" />
-            </div>
-            <p class="text-sm font-black tracking-widest text-highlighted">{{ contactName(directCallee) }}</p>
-            <p class="text-xs text-muted tracking-widest uppercase">
-              {{ call.state.value === 'joining' ? 'Connecting…' : 'Calling…' }}
-            </p>
-          </div>
-
-          <!-- Camera preview -->
-          <div class="relative w-full max-w-md aspect-video overflow-hidden rounded-[20px] bg-neutral-950 ring-1 ring-white/10 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]">
-            <video ref="lobby-video" autoplay muted playsinline class="w-full h-full object-contain bg-neutral-950" />
-            <div v-if="!media.localStream.value" class="absolute inset-0 flex flex-col items-center justify-center gap-[10px] bg-neutral-950">
-              <span class="flex size-[44px] items-center justify-center rounded-full bg-white/5">
-                <UIcon name="i-lucide-video" class="size-[20px] text-dimmed" />
+            <!-- Kind + encryption -->
+            <div class="flex items-center justify-between">
+              <span class="label flex items-center gap-2">
+                <StatusLed color="primary" blink />
+                {{ directCallee ? "Outgoing · 1:1" : "Group call" }}
               </span>
-              <p class="text-muted text-xs">
-                {{ media.error.value || "Starting camera..." }}
-              </p>
+              <span class="label flex items-center gap-1.5">
+                <UIcon name="i-lucide-lock" class="size-[13px]" />
+                E2E
+              </span>
             </div>
-            <CallSelfVideoOverlay :audio-muted="media.audioMuted.value" :video-muted="media.videoMuted.value" />
-          </div>
 
-          <!-- Pre-call dock: mirrors the in-call CallControls dock. All buttons
-               are variant="ghost" so the global hard shadow / hover translate
-               doesn't apply; the classes own colour + shape. -->
-          <div
-            class="flex max-w-full flex-nowrap items-center gap-[4px] rounded-full border border-white/10 bg-neutral-900/70 p-[5px] shadow-[0_12px_40px_-12px_rgba(0,0,0,0.9)] backdrop-blur-xl backdrop-saturate-150 sm:gap-[8px] sm:p-[8px]"
-            role="toolbar"
-            aria-label="Call controls"
-          >
-            <!-- Mic + live input level (halo on the button, bars in the pill) -->
-            <div class="flex shrink-0 items-center rounded-full bg-white/10" role="group" aria-label="Microphone">
-              <UToggle
-                :model-value="media.audioMuted.value"
-                :icon="media.audioMuted.value ? 'i-lucide-mic-off' : 'i-lucide-mic'"
-                color="neutral"
-                variant="ghost"
-                active-color="neutral"
-                active-variant="ghost"
-                size="xl"
-                class="relative shrink-0 justify-center rounded-full p-0 size-[44px] sm:size-[48px] active:scale-95 transition-[background-color,color,scale,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                :class="media.audioMuted.value ? 'bg-red-500 text-white hover:bg-red-400 active:bg-red-400' : 'bg-transparent text-highlighted hover:bg-white/10 active:bg-white/15'"
-                :style="!media.audioMuted.value && media.micLevel.value > 0.02
-                  ? { boxShadow: `0 0 0 ${(Math.min(1, media.micLevel.value) * 5).toFixed(1)}px color-mix(in oklab, var(--ui-primary) 55%, transparent)` }
-                  : undefined"
-                :ui="{ leadingIcon: 'size-[20px]' }"
-                aria-label="Mute microphone"
-                @update:model-value="media.toggleAudio()"
-              />
-              <div class="flex h-[18px] items-end gap-[3px] ps-[6px] pe-[14px]" aria-hidden="true">
-                <span
-                  v-for="i in 5"
-                  :key="i"
-                  class="w-[3px] rounded-full transition-colors duration-75"
-                  :class="!media.audioMuted.value && media.micLevel.value * 5 >= i - 0.5 ? 'bg-primary' : 'bg-white/20'"
-                  :style="{ height: `${4 + i * 2.8}px` }"
-                />
+            <!-- Status + ring timer -->
+            <LcdReadout class="mx-1 flex items-center justify-between gap-3 px-3 py-2.5">
+              <span class="text-[11px] leading-none font-bold tracking-[0.24em]" role="status">
+                {{ lobbyStatus }}<span class="nf-blink" aria-hidden="true">…</span>
+              </span>
+              <SegmentDigits :value="lobbyElapsed" :label="`Waiting ${lobbyElapsed}`" :height="20" />
+            </LcdReadout>
+
+            <!-- 1:1 ringing: who we're calling -->
+            <div v-if="directCallee" class="flex items-center gap-4 px-0.5 py-1.5">
+              <div class="nf-ring relative shrink-0">
+                <span aria-hidden="true" />
+                <span aria-hidden="true" />
+                <MonoAvatar :name="contactName(directCallee)" size="xl" class="text-lcd-ink" />
+              </div>
+              <div class="min-w-0">
+                <p class="overflow-hidden whitespace-nowrap">
+                  <span class="nf-dm text-[clamp(28px,11vw,44px)] [--nf-dm-pitch:3.4px] [--nf-dm-stroke:1.4px]">
+                    {{ contactName(directCallee).toUpperCase() }}
+                  </span>
+                </p>
+                <p class="mt-2 truncate font-mono text-[10.5px] tracking-[0.14em] text-muted">
+                  {{ shortId(directCallee) }}<template v-if="calleeIsContact"> · CONTACT</template>
+                </p>
               </div>
             </div>
 
-            <!-- Camera (+ flip, attached, when there's more than one camera) -->
-            <div class="flex shrink-0 items-center rounded-full bg-white/10" role="group" aria-label="Camera">
-              <UToggle
-                :model-value="media.videoMuted.value"
-                :icon="media.videoMuted.value ? 'i-lucide-video-off' : 'i-lucide-video'"
-                color="neutral"
-                variant="ghost"
-                active-color="neutral"
-                active-variant="ghost"
-                size="xl"
-                class="relative shrink-0 justify-center rounded-full p-0 size-[44px] sm:size-[48px] active:scale-95 transition-[background-color,color,scale] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                :class="media.videoMuted.value ? 'bg-red-500 text-white hover:bg-red-400 active:bg-red-400' : 'bg-transparent text-highlighted hover:bg-white/10 active:bg-white/15'"
-                :ui="{ leadingIcon: 'size-[20px]' }"
-                aria-label="Turn camera off"
-                @update:model-value="media.toggleVideo()"
-              />
-              <UButton
-                v-if="isMobile || media.cameras.value.length >= 2"
-                icon="i-lucide-switch-camera"
-                color="neutral"
-                variant="ghost"
-                size="xl"
-                class="relative shrink-0 justify-center rounded-full p-0 size-[44px] sm:size-[48px] bg-transparent text-highlighted hover:bg-white/10 active:bg-white/15 active:scale-95 transition-[background-color,color,scale] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                :ui="{ leadingIcon: 'size-[20px]' }"
-                aria-label="Flip camera"
-                @click="flipCamera"
+            <!-- Camera preview with registration ticks -->
+            <div class="nf-ticks relative aspect-video w-full overflow-hidden rounded-[5px] bg-neutral-950 ring-1 ring-[#2e2e2e]">
+              <video ref="lobby-video" autoplay muted playsinline class="h-full w-full bg-neutral-950 object-contain" />
+              <div v-if="!media.localStream.value" class="absolute inset-0 flex flex-col items-center justify-center gap-[10px] bg-neutral-950">
+                <UIcon name="i-lucide-video" class="size-[20px] text-dimmed" />
+                <p class="text-xs text-muted">
+                  {{ media.error.value || "Starting camera..." }}
+                </p>
+              </div>
+              <CallSelfVideoOverlay :audio-muted="media.audioMuted.value" :video-muted="media.videoMuted.value" />
+              <span class="nf-tag top-3 left-4 text-muted">Preview</span>
+              <span class="nf-tag bottom-2 left-2">
+                <StatusLed :color="media.videoMuted.value ? 'off' : 'error'" />
+                {{ media.videoMuted.value ? "Cam off" : "Cam on" }}
+              </span>
+            </div>
+
+            <!-- Mic meter -->
+            <div>
+              <div class="mb-[7px] flex justify-between">
+                <span class="label text-[9px]">Mic in</span>
+                <span
+                  class="font-mono text-[9px] font-bold tracking-[0.12em]"
+                  :class="media.audioMuted.value ? 'text-error' : 'text-primary'"
+                >{{ media.audioMuted.value ? "MUTED" : "LIVE" }}</span>
+              </div>
+              <SegmentMeter
+                :value="media.audioMuted.value ? 0 : media.micLevel.value"
+                :segments="20"
+                peak
+                :height="12"
               />
             </div>
 
-            <div class="mx-[2px] h-[24px] w-px shrink-0 bg-white/15" aria-hidden="true" />
-
-            <!-- Cancel: same red pill as the in-call hang-up (icon-only on
-                 phones so the dock never wraps at ~360px). -->
-            <UButton
-              :label="directCallee ? 'Cancel call' : 'Cancel'"
-              :aria-label="directCallee ? 'Cancel call' : 'Cancel'"
-              icon="i-lucide-phone-off"
-              color="neutral"
-              variant="ghost"
-              size="xl"
-              class="shrink-0 justify-center rounded-full h-[44px] w-[56px] p-0 sm:h-[48px] sm:w-auto sm:ps-[16px] sm:pe-[20px] gap-[8px] text-sm font-semibold bg-red-600 text-white hover:bg-red-500 active:bg-red-500 active:scale-95 transition-[background-color,scale] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-              :ui="{ leadingIcon: 'size-[18px]', label: 'hidden sm:inline' }"
-              @click="handleEndCall"
-            />
+            <!-- Group call: share the ticket, or invite contacts -->
+            <template v-if="!directCallee">
+              <div v-if="call.state.value !== 'joining'" class="space-y-3">
+                <TicketCreate :ticket="callTicket" :state="call.state.value" />
+                <UButton
+                  block
+                  color="neutral"
+                  icon="i-lucide-user-plus"
+                  label="Invite a contact"
+                  :disabled="call.state.value !== 'waiting'"
+                  @click="inviteModalOpen = true"
+                />
+              </div>
+            </template>
           </div>
+        </div>
 
-          <!-- Group call: share the ticket, or invite contacts -->
-          <template v-if="!directCallee">
-            <div v-if="call.state.value === 'joining'" class="text-xs text-muted tracking-widest text-center uppercase">
-              Connecting...
+        <!-- Pre-call dock: mirrors the in-call CallControls dock. -->
+        <div class="flex shrink-0 justify-center px-2 pt-2.5 pb-2">
+          <div
+            class="flex max-w-full flex-nowrap items-start gap-[3px] rounded-[12px] border border-seam bg-panel p-[6px] pb-[5px] shadow-[0_0_0_1px_#262626,0_18px_40px_-16px_rgba(0,0,0,0.9)] sm:gap-[7px] sm:p-[9px] sm:pb-[7px]"
+            role="toolbar"
+            aria-label="Call controls"
+          >
+            <!-- Mic + live level strip -->
+            <div class="flex shrink-0 flex-col items-center gap-[5px]">
+              <KeyWell role="group" aria-label="Microphone">
+                <UToggle
+                  :model-value="media.audioMuted.value"
+                  :icon="media.audioMuted.value ? 'i-lucide-mic-off' : 'i-lucide-mic'"
+                  color="neutral"
+                  variant="subtle"
+                  active-color="error"
+                  active-variant="solid"
+                  class="relative size-[42px] justify-center rounded-[6px] p-0 aria-pressed:translate-y-0 aria-pressed:shadow-(--nf-key-danger) sm:size-[48px]"
+                  :ui="{ leadingIcon: 'size-[20px]' }"
+                  aria-label="Mute microphone"
+                  @update:model-value="media.toggleAudio()"
+                >
+                  <template #trailing>
+                    <template v-if="!media.audioMuted.value">
+                      <StatusLed color="primary" size="sm" class="absolute top-[5px] left-[5px]" />
+                      <span class="absolute bottom-[5px] left-1/2 flex -translate-x-1/2 gap-[1.5px]" aria-hidden="true">
+                        <i
+                          v-for="i in 5"
+                          :key="i"
+                          class="h-[2px] w-[3px]"
+                          :class="media.micLevel.value * 5 >= i - 0.5 ? 'bg-(--ui-color-primary-400)' : 'bg-white/15'"
+                        />
+                      </span>
+                    </template>
+                  </template>
+                </UToggle>
+              </KeyWell>
+              <span class="legend" :class="{ 'text-error': media.audioMuted.value }">{{ media.audioMuted.value ? "Muted" : "Mic" }}</span>
             </div>
-            <div v-else class="w-full max-w-md space-y-3">
-              <TicketCreate :ticket="callTicket" :state="call.state.value" />
+
+            <!-- Camera (+ flip, attached, when there's more than one camera) -->
+            <div class="flex shrink-0 flex-col items-center gap-[5px]">
+              <KeyWell role="group" aria-label="Camera">
+                <UToggle
+                  :model-value="media.videoMuted.value"
+                  :icon="media.videoMuted.value ? 'i-lucide-video-off' : 'i-lucide-video'"
+                  color="neutral"
+                  variant="subtle"
+                  active-color="error"
+                  active-variant="solid"
+                  class="relative size-[42px] justify-center rounded-[6px] p-0 aria-pressed:translate-y-0 aria-pressed:shadow-(--nf-key-danger) sm:size-[48px]"
+                  :ui="{ leadingIcon: 'size-[20px]' }"
+                  aria-label="Turn camera off"
+                  @update:model-value="media.toggleVideo()"
+                >
+                  <template #trailing>
+                    <StatusLed v-if="!media.videoMuted.value" color="primary" size="sm" class="absolute top-[5px] left-[5px]" />
+                  </template>
+                </UToggle>
+                <UButton
+                  v-if="isMobile || media.cameras.value.length >= 2"
+                  icon="i-lucide-switch-camera"
+                  color="neutral"
+                  class="relative size-[42px] justify-center rounded-[6px] p-0 sm:size-[48px]"
+                  :ui="{ leadingIcon: 'size-[20px]' }"
+                  aria-label="Flip camera"
+                  @click="flipCamera"
+                />
+              </KeyWell>
+              <span class="legend" :class="{ 'text-error': media.videoMuted.value }">
+                {{ media.videoMuted.value ? "Cam off" : (isMobile || media.cameras.value.length >= 2 ? "Cam · Flip" : "Cam") }}
+              </span>
+            </div>
+
+            <div class="mx-[2px] mt-[4px] mb-[15px] w-px shrink-0 self-stretch bg-seam" aria-hidden="true" />
+
+            <!-- Cancel: the same red key as the in-call hang-up. -->
+            <div class="flex shrink-0 flex-col items-center gap-[5px]">
               <UButton
-                block
-                variant="outline"
-                icon="i-heroicons-user-plus"
-                label="Invite a contact"
-                :disabled="call.state.value !== 'waiting'"
-                @click="inviteModalOpen = true"
+                :label="directCallee ? 'Cancel call' : 'Cancel'"
+                icon="i-lucide-phone-off"
+                color="error"
+                variant="solid"
+                class="h-[42px] gap-2 rounded-[6px] px-4 sm:h-[48px]"
+                :ui="{ leadingIcon: 'size-[18px]' }"
+                @click="handleEndCall"
               />
+              <span class="legend">End</span>
             </div>
-          </template>
+          </div>
         </div>
       </div>
     </template>
@@ -608,47 +684,53 @@ async function flipCamera() {
         <!-- Last peer left prompt -->
         <div
           v-if="call.allPeersLeft.value"
-          class="absolute inset-0 z-30 flex items-center justify-center bg-black/80"
+          class="absolute inset-0 z-30 flex items-center justify-center bg-black/85 p-6"
         >
-          <div class="text-center space-y-5">
-            <p class="text-sm text-dimmed tracking-wider">Everyone has left</p>
+          <div class="space-y-5 text-center">
+            <p class="flex items-center justify-center gap-2 font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-muted">
+              <StatusLed color="hollow" />
+              Everyone has left
+            </p>
             <div class="flex flex-wrap justify-center gap-3">
-              <UButton label="Invite someone" variant="subtle" icon="i-heroicons-user-plus" @click="inviteModalOpen = true" />
-              <UButton label="Leave Call" color="primary" variant="solid" size="lg" @click="handleEndCall" />
+              <UButton label="Invite someone" color="neutral" icon="i-lucide-user-plus" @click="inviteModalOpen = true" />
+              <UButton label="Leave call" color="error" variant="solid" icon="i-lucide-phone-off" @click="handleEndCall" />
             </div>
           </div>
         </div>
 
         <!-- Autoplay policy kept remote audio paused (no gesture since the
              call started, e.g. joined without a mic): ask for one tap. -->
-        <button
+        <UButton
           v-if="transport.playbackNeedsGesture.value && !call.allPeersLeft.value"
-          type="button"
-          class="absolute left-1/2 top-16 z-30 -translate-x-1/2 flex items-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-semibold text-white shadow-lg hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+          variant="solid"
+          icon="i-lucide-volume-2"
+          label="Tap to enable sound"
+          class="absolute top-[74px] left-1/2 z-30 -translate-x-1/2"
           @click="transport.unlockPlayback()"
-        >
-          <UIcon name="i-lucide-volume-2" class="size-4" />
-          Tap to enable sound
-        </button>
+        />
 
-        <!-- Top bar -->
-        <div class="absolute top-0 left-0 right-0 flex justify-between px-4 sm:px-5 py-3 sm:py-4 z-20 bg-gradient-to-b from-black/80 to-transparent">
-          <div class="flex min-w-0 items-center gap-4 sm:gap-5">
-            <span class="text-xs sm:text-sm font-black tracking-widest text-highlighted">{{ callDuration }}</span>
-            <span class="truncate text-[9px] sm:text-[10px] text-dimmed tracking-wider">
-              <template v-if="call.peers.value.length === 1">{{ peerLabel(call.peers.value[0]!) }}</template>
-              <template v-else>{{ call.peers.value.length }} peer{{ call.peers.value.length !== 1 ? "s" : "" }}</template>
+        <!-- Top bar: segment timer, who, quality -->
+        <div class="absolute top-0 right-0 left-0 z-20 flex items-start justify-between gap-2 bg-gradient-to-b from-black/80 to-transparent px-3 pt-2.5 pb-7 sm:px-4 sm:pt-3.5">
+          <LcdReadout :bezel="false" class="flex min-w-0 items-center gap-2.5 bg-[#0a0a0a]/90 py-[7px] ps-[9px] pe-2.5">
+            <SegmentDigits :value="callDuration" :label="`Call time ${callDuration}`" :height="22" />
+            <span class="min-w-0 text-[9.5px] leading-tight font-bold tracking-[0.14em] text-toned">
+              <span class="block truncate uppercase">
+                <template v-if="call.peers.value.length === 1">{{ peerLabel(call.peers.value[0]!) }}</template>
+                <template v-else>{{ call.peers.value.length }} peer{{ call.peers.value.length !== 1 ? "s" : "" }}</template>
+              </span>
+              <span class="block text-[8.5px] tracking-[0.12em] text-dimmed">
+                {{ call.peers.value.length > 1 ? "GROUP · E2E" : "E2E · P2P" }}
+              </span>
             </span>
-          </div>
-          <div class="flex items-center gap-3 sm:gap-4">
+          </LcdReadout>
+          <div class="flex shrink-0 items-center gap-1.5">
+            <!-- TODO(path): DIRECT / RELAYED badge here once the backend
+                 reports the connection path per peer. -->
             <CallConnectionQuality :quality="transport.connectionQuality.value" />
-            <span class="hidden sm:inline text-[10px] text-primary tracking-widest font-bold">P2P</span>
             <UButton
-              :icon="isFullscreen ? 'i-heroicons-arrows-pointing-in' : 'i-heroicons-arrows-pointing-out'"
+              :icon="isFullscreen ? 'i-lucide-minimize' : 'i-lucide-maximize'"
               color="neutral"
-              variant="ghost"
-              size="lg"
-              class="size-[40px]"
+              size="sm"
               :aria-label="isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'"
               @click="toggleFullscreen"
             />
@@ -656,35 +738,39 @@ async function flipCamera() {
         </div>
 
         <!-- Video area -->
-        <div class="flex-1 min-h-0 relative px-2 pb-2 pt-16 sm:px-3 sm:pb-3 sm:pt-[4.5rem]">
+        <div class="relative min-h-0 flex-1 px-2 pt-[66px] pb-2 sm:px-3 sm:pt-[74px] sm:pb-3">
           <!-- Per-peer video grid -->
-          <div class="w-full h-full grid gap-2 sm:gap-3" :style="gridStyle">
+          <div class="grid h-full w-full gap-1.5 sm:gap-2" :style="gridStyle">
             <div
               v-for="peer in call.peers.value"
               :key="peer"
               :ref="registerPeerContainerRef(peer)"
               :data-peer-id="peer"
-              class="relative min-h-0 bg-black overflow-hidden border-2 flex items-center justify-center"
-              :style="{ borderColor: isPeerTroubled(peer) ? 'var(--ui-warning)' : 'var(--ui-border-accented)' }"
+              class="relative flex min-h-0 items-center justify-center overflow-hidden rounded-[4px] bg-black ring-1"
+              :class="[
+                isPeerTroubled(peer) ? 'ring-warning' : 'ring-[#2a2a2a]',
+                { 'nf-speaking': transport.peerSpeakingMap.value[peer] && !isPeerTroubled(peer) },
+              ]"
             >
               <canvas
                 :ref="registerPeerCanvasRef(peer)"
-                class="block w-auto h-auto max-w-full max-h-full border-2 border-transparent transition-all duration-200 bg-black"
-                :class="{ 'speaking-glow': transport.peerSpeakingMap.value[peer] }"
+                class="block h-auto max-h-full w-auto max-w-full bg-black"
                 @dblclick="toggleFullscreen"
               />
-              <!-- Camera off: show who it is instead of a black tile -->
+              <!-- Camera off: a dot-matrix monogram instead of a black tile -->
               <div
                 v-if="call.peerVideoOff.value[peer]"
-                class="absolute inset-0 flex items-center justify-center bg-black pointer-events-none"
+                class="nf-dotgrid pointer-events-none absolute inset-0 flex items-center justify-center bg-[#0b0b0b]"
               >
-                <UAvatar :text="avatarLetter(peerLabel(peer))" size="2xl" />
+                <span class="nf-dm text-[clamp(56px,18vmin,96px)] [--nf-dm-pitch:4px] [--nf-dm-stroke:3px]" aria-hidden="true">
+                  {{ avatarLetter(peerLabel(peer)) }}
+                </span>
               </div>
-              <span
-                class="absolute bottom-1.5 left-2 flex max-w-[70%] items-center gap-1.5 text-[10px] bg-black/70 px-2 py-0.5 transition-colors"
-                :class="isPeerSuspect(peer) ? 'text-warning' : 'text-default'"
-              >
-                <span v-if="isPeerSuspect(peer)" class="suspect-dot" aria-hidden="true" />
+              <span class="nf-tag bottom-1.5 left-1.5 max-w-[70%]" :class="isPeerSuspect(peer) ? 'text-warning' : ''">
+                <StatusLed
+                  :color="isPeerSuspect(peer) ? 'warning' : (transport.peerSpeakingMap.value[peer] ? 'success' : 'off')"
+                  :blink="isPeerSuspect(peer)"
+                />
                 <span class="truncate">{{ peerLabel(peer) }}</span>
               </span>
               <!-- Remote mute / camera-off state (from the peer's control messages) -->
@@ -694,31 +780,31 @@ async function flipCamera() {
               >
                 <span
                   v-if="call.peerMuted.value[peer]"
-                  class="size-5 bg-error flex items-center justify-center"
+                  class="flex size-[22px] items-center justify-center rounded-[3px] bg-(--ui-color-error-500)"
                   title="Muted"
                   aria-label="Muted"
                 >
-                  <UIcon name="i-lucide-mic-off" class="text-inverted text-[10px]" />
+                  <UIcon name="i-lucide-mic-off" class="size-3 text-white" />
                 </span>
                 <span
                   v-if="call.peerVideoOff.value[peer]"
-                  class="size-5 bg-black/70 flex items-center justify-center"
+                  class="flex size-[22px] items-center justify-center rounded-[2px] bg-black/85 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.07)]"
                   title="Camera off"
                   aria-label="Camera off"
                 >
-                  <UIcon name="i-heroicons-video-camera-slash" class="text-dimmed text-xs" />
+                  <UIcon name="i-lucide-video-off" class="size-3 text-muted" />
                 </span>
               </div>
               <div class="absolute top-1.5 right-1.5 flex items-center gap-1.5">
-                <span v-if="transport.activeSpeaker.value === peer" class="text-[8px] text-primary bg-black/70 px-1.5 py-0.5 font-bold tracking-wider">SPEAKER</span>
+                <span v-if="transport.activeSpeaker.value === peer" class="nf-tag static text-primary shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--ui-primary)_55%,transparent)]">Speaker</span>
                 <button
-                  class="flex items-center justify-center bg-black/70 p-1.5 transition-colors"
+                  class="flex size-[28px] items-center justify-center rounded-[2px] bg-black/80 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.07)] transition-colors focus-visible:outline-2 focus-visible:outline-primary"
                   :class="isPeerStarred(peer) ? 'text-yellow-400' : 'text-dimmed hover:text-yellow-400'"
                   :title="isPeerStarred(peer) ? 'Saved as contact' : 'Save as contact'"
                   :aria-label="isPeerStarred(peer) ? 'Saved as contact' : 'Save as contact'"
                   @click.stop="handleStar(peer)"
                 >
-                  <UIcon :name="isPeerStarred(peer) ? 'i-heroicons-star-solid' : 'i-heroicons-star'" class="text-base" />
+                  <UIcon :name="isPeerStarred(peer) ? 'i-heroicons-star-solid' : 'i-heroicons-star'" class="size-4" />
                 </button>
               </div>
               <CallPeerReconnectingOverlay
@@ -732,43 +818,46 @@ async function flipCamera() {
 
           <!-- Fallback when no peers -->
           <div v-if="call.peers.value.length === 0" class="absolute inset-0 flex items-center justify-center">
-            <span class="text-[10px] text-dimmed">Waiting for peers...</span>
+            <span class="flex items-center gap-2 font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-dimmed">
+              <StatusLed color="primary" blink />
+              Waiting for peers…
+            </span>
           </div>
 
           <!-- Self view: compact on phones, collapsible to a pill so it never
                hides the remote video. -->
           <button
             v-if="selfViewCollapsed"
-            class="absolute bottom-4 right-4 sm:bottom-5 sm:right-5 z-10 flex items-center gap-1.5 border-2 border-(--ui-border-accented) bg-black/80 px-2 py-1 text-[9px] font-bold tracking-wider text-primary"
+            class="absolute right-4 bottom-4 z-10 flex h-[28px] items-center gap-1.5 rounded-[3px] bg-black/90 px-[9px] font-mono text-[9.5px] font-bold tracking-[0.14em] text-primary shadow-[inset_0_0_0_1px_#3a3a3a] focus-visible:outline-2 focus-visible:outline-primary sm:right-5 sm:bottom-5"
             aria-label="Show self view"
             @click="selfViewCollapsed = false"
           >
-            <UIcon :name="media.audioMuted.value ? 'i-lucide-mic-off' : 'i-heroicons-video-camera'" :class="media.audioMuted.value ? 'text-error' : ''" />
+            <UIcon :name="media.audioMuted.value ? 'i-lucide-mic-off' : 'i-lucide-video'" class="size-[13px]" :class="media.audioMuted.value ? 'text-error' : ''" />
             YOU
+            <UIcon name="i-lucide-chevron-up" class="size-[13px]" />
           </button>
           <div
             v-show="!selfViewCollapsed"
-            class="absolute bottom-4 right-4 sm:bottom-5 sm:right-5 w-[96px] aspect-[3/4] sm:w-[208px] sm:aspect-video bg-black border-2 border-(--ui-border-accented) overflow-hidden z-10"
+            class="absolute right-4 bottom-4 z-10 aspect-[3/4] w-[96px] overflow-hidden rounded-[4px] bg-black shadow-[0_0_0_1px_#3a3a3a,0_10px_24px_-8px_#000] sm:right-5 sm:bottom-5 sm:aspect-video sm:w-[220px]"
           >
             <div v-if="!media.localStream.value" class="absolute inset-0 flex items-center justify-center bg-black">
-              <UIcon name="i-heroicons-video-camera" class="text-lg text-dimmed" />
+              <UIcon name="i-lucide-video" class="size-5 text-dimmed" />
             </div>
-            <video ref="local-video" autoplay muted playsinline class="w-full h-full object-cover sm:object-contain bg-black" />
+            <video ref="local-video" autoplay muted playsinline class="h-full w-full bg-black object-cover sm:object-contain" />
             <CallSelfVideoOverlay :audio-muted="media.audioMuted.value" :video-muted="media.videoMuted.value" />
-            <span class="absolute bottom-1 left-1.5 sm:bottom-1.5 sm:left-2.5 text-[8px] sm:text-[9px] text-primary bg-black/70 px-1.5 sm:px-2 py-0.5 font-bold tracking-wider">You</span>
+            <span class="nf-tag bottom-1 left-1 px-[5px] py-[3px] text-[8.5px] text-primary">You</span>
             <button
-              class="absolute top-1 left-1 flex items-center justify-center bg-black/70 p-1 text-dimmed hover:text-highlighted z-30"
+              class="absolute top-1 left-1 z-30 flex size-[24px] items-center justify-center rounded-[2px] bg-black/80 text-muted hover:text-highlighted focus-visible:outline-2 focus-visible:outline-primary"
               aria-label="Hide self view"
               @click="selfViewCollapsed = true"
             >
-              <UIcon name="i-heroicons-chevron-double-down" class="text-xs" />
+              <UIcon name="i-lucide-chevron-down" class="size-[14px]" />
             </button>
           </div>
         </div>
 
-        <!-- Controls -->
-        <!-- Floating dock; the mic level is drawn as a halo on the mic button. -->
-        <div class="shrink-0 relative z-20 flex justify-center px-[6px] pt-[2px] pb-[10px] sm:px-5 sm:pt-1 sm:pb-[18px]">
+        <!-- Controls: the dock strip. -->
+        <div class="relative z-20 flex shrink-0 justify-center px-[6px] pt-[2px] pb-[10px] sm:px-5 sm:pt-1 sm:pb-[18px]">
           <CallControls
             :audio-muted="media.audioMuted.value"
             :mic-level="media.micLevel.value"
@@ -812,7 +901,7 @@ async function flipCamera() {
       <ConnectionShareModal
         v-model:open="shareModalOpen"
         :ticket="callTicket"
-        title="SHARE CALL TICKET"
+        title="Share call ticket"
         description="Anyone with this ticket can join the call: scan the QR code or paste the ticket in Join Call."
       />
     </template>
@@ -822,25 +911,76 @@ async function flipCamera() {
 </template>
 
 <style scoped>
-.suspect-dot {
-  width: 5px;
-  height: 5px;
-  background: var(--ui-warning);
-  animation: call-suspect-pulse 1.4s ease-in-out infinite;
+/* Name / status tags laid over video. */
+.nf-tag {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 2px;
+  background: rgb(10 10 10 / 0.85);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.07);
+  font: 700 9.5px/1 var(--font-mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ui-text);
+}
+.nf-tag.static {
+  position: static;
 }
 
-@keyframes call-suspect-pulse {
-  0%, 100% { opacity: 0.35; }
-  50% { opacity: 1; }
+/* Corner registration ticks on the preview. */
+.nf-ticks::before,
+.nf-ticks::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  width: 10px;
+  height: 10px;
+  border-color: rgb(255 255 255 / 0.5);
+  border-style: solid;
+  pointer-events: none;
+}
+.nf-ticks::before {
+  top: 8px;
+  left: 8px;
+  border-width: 1px 0 0 1px;
+}
+.nf-ticks::after {
+  right: 8px;
+  bottom: 8px;
+  border-width: 0 1px 1px 0;
 }
 
-.ring-pulse {
-  border-radius: 9999px;
-  animation: call-ring-pulse 1.6s ease-out infinite;
+/* Camera-off tile: faint dot grid behind the monogram. */
+.nf-dotgrid {
+  background-image: radial-gradient(circle, color-mix(in oklab, var(--ui-color-primary-400) 8%, transparent) 0 0.8px, transparent 1.05px);
+  background-size: 3px 3px;
 }
 
-@keyframes call-ring-pulse {
-  0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--ui-primary) 60%, transparent); }
-  100% { box-shadow: 0 0 0 22px color-mix(in oklab, var(--ui-primary) 0%, transparent); }
+/* Ringing callee: two thin square rings expanding from the avatar. */
+.nf-ring > span {
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+  border: 1px solid color-mix(in oklab, var(--ui-color-primary-400) 55%, transparent);
+  animation: nf-ring 2.2s ease-out infinite;
+}
+.nf-ring > span:nth-child(2) {
+  animation-delay: 1.1s;
+}
+
+@keyframes nf-ring {
+  0% { transform: scale(1); opacity: 0.9; }
+  100% { transform: scale(1.45); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nf-ring > span {
+    animation: none;
+    opacity: 0;
+  }
 }
 </style>
