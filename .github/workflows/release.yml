@@ -28,8 +28,10 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
+      release_id: ${{ steps.meta.outputs.release_id }}
       release_name: ${{ steps.meta.outputs.release_name }}
       draft: ${{ steps.meta.outputs.draft }}
+      is_draft: ${{ steps.meta.outputs.is_draft }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -77,16 +79,20 @@ jobs:
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists"
-            exit 0
+          else
+            # Always create as draft first so /releases/latest/download/latest.json
+            # never 404s while desktop/android assets and updater manifest build.
+            if [ "$PRERELEASE" = "true" ]; then
+              gh release create "$TAG" --target "$REF_NAME" --title "$RELEASE_NAME" --notes "$NOTES" --draft --prerelease
+            else
+              gh release create "$TAG" --target "$REF_NAME" --title "$RELEASE_NAME" --notes "$NOTES" --draft
+            fi
           fi
 
-          # Always create as draft first so /releases/latest/download/latest.json
-          # never 404s while desktop/android assets and updater manifest build.
-          if [ "$PRERELEASE" = "true" ]; then
-            gh release create "$TAG" --target "$REF_NAME" --title "$RELEASE_NAME" --notes "$NOTES" --draft --prerelease
-          else
-            gh release create "$TAG" --target "$REF_NAME" --title "$RELEASE_NAME" --notes "$NOTES" --draft
-          fi
+          RELEASE_ID=$(gh release view "$TAG" --json databaseId --jq '.databaseId')
+          IS_DRAFT=$(gh release view "$TAG" --json isDraft --jq '.isDraft')
+          echo "release_id=$RELEASE_ID" >> "$GITHUB_OUTPUT"
+          echo "is_draft=$IS_DRAFT" >> "$GITHUB_OUTPUT"
 
   publish-desktop:
     needs: create-release
@@ -166,10 +172,11 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           CMAKE_POLICY_VERSION_MINIMUM: '3.5'
         with:
+          releaseId: ${{ needs.create-release.outputs.release_id }}
           tagName: ${{ needs.create-release.outputs.tag }}
           releaseName: ${{ needs.create-release.outputs.release_name }}
           releaseBody: ""
-          releaseDraft: ${{ needs.create-release.outputs.draft == 'true' }}
+          releaseDraft: ${{ needs.create-release.outputs.is_draft == 'true' }}
           prerelease: ${{ needs.create-release.outputs.prerelease == 'true' }}
           args: ${{ matrix.args }}
 
