@@ -67,7 +67,6 @@ export default defineNuxtConfig({
         "lucide:download",
         "lucide:ellipsis",
         "lucide:house",
-        "lucide:loader",
         "lucide:lock",
         "lucide:maximize",
         "lucide:message-square",

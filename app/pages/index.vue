@@ -187,11 +187,15 @@ const recentItems = computed<RecentItem[]>(() => conversationList.value
               @click="startCall"
             >
               <span class="flex items-center justify-between">
-                <UIcon
-                  :name="callState === 'creating' ? 'i-lucide-loader' : 'i-lucide-video'"
-                  class="size-5"
-                  :class="{ 'animate-spin': callState === 'creating' }"
+                <!-- On the violet key the mark takes the key's ink. -->
+                <NafaqMark
+                  v-if="callState === 'creating'"
+                  state="loading"
+                  :size="20"
+                  decorative
+                  class="[--nm-dot:currentColor] [--nm-ring:currentColor]"
                 />
+                <UIcon v-else name="i-lucide-video" class="size-5" />
                 <span class="text-[9px] opacity-60" aria-hidden="true">A</span>
               </span>
               <span class="block">
