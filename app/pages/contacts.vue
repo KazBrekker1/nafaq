@@ -1,11 +1,25 @@
 <script setup lang="ts">
 import type { DropdownMenuItem } from "@nuxt/ui";
 import type { Contact } from "~/composables/useContacts";
-import { truncateNodeId, avatarLetter } from "~/utils/format";
+import { formatRelativeTime, truncateNodeId } from "~/utils/format";
 
 const { contacts, remove, rename, setBlocked } = useContacts();
 const { isOnline } = usePresence();
+const { nodeId } = useCall();
+const { requests, busy: requestBusy, acceptRequest, blockAndDelete } = useMessageRequests();
 const toast = useToast();
+const now = useNow({ scheduler: (cb) => useIntervalFn(cb, 60_000) });
+
+// ── Own identity strip ─────────────────────────────────────
+const qrModalOpen = ref(false);
+const { copy: copyToClipboard, copied: nodeIdCopied } = useClipboard();
+function copyNodeId() {
+  if (nodeId.value) copyToClipboard(nodeId.value);
+}
+
+function shortId(id: string) {
+  return truncateNodeId(id).replace("...", "…");
+}
 
 const addModalOpen = ref(false);
 
@@ -73,124 +87,180 @@ function toggleBlocked(contact: Contact) {
 
 function menuItems(contact: Contact): DropdownMenuItem[] {
   return [
-    { label: "Rename", icon: "i-heroicons-pencil-square", onSelect: () => startRename(contact) },
-    { label: "Block", icon: "i-heroicons-no-symbol", color: "error", onSelect: () => toggleBlocked(contact) },
+    { label: "Rename", icon: "i-lucide-pencil", onSelect: () => startRename(contact) },
+    { label: "Block", icon: "i-lucide-ban", color: "error", onSelect: () => toggleBlocked(contact) },
   ];
 }
 </script>
 
 <template>
-  <div class="min-h-full bg-default pb-4">
+  <div class="mx-auto min-h-full max-w-2xl bg-default pb-6 md:border-x md:border-seam">
 
-    <!-- Header -->
-    <div class="sticky top-0 z-10 flex items-center justify-between border-b-2 border-default bg-default px-4 py-3">
-      <h1 class="label" style="letter-spacing: 4px;">Contacts</h1>
+    <!-- You: own node ID + add -->
+    <div class="flex items-center gap-2.5 border-b border-seam-soft px-4 py-3">
+      <button
+        type="button"
+        class="nf-lcd nf-lcd--flat flex h-[40px] min-w-0 flex-1 items-center gap-2 px-2.5 text-[11px] font-bold tracking-[0.12em] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+        :disabled="!nodeId"
+        aria-label="Show my node ID as a QR code"
+        @click="() => { qrModalOpen = true }"
+      >
+        <span class="text-lcd-dim">YOU</span>
+        <span class="truncate uppercase">{{ nodeId ? shortId(nodeId) : "—" }}</span>
+        <span class="flex-1" />
+        <UIcon name="i-lucide-qr-code" class="size-[14px] shrink-0 text-lcd-dim" />
+      </button>
       <UButton
-        label="Add"
-        icon="i-heroicons-plus"
-        color="primary"
-        variant="solid"
-        @click="() => { addModalOpen = true }"
+        size="sm"
+        color="neutral"
+        :icon="nodeIdCopied ? 'i-lucide-check' : 'i-lucide-copy'"
+        :aria-label="nodeIdCopied ? 'Node ID copied' : 'Copy my node ID'"
+        :disabled="!nodeId"
+        @click="copyNodeId"
       />
+      <UButton size="sm" variant="solid" icon="i-lucide-plus" label="Add" @click="() => { addModalOpen = true }" />
     </div>
 
-    <div class="mx-auto max-w-xl">
-
-      <!-- Identity card -->
-      <section class="border-b-2 border-default">
-        <IdentityCard class="px-4 py-4 sm:px-6" />
-      </section>
-
-      <!-- Contact list -->
-      <section>
-        <UEmpty
-          v-if="activeContacts.length === 0"
-          icon="i-heroicons-user-group"
-          title="No contacts yet"
-          description="Tap Add to save a contact."
-          class="mx-4 my-6 sm:mx-6"
-        />
-
-        <div
-          v-for="contact in activeContacts"
-          :key="contact.node_id"
-          class="border-b border-muted px-4 py-3 sm:px-6"
+    <!-- ── 01 REQUESTS ── -->
+    <PanelSection
+      v-if="requests.length > 0"
+      :index="1"
+      label="Requests"
+      priority
+      :count="requests.length"
+      class="pt-4"
+      header-class="px-4 mb-2"
+    >
+      <ul class="divide-y divide-seam-soft border-y border-seam-soft">
+        <li
+          v-for="item in requests"
+          :key="item.peerId"
+          class="flex items-center gap-3 bg-primary/5 px-4 py-3 shadow-[inset_2px_0_0_var(--ui-primary)]"
         >
-          <div class="flex items-center gap-3">
-            <UChip
-              :color="isOnline(contact.node_id) ? 'success' : 'neutral'"
-              position="bottom-right"
-              inset
-            >
-              <UAvatar :text="avatarLetter(contact.display_name)" size="md" />
-            </UChip>
-
-            <!-- Name + node ID -->
+          <NuxtLink
+            :to="`/dm/${item.peerId}`"
+            class="flex min-w-0 flex-1 items-center gap-3 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          >
+            <MonoAvatar request />
             <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-2">
-                <span class="truncate text-sm font-bold text-highlighted">{{ contact.display_name }}</span>
-                <span class="shrink-0 text-xs text-dimmed">{{ isOnline(contact.node_id) ? 'online' : 'offline' }}</span>
-              </div>
-              <p class="truncate text-xs text-muted">
-                {{ truncateNodeId(contact.node_id) }}
+              <p class="truncate font-mono text-[13px] font-bold tracking-[0.04em] text-highlighted">{{ shortId(item.peerId) }}</p>
+              <p class="mt-0.5 truncate text-[12px] text-muted">
+                Sent you a message<template v-if="item.lastMessage"> · {{ formatRelativeTime(item.lastMessage.timestamp, now.getTime()) }}</template>
               </p>
             </div>
-
-            <!-- Presence (the online dot) is a soft hint, not a hard gate:
-                 opening a DM dials on demand and succeeds even when presence
-                 lags, so the actions stay enabled. -->
-            <UFieldGroup class="shrink-0">
-              <UTooltip text="Message">
-                <UButton icon="i-heroicons-envelope" aria-label="Message" :to="`/dm/${contact.node_id}`" />
-              </UTooltip>
-              <UTooltip text="Call">
-                <UButton icon="i-heroicons-phone" aria-label="Call" :to="`/dm/${contact.node_id}?call=1`" />
-              </UTooltip>
-              <UDropdownMenu :items="menuItems(contact)" :content="{ align: 'end' }">
-                <UButton icon="i-heroicons-ellipsis-vertical" color="neutral" variant="subtle" aria-label="More actions" />
-              </UDropdownMenu>
-              <UTooltip :text="confirmingRemove === contact.node_id ? 'Tap again to remove' : 'Remove'">
-                <UButton
-                  :icon="confirmingRemove === contact.node_id ? 'i-heroicons-trash' : 'i-heroicons-x-mark'"
-                  color="error"
-                  :variant="confirmingRemove === contact.node_id ? 'solid' : 'ghost'"
-                  :aria-label="confirmingRemove === contact.node_id ? 'Confirm remove' : 'Remove'"
-                  @click="onRemove(contact.node_id)"
-                />
-              </UTooltip>
-            </UFieldGroup>
-          </div>
-        </div>
-      </section>
-
-      <!-- Blocked -->
-      <section v-if="blockedContacts.length > 0" class="mt-6">
-        <p class="label border-b border-muted px-4 py-2 sm:px-6">BLOCKED</p>
-        <div
-          v-for="contact in blockedContacts"
-          :key="contact.node_id"
-          class="flex items-center gap-3 border-b border-muted px-4 py-3 opacity-70 sm:px-6"
-        >
-          <UAvatar :text="avatarLetter(contact.display_name)" size="sm" />
-          <div class="min-w-0 flex-1">
-            <p class="truncate text-xs font-bold text-highlighted">{{ contact.display_name }}</p>
-            <p class="truncate text-[10px] text-muted">{{ truncateNodeId(contact.node_id) }}</p>
-          </div>
-          <UButton size="xs" variant="subtle" label="Unblock" @click="toggleBlocked(contact)" />
+          </NuxtLink>
           <UButton
-            size="xs"
+            size="sm"
+            variant="solid"
+            label="Accept"
+            :loading="requestBusy === item.peerId"
+            :disabled="requestBusy !== null"
+            @click="acceptRequest(item.peerId)"
+          />
+          <UButton
+            size="sm"
             color="error"
-            :variant="confirmingRemove === contact.node_id ? 'solid' : 'ghost'"
-            :icon="confirmingRemove === contact.node_id ? 'i-heroicons-trash' : 'i-heroicons-x-mark'"
+            icon="i-lucide-ban"
+            aria-label="Block and delete"
+            :disabled="requestBusy !== null"
+            @click="blockAndDelete(item.peerId)"
+          />
+        </li>
+      </ul>
+    </PanelSection>
+
+    <!-- ── 02 TRUSTED ── -->
+    <PanelSection :index="2" label="Trusted" :count="activeContacts.length" class="pt-5" header-class="px-4 mb-2">
+      <UEmpty
+        v-if="activeContacts.length === 0"
+        icon="i-lucide-users"
+        title="No contacts yet"
+        description="Tap Add to save a contact."
+        class="mx-4 rounded-md border border-dashed border-seam py-8"
+      />
+
+      <ul v-else class="divide-y divide-seam-soft border-y border-seam-soft">
+        <li v-for="contact in activeContacts" :key="contact.node_id" class="flex min-h-[68px] items-center gap-3 px-4 py-3">
+          <MonoAvatar :name="contact.display_name" :led="isOnline(contact.node_id) ? 'success' : 'off'" />
+
+          <div class="min-w-0 flex-1">
+            <p class="truncate text-[15px] font-bold text-highlighted">{{ contact.display_name }}</p>
+            <p class="mt-1 flex items-center gap-2 font-mono text-[10px] font-semibold tracking-[0.06em] text-dimmed">
+              <span class="truncate">{{ shortId(contact.node_id) }}</span>
+              <span :class="isOnline(contact.node_id) ? 'text-success' : ''">{{ isOnline(contact.node_id) ? "● ON" : "OFF" }}</span>
+            </p>
+          </div>
+
+          <!-- Presence (the LED) is a soft hint, not a hard gate: opening a DM
+               dials on demand and succeeds even when presence lags, so the
+               actions stay enabled. -->
+          <KeyWell role="group" :aria-label="`Actions for ${contact.display_name}`" class="shrink-0">
+            <UButton
+              size="sm"
+              color="neutral"
+              icon="i-lucide-message-square"
+              class="w-[36px]"
+              :aria-label="`Message ${contact.display_name}`"
+              :to="`/dm/${contact.node_id}`"
+            />
+            <UButton
+              size="sm"
+              color="neutral"
+              icon="i-lucide-phone"
+              class="w-[36px]"
+              :aria-label="`Call ${contact.display_name}`"
+              :to="`/dm/${contact.node_id}?call=1`"
+            />
+            <UDropdownMenu :items="menuItems(contact)" :content="{ align: 'end' }">
+              <UButton size="sm" color="neutral" icon="i-lucide-ellipsis" class="w-[36px]" :aria-label="`More actions for ${contact.display_name}`" />
+            </UDropdownMenu>
+            <UTooltip :text="confirmingRemove === contact.node_id ? 'Tap again to remove' : 'Remove'">
+              <UButton
+                size="sm"
+                color="error"
+                :variant="confirmingRemove === contact.node_id ? 'solid' : 'subtle'"
+                :icon="confirmingRemove === contact.node_id ? 'i-lucide-trash-2' : 'i-lucide-x'"
+                class="w-[36px]"
+                :aria-label="confirmingRemove === contact.node_id ? `Confirm remove ${contact.display_name}` : `Remove ${contact.display_name}`"
+                @click="onRemove(contact.node_id)"
+              />
+            </UTooltip>
+          </KeyWell>
+        </li>
+      </ul>
+    </PanelSection>
+
+    <!-- ── 03 BLOCKED ── -->
+    <PanelSection
+      v-if="blockedContacts.length > 0"
+      :index="3"
+      label="Blocked"
+      :count="blockedContacts.length"
+      class="pt-5"
+      header-class="px-4 mb-2"
+    >
+      <ul class="divide-y divide-seam-soft border-y border-seam-soft">
+        <li v-for="contact in blockedContacts" :key="contact.node_id" class="flex items-center gap-3 px-4 py-3">
+          <MonoAvatar :name="contact.display_name" size="sm" class="opacity-60" />
+          <div class="min-w-0 flex-1 opacity-70">
+            <p class="truncate text-[14px] font-bold text-highlighted">{{ contact.display_name }}</p>
+            <p class="truncate font-mono text-[10px] tracking-[0.06em] text-dimmed">{{ shortId(contact.node_id) }}</p>
+          </div>
+          <UButton size="sm" color="neutral" label="Unblock" @click="toggleBlocked(contact)" />
+          <UButton
+            size="sm"
+            color="error"
+            :variant="confirmingRemove === contact.node_id ? 'solid' : 'subtle'"
+            :icon="confirmingRemove === contact.node_id ? 'i-lucide-trash-2' : 'i-lucide-x'"
             :aria-label="confirmingRemove === contact.node_id ? 'Confirm remove' : 'Remove'"
             @click="onRemove(contact.node_id)"
           />
-        </div>
-      </section>
-
-    </div>
+        </li>
+      </ul>
+    </PanelSection>
 
     <AddContactModal v-model:open="addModalOpen" />
+    <NodeIdQrModal v-model:open="qrModalOpen" />
 
     <UModal v-model:open="renameOpen" title="Rename contact">
       <template #body>
@@ -199,10 +269,10 @@ function menuItems(contact: Contact): DropdownMenuItem[] {
         </form>
       </template>
       <template #footer>
-        <UFieldGroup class="w-full">
-          <UButton label="Save" class="flex-1" block :loading="renameSaving" :disabled="!renameInput.trim()" @click="saveRename" />
-          <UButton label="Cancel" variant="outline" class="flex-1" block @click="renameOpen = false" />
-        </UFieldGroup>
+        <div class="flex w-full gap-2">
+          <UButton label="Cancel" color="neutral" class="flex-1" block @click="renameOpen = false" />
+          <UButton label="Save" variant="solid" class="flex-1" block :loading="renameSaving" :disabled="!renameInput.trim()" @click="saveRename" />
+        </div>
       </template>
     </UModal>
 
