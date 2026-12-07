@@ -1,8 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 
 // Mirrors WebView warnings/errors (and `[stats]` info lines) into the Rust
-// log, so desktop stdout / Android logcat carry both halves of a call issue.
-// Also, in debug builds, joins the call ticket given in NAFAQ_DEV_AUTOJOIN.
+// log (stdout + nafaq.log), so one log carries both halves of a call issue.
+// Test hooks (env vars set by whoever launches the app): NAFAQ_DEV_AUTOJOIN
+// joins a call ticket on startup; NAFAQ_DEV_AUTOHOST=<file> hosts a call and
+// writes its ticket there. See src-tauri/src/media_bot.rs.
 
 function format(args: unknown[]): string {
   return args
@@ -40,6 +42,21 @@ export default defineNuxtPlugin(() => {
         queueMicrotask(() => stop());
         void joinCall(ticket);
         void navigateTo("/call");
+      }, { immediate: true });
+    })
+    .catch(() => {});
+
+  invoke<boolean>("dev_autohost_publish", { ticket: null })
+    .then((enabled) => {
+      if (!enabled) return;
+      const { createCall, nodeReady } = useCall();
+      const stop = watch(nodeReady, async (ready) => {
+        if (!ready) return;
+        queueMicrotask(() => stop());
+        const ticket = await createCall();
+        if (!ticket) return;
+        void navigateTo("/call");
+        await invoke("dev_autohost_publish", { ticket });
       }, { immediate: true });
     })
     .catch(() => {});

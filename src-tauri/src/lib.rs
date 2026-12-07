@@ -7,6 +7,7 @@ mod events;
 mod identity;
 mod logfile;
 mod media_pipeline;
+mod media_stats;
 mod media_ws;
 mod messages;
 mod node;
@@ -324,6 +325,7 @@ pub fn run() {
             commands::frontend_log,
             commands::read_diagnostic_log,
             commands::dev_autojoin_ticket,
+            commands::dev_autohost_publish,
             commands::set_app_foreground,
             commands::create_call,
             commands::join_call,

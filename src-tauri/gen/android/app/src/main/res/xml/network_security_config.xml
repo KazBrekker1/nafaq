@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Release: HTTPS only, except the in-process media WebSocket. Call audio and
+     video travel between the WebView and the Rust core over
+     ws://127.0.0.1:<random port> (src-tauri/src/media_ws.rs); with cleartext
+     fully disabled Android's WebView refused that socket, so release builds
+     sent and played no media at all. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

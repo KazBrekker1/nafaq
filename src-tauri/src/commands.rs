@@ -255,6 +255,20 @@ pub fn dev_autojoin_ticket() -> Option<String> {
     std::env::var("NAFAQ_DEV_AUTOJOIN").ok().filter(|t| !t.is_empty())
 }
 
+/// Counterpart of `dev_autojoin_ticket` for driving an app-to-app call on
+/// one machine: with `NAFAQ_DEV_AUTOHOST=<file>` set, the app hosts a call on
+/// startup and writes the call ticket to that file for the joiner.
+#[tauri::command]
+pub fn dev_autohost_publish(ticket: Option<String>) -> Result<bool, String> {
+    let Some(path) = std::env::var("NAFAQ_DEV_AUTOHOST").ok().filter(|p| !p.is_empty()) else {
+        return Ok(false);
+    };
+    if let Some(ticket) = ticket {
+        std::fs::write(&path, ticket).map_err(err_string)?;
+    }
+    Ok(true)
+}
+
 /// Pauses presence gossip while a mobile app is backgrounded.
 #[tauri::command]
 pub async fn set_app_foreground(foreground: bool, state: State<'_, AppState>) -> Result<(), String> {

@@ -326,6 +326,13 @@ fn spawn_liveness_loop(conn: Arc<ConnectionManager>) -> JoinHandle<()> {
             interval.tick().await;
             conn.send_heartbeat_to_all().await;
             conn.maintain_peer_liveness().await;
+            // Same 5 s cadence: what this end sent/received, for "no media"
+            // reports (compare with the other end's log).
+            let summary = crate::media_stats::take_summary();
+            let peers = conn.peer_count().await;
+            if peers > 0 {
+                tracing::info!("media peers={peers} {summary}");
+            }
         }
     })
 }

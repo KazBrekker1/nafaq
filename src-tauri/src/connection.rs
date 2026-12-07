@@ -1709,6 +1709,7 @@ impl ConnectionManager {
                     match connection.read_datagram().await {
                         Ok(data) => {
                             if let Some(packet) = AudioDatagram::decode(&data) {
+                                crate::media_stats::bump(&crate::media_stats::STATS.audio_rx);
                                 mark_active(&last_activity_ms);
                                 let _ = manager.audio_media_tx.send(AudioPacket {
                                     peer_id: peer_id.clone(),
@@ -1903,6 +1904,7 @@ impl ConnectionManager {
             (out.ready, request)
         };
         for frame in ready {
+            crate::media_stats::bump(&crate::media_stats::STATS.video_rx);
             let _ = self.video_media_tx.send(VideoPacket {
                 peer_id: peer_id.to_string(),
                 timestamp_ms: frame.timestamp_ms,
@@ -2027,8 +2029,12 @@ impl ConnectionManager {
             // fetch_add wraps on overflow, matching the receiver's
             // wrapping-aware sequence tracking.
             let sequence = seq.fetch_add(1, Ordering::Relaxed);
-            if let Err(e) = Self::send_audio_datagram(&conn, sequence, data, timestamp) {
-                tracing::debug!("Audio datagram send failed for {peer_id}: {e}");
+            match Self::send_audio_datagram(&conn, sequence, data, timestamp) {
+                Ok(()) => crate::media_stats::bump(&crate::media_stats::STATS.audio_tx),
+                Err(e) => {
+                    crate::media_stats::bump(&crate::media_stats::STATS.audio_tx_err);
+                    tracing::debug!("Audio datagram send failed for {peer_id}: {e}");
+                }
             }
         }
     }
@@ -2074,8 +2080,10 @@ impl ConnectionManager {
             writer.mark_gap();
         }
         if active.is_empty() {
+            crate::media_stats::bump(&crate::media_stats::STATS.video_tx_no_target);
             return Ok(());
         }
+        crate::media_stats::bump(&crate::media_stats::STATS.video_tx);
         let frame = PendingVideoFrame {
             timestamp_ms: timestamp,
             payload: Arc::new(data.to_vec()),

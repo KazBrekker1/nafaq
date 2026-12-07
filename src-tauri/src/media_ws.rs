@@ -356,9 +356,11 @@ impl MediaWsServer {
                 }
             }
             Some(ParsedClientMessage::Media(media @ ClientMedia::Audio { .. })) => {
+                crate::media_stats::bump(&crate::media_stats::STATS.ws_in_audio);
                 let _ = self.sinks.audio.try_send(media);
             }
             Some(ParsedClientMessage::Media(media)) => {
+                crate::media_stats::bump(&crate::media_stats::STATS.ws_in_video);
                 let _ = self.sinks.video.try_send(media);
             }
             None => tracing::debug!("ignoring malformed media ws message"),

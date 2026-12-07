@@ -4,6 +4,9 @@ import { platform } from "@tauri-apps/plugin-os";
 import { useNodeRuntime } from "~/composables/useNodeRuntime";
 import type { AndroidAudioRoute } from "~/composables/useMedia";
 import { avatarLetter } from "~/utils/format";
+import { waitForMediaWsOpen } from "~/composables/media/mediaWs";
+
+const MEDIA_WS_WARN_AFTER_MS = 8000;
 
 const call = useCall();
 const media = useMedia();
@@ -248,6 +251,19 @@ async function runConnectedPipeline() {
     toast.add({ title: "Can't play the other side's audio/video", description: String(e), color: "error" });
   }
   if (cleaned) return;
+  // Every frame in and out rides the local media socket: if it never opens
+  // (e.g. the OS blocks localhost cleartext), say so instead of a silent call.
+  void waitForMediaWsOpen(MEDIA_WS_WARN_AFTER_MS).then((open) => {
+    if (!open && !cleaned) {
+      console.error("[call] media WebSocket did not open; no audio/video can flow");
+      toast.add({
+        title: "Audio/video channel unavailable",
+        description: "The app couldn't open its local media connection. Copy the log from Settings and report it.",
+        color: "error",
+        duration: 0,
+      });
+    }
+  });
   await transport.initCodecs(media.localStream.value);
   if (cleaned) return;
   codecsReady = true;

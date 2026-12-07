@@ -525,6 +525,7 @@ pub fn spawn_client_audio_router(ctx: MediaContext, mut rx: mpsc::Receiver<Clien
                 continue;
             };
             if !conn.has_peers().await {
+                crate::media_stats::bump(&crate::media_stats::STATS.audio_skipped_no_peers);
                 continue;
             }
             let codec = ctx.audio_codec.clone();
