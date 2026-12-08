@@ -48,13 +48,14 @@ It runs on **macOS, Windows, Linux and Android**, built with Rust and [Tauri](ht
 
 ## Features
 
-- **Video and voice calls**, one-to-one or small groups. Opus audio and H.264 video, encoded in Rust, with adaptive quality, a data saver mode, echo cancellation and active speaker highlighting.
+- **Video and voice calls**, one-to-one or small groups. The person you're watching comes through in HD (up to 720p) and everyone else as thumbnails. Quality adapts per person, so one weak connection doesn't drag down the whole call. Data saver mode, echo cancellation and active speaker highlighting included.
 - **Direct messages** that wait and deliver when the other person comes online, with delivery status.
 - **File transfer** of any size, peer to peer, with progress and accept/decline.
 - **Contacts by QR code or ticket.** Scan or paste, no directory or lookup service.
 - **Online presence** for your contacts, shared only with them.
 - **Message requests**: people who aren't in your contacts land in Requests until you accept. Block anyone.
 - **Encrypted identity backup** with a passphrase, so you can move your identity to a new device.
+- **Runs in the background**: closing the window keeps Nafaq in the system tray on desktop (optionally starting at login), and Android has a background mode. You get notifications for calls, messages and files while it runs.
 - **Signed automatic updates** on desktop and Android.
 
 ## Download
@@ -85,7 +86,7 @@ After that, Nafaq updates itself and the updates are verified with the project's
 4. **Call.** Press **Call** on a contact and they get a ringing invite. Or press **Start** on Home and share the call ticket or QR code with anyone, including people who aren't your contacts. They paste or scan it under **Join**.
 5. **Back up your identity.** **Settings → Export backup** creates a passphrase-protected backup you can import on another device.
 
-Both people need Nafaq open to talk. There are no push notifications when the app is closed.
+Both people need Nafaq running to talk, though not open on screen: on desktop it stays in the tray when you close the window, and on Android you can turn on background mode in **Settings**. There's no push server, so nothing wakes Nafaq once it's fully quit.
 
 ## How it works
 
@@ -104,7 +105,7 @@ Both people need Nafaq open to talk. There are no push notifications when the ap
 - **Identity:** each install generates an Ed25519 key pair. The public key is your Node ID. Peers authenticate each other by key, not by a server.
 - **Connection:** Nafaq uses [Iroh](https://iroh.computer), which dials peers by Node ID, punches through NATs and firewalls for a direct connection, and falls back to a relay when a direct path is impossible.
 - **Encryption:** every connection is QUIC with TLS 1.3 between the two device keys, so calls, messages and files are end-to-end encrypted.
-- **Media:** audio and video are captured in the app, encoded in Rust (Opus and H.264), and sent as QUIC datagrams (audio) and streams (video). Group calls are a full mesh: everyone connects to everyone.
+- **Media:** audio and video are captured in the app, encoded in Rust (Opus and H.264), and sent as QUIC datagrams (audio) and streams (video). Group calls are a full mesh: everyone connects to everyone. Each sender encodes a high and a low quality layer, and receivers only get the high one for the person they're watching.
 - **Storage:** contacts, messages and settings are stored in a local SQLite database on your device. Nothing is stored on a server.
 
 ### What the relay can and can't see
@@ -139,13 +140,13 @@ No. Your identity is a key created on your device. Back it up from Settings if y
 <details>
 <summary><strong>How many people can join a call?</strong></summary>
 
-Group calls are a mesh, so every participant sends to every other one. It works best for small groups of a few people.
+Group calls are a mesh, so every participant sends to every other one. You see the person you're watching in HD and the rest as thumbnails, which keeps bandwidth down, but it still works best for small groups of a few people.
 </details>
 
 <details>
 <summary><strong>Is there an iPhone version?</strong></summary>
 
-Not yet. Nafaq is available for macOS, Windows, Linux and Android.
+Not as a download yet. iPhone apps need Apple signing to install, which the releases don't have. Nafaq is available for macOS, Windows, Linux and Android.
 </details>
 
 <details>

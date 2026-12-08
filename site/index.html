@@ -43,7 +43,7 @@
   "image": "https://kazbrekker1.github.io/nafaq/og.png",
   "applicationCategory": "CommunicationApplication",
   "operatingSystem": "macOS, Windows, Linux, Android",
-  "softwareVersion": "0.14.0",
+  "softwareVersion": "0.15.0",
   "license": "https://www.gnu.org/licenses/agpl-3.0.html",
   "isAccessibleForFree": true,
   "offers": {
@@ -61,13 +61,14 @@
   ],
   "featureList": [
     "Peer-to-peer end-to-end encrypted video and voice calls",
-    "Small group calls (full mesh)",
+    "Small group calls (full mesh) with the active speaker in HD",
     "Direct messages that deliver when the contact comes online",
     "File transfer with progress",
     "No account, phone number or email",
     "Contacts and messages stored locally on your device",
     "Direct hole-punched connections with an encrypted relay fallback",
-    "Optional self-hosted relay support with Relay Protocol V3 and QR setup"
+    "Optional self-hosted relay support with Relay Protocol V3 and QR setup",
+    "Runs in the background: system tray on desktop, background mode on Android, with notifications for calls and messages"
   ]
 }
 </script>
@@ -124,12 +125,12 @@
     {
       "@type": "Question",
       "name": "Will I get messages and calls when Nafaq is closed?",
-      "acceptedAnswer": { "@type": "Answer", "text": "No. There are no push notifications, because there is no server holding your messages. You are reachable while Nafaq is running. Messages sent while a contact is offline are queued and delivered when they come online." }
+      "acceptedAnswer": { "@type": "Answer", "text": "Not once it is fully quit: there is no push server, so nothing can wake Nafaq. But it doesn't have to be open on screen. On desktop, closing the window keeps it running in the system tray, and it can start at login. On Android, background mode keeps it running with a quiet notification. While it runs, you get notifications for calls, messages and files. Messages sent while a contact is offline are queued and delivered when they come online." }
     },
     {
       "@type": "Question",
       "name": "How many people can join a group call?",
-      "acceptedAnswer": { "@type": "Answer", "text": "Group calls are a full mesh: every participant connects to every other participant and sends them audio and video directly. That keeps calls peer-to-peer, but each extra person adds upload traffic for everyone, so group calls work best for small groups." }
+      "acceptedAnswer": { "@type": "Answer", "text": "Group calls are a full mesh: every participant connects to every other participant and sends them audio and video directly. You get the person you're watching in HD and everyone else as small thumbnails, and a slow connection only affects that person. Each extra person still adds upload traffic for everyone, so group calls work best for small groups." }
     },
     {
       "@type": "Question",
@@ -355,7 +356,9 @@
           <ul class="ticks">
             <li>One-to-one calls and small group calls. In a group, every participant connects directly to every other one (a full mesh).</li>
             <li>Opus audio and H.264 video, encoded in Rust.</li>
-            <li>Adaptive quality that follows your connection, plus a data saver mode.</li>
+            <li>The person you're watching in sharp HD, everyone else as thumbnails.</li>
+            <li>Adaptive quality per person: one weak connection lowers quality only for that person, not the whole call.</li>
+            <li>A data saver mode for metered connections.</li>
             <li>Echo cancellation and an active speaker highlight.</li>
             <li>Mute, camera on/off, and flip camera on phones.</li>
           </ul>
@@ -392,6 +395,7 @@
             <li>Direct messages that queue while your contact is offline and deliver when they come online.</li>
             <li>Delivery status and online presence.</li>
             <li>Send files straight to a contact, with a progress readout.</li>
+            <li>Notifications for messages, files and calls while Nafaq runs in the tray or in the background on Android.</li>
           </ul>
         </div>
         <figure class="shot">
@@ -497,7 +501,7 @@
       <h3 class="subhead">Honest limits</h3>
       <ul class="grid4">
         <li class="cell"><span class="label">Both need Nafaq</span><p>It only talks to other Nafaq installs. There is no bridge to phone numbers or other apps.</p></li>
-        <li class="cell"><span class="label">No push notifications</span><p>Nothing wakes the app when it's closed. You're reachable while Nafaq is running.</p></li>
+        <li class="cell"><span class="label">No push server</span><p>Nothing wakes Nafaq once it's fully quit. Keep it in the tray (desktop) or in background mode (Android) to stay reachable.</p></li>
         <li class="cell"><span class="label">Small groups</span><p>Group calls are a mesh, so every person adds upload traffic for everyone. Best for a few people.</p></li>
         <li class="cell"><span class="label">No iOS, unsigned</span><p>No iPhone app. Installers aren't signed by Apple or Microsoft yet, so expect a warning on first open.</p></li>
       </ul>
@@ -511,7 +515,7 @@
       <h2 id="download-title">Download Nafaq</h2>
       <p class="section__lede">
         Every build is on the <a href="https://github.com/KazBrekker1/nafaq/releases/latest">latest GitHub release</a>.
-        Open it and pick the file for your system (<code>&lt;version&gt;</code> is the release number, for example 0.14.0).
+        Open it and pick the file for your system (<code>&lt;version&gt;</code> is the release number, for example 0.15.0).
       </p>
 
       <ul class="dl">
@@ -610,11 +614,11 @@
         </details>
         <details>
           <summary><h3>Will I get messages and calls when Nafaq is closed?</h3></summary>
-          <p>No. There are no push notifications, because there is no server holding your messages. You are reachable while Nafaq is running. Messages sent while a contact is offline are queued and delivered when they come online.</p>
+          <p>Not once it is fully quit: there is no push server, so nothing can wake Nafaq. But it doesn't have to be open on screen. On desktop, closing the window keeps it running in the system tray, and it can start at login. On Android, background mode keeps it running with a quiet notification. While it runs, you get notifications for calls, messages and files. Messages sent while a contact is offline are queued and delivered when they come online.</p>
         </details>
         <details>
           <summary><h3>How many people can join a group call?</h3></summary>
-          <p>Group calls are a full mesh: every participant connects to every other participant and sends them audio and video directly. That keeps calls peer-to-peer, but each extra person adds upload traffic for everyone, so group calls work best for small groups.</p>
+          <p>Group calls are a full mesh: every participant connects to every other participant and sends them audio and video directly. You get the person you're watching in HD and everyone else as small thumbnails, and a slow connection only affects that person. Each extra person still adds upload traffic for everyone, so group calls work best for small groups.</p>
         </details>
         <details>
           <summary><h3>Where are my messages and contacts stored?</h3></summary>
