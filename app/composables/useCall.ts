@@ -1,6 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { computed, ref, watch } from "vue";
+import { androidAlertBridge, androidBridge } from "~/utils/androidBridge";
+import { useContacts } from "./useContacts";
 import { useNodeRuntime, type RelayStatus } from "./useNodeRuntime";
+import { useSettings } from "./useSettings";
 
 export type CallState = "idle" | "creating" | "waiting" | "ringing" | "joining" | "connected";
 export type ConnectionProgress =
@@ -370,6 +374,12 @@ async function initCallListeners() {
   // Listeners first, node snapshot after: an invite or peer-connected emitted
   // during startup must not be dropped while get_node_info is in flight.
   try {
+    // However ringing ends (answered, declined, cancelled, missed), drop the
+    // Android incoming-call notification with it. Sync: ringing can start and
+    // end within one tick, which a batched watcher would never see.
+    callUnlisteners.push(watch(state, (next, prev) => {
+      if (prev === "ringing" && next !== "ringing") androidBridge()?.cancelIncomingCallNotification();
+    }, { flush: "sync" }));
 
     callUnlisteners.push(await listen<any>("peer-connected", async (event) => {
       const data = event.payload;
@@ -476,6 +486,11 @@ async function initCallListeners() {
         ticket.value = inviteTicket;
         peerId.value = pid;
         incomingInvite.value = { peerId: pid, ticket: inviteTicket };
+        // Android only; desktop alerts come from the Rust backend.
+        if (!useContacts().isBlocked(pid)) {
+          androidAlertBridge(useSettings().settings.value.notificationsEnabled)
+            ?.notifyIncomingCall(callerName(pid), pid);
+        }
         clearRingingTimer();
         ringingTimer = setTimeout(() => {
           if (state.value === "ringing") {

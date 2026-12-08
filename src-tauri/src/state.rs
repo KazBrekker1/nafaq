@@ -81,6 +81,13 @@ pub struct AppState {
     pub identity_lock: tokio::sync::Mutex<()>,
     /// True while a node runtime is being started (boot or restart).
     pub node_starting: Arc<AtomicBool>,
+    /// Mirrors of the `runInBackground` / `notificationsEnabled` settings, so
+    /// window-close and notification paths never touch disk.
+    pub run_in_background: AtomicBool,
+    pub notifications_enabled: AtomicBool,
+    /// Set once an explicit quit is under way: closing must not hide to tray.
+    #[cfg(desktop)]
+    pub quitting: AtomicBool,
 }
 
 /// How long an action command waits for a node that is still starting.

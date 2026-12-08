@@ -1,5 +1,6 @@
-import { handleIncomingPcm, playbackContextState } from "./audioPlayback";
+import { handleMixedAudio, playbackContextState } from "./audioPlayback";
 import {
+  type MediaMessage,
   acquireMediaWs,
   releaseMediaWs,
   mediaWsOpen,
@@ -9,10 +10,9 @@ import {
 } from "./mediaWs";
 import { handleIncomingVideoFrame, handleRawNalu, supportsWebCodecsDecode } from "./receiveVideo";
 import { ensureReceiveRun, peerMediaStates, resetRxStats, rxStats } from "./shared";
-import type { ServerMessage } from "./wsFraming";
 
-// Rust → WebView media: decoded PCM (0x11), raw H.264 (0x12) or JPEG (0x13)
-// frames over the shared localhost media WebSocket (see mediaWs.ts).
+// Rust → WebView media: one mixed PCM stream (0x16), raw H.264 (0x12) or JPEG
+// (0x13) frames over the shared localhost media WebSocket (see mediaWs.ts).
 
 const OPEN_TIMEOUT_MS = 3000;
 
@@ -22,24 +22,23 @@ let statsTimer: ReturnType<typeof setInterval> | null = null;
 function logStats() {
   const s = rxStats;
   console.info(
-    `[stats] rx audio=${s.audio} played=${s.audioPlayed} h264=${s.h264} jpeg=${s.jpeg} drawn=${s.videoDrawn}`
+    `[stats] rx audio=${s["audio-mixed"]} played=${s.audioPlayed} h264=${s.h264} jpeg=${s.jpeg} drawn=${s.videoDrawn}`
       + ` ctx=${playbackContextState()} ws=${mediaWsOpen() ? "open" : "closed"} peers=${peerMediaStates.size}`,
   );
   resetRxStats();
 }
 
-function dispatch(message: Exclude<ServerMessage, { kind: "keyframe-requested" }>) {
+function dispatch(message: MediaMessage) {
   rxStats[message.kind]++;
   switch (message.kind) {
-    case "audio":
-      handleIncomingPcm(message.peerId, message.tsUs, message.pcm);
+    case "audio-mixed":
+      handleMixedAudio(message.mixTsUs, message.peers, message.pcm);
       return;
     case "h264":
       handleRawNalu(message.peerId, message.tsUs, message.keyframe, message.data);
       return;
     case "jpeg": {
-      const peerState = peerMediaStates.get(message.peerId);
-      if (peerState?.videoPaused) return;
+      if (peerMediaStates.get(message.peerId)?.videoLayer === "none") return;
       handleIncomingVideoFrame(message.peerId, message.tsUs, message.width, message.height, message.jpeg)
         .catch(() => {});
     }

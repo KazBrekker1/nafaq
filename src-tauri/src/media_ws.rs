@@ -8,15 +8,21 @@
 //!
 //! Client → Rust:
 //! - `0x01 [ts_us u64 LE][pcm i16 LE…]` 20 ms mono 48 kHz PCM to encode
-//! - `0x02 [ts_us u64 LE][flags u8: bit0 keyframe][h264 annex-b…]` pre-encoded
-//! - `0x03 [w u16 LE][h u16 LE][flags u8: bit0 force kf][ts_us u64 LE][rgba…]`
+//! - `0x02 [ts_us u64 LE][flags u8: bit0 keyframe, bit1 layer][h264 annex-b…]`
+//!   pre-encoded
+//! - `0x03 [w u16 LE][h u16 LE][flags u8: bit0 force kf, bit1 layer][ts_us u64 LE][rgba…]`
 //! - `0x04 [webcodecs_receive_enabled u8]`
 //!
+//! `layer` is the simulcast layer: 0 = High, 1 = Low.
+//!
 //! Rust → client:
-//! - `0x11 [peer_len u8][peer_id][ts_us u64 LE][pcm i16 LE…]`
 //! - `0x12 [peer_len u8][peer_id][ts_us u64 LE][flags u8: bit0 keyframe][h264…]`
 //! - `0x13 [peer_len u8][peer_id][ts_us u64 LE][w u16 LE][h u16 LE][jpeg…]`
-//! - `0x14 [0x01]` a keyframe was requested (peer asked, or a peer joined)
+//! - `0x15 [flags u8]` which layers to encode and which need an IDR now:
+//!   bit0 need_high, bit1 need_low, bit2 high_keyframe, bit3 low_keyframe
+//! - `0x16 [mix_ts_us u64 LE][peer_count u8]` then per peer
+//!   `[peer_len u8][peer_id][rms u8][peer_ts_us u64 LE]`, then 960 × i16 LE
+//!   mixed PCM (see `audio_mixer::rms_level` for the rms scale)
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -33,14 +39,17 @@ use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::audio_mixer::MixedAudioFrame;
+use crate::quality::{LayerDemand, VideoLayer};
+
 pub const MSG_AUDIO_IN: u8 = 0x01;
 pub const MSG_H264_IN: u8 = 0x02;
 pub const MSG_RGBA_IN: u8 = 0x03;
 pub const MSG_RECEIVE_MODE: u8 = 0x04;
-pub const MSG_AUDIO_OUT: u8 = 0x11;
 pub const MSG_H264_OUT: u8 = 0x12;
 pub const MSG_JPEG_OUT: u8 = 0x13;
-pub const MSG_KEYFRAME_REQUESTED: u8 = 0x14;
+pub const MSG_LAYER_DEMAND: u8 = 0x15;
+pub const MSG_AUDIO_MIXED_OUT: u8 = 0x16;
 
 /// Largest inbound message: a 1920×1080 RGBA frame plus header, with room.
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
@@ -56,13 +65,14 @@ pub enum ClientMedia {
     },
     EncodedVideo {
         ts_us: u64,
-        keyframe: bool,
+        layer: VideoLayer,
         data: Vec<u8>,
     },
     RawVideo {
         width: u16,
         height: u16,
         force_keyframe: bool,
+        layer: VideoLayer,
         ts_us: u64,
         rgba: Vec<u8>,
     },
@@ -77,6 +87,14 @@ pub enum ClientMedia {
 pub enum ParsedClientMessage {
     Media(ClientMedia),
     ReceiveMode { webcodecs: bool },
+}
+
+fn flags_layer(flags: u8) -> VideoLayer {
+    if flags & 0x02 != 0 {
+        VideoLayer::Low
+    } else {
+        VideoLayer::High
+    }
 }
 
 pub fn parse_client_message(data: &[u8]) -> Option<ParsedClientMessage> {
@@ -103,7 +121,7 @@ pub fn parse_client_message(data: &[u8]) -> Option<ParsedClientMessage> {
             }
             Some(ParsedClientMessage::Media(ClientMedia::EncodedVideo {
                 ts_us,
-                keyframe: flags & 1 != 0,
+                layer: flags_layer(flags),
                 data,
             }))
         }
@@ -125,6 +143,7 @@ pub fn parse_client_message(data: &[u8]) -> Option<ParsedClientMessage> {
                 width,
                 height,
                 force_keyframe: flags & 1 != 0,
+                layer: flags_layer(flags),
                 ts_us,
                 rgba: rgba.to_vec(),
             }))
@@ -147,14 +166,6 @@ fn peer_header(kind: u8, peer_id: &str, ts_us: u64, extra: usize) -> Option<Vec<
     Some(out)
 }
 
-pub fn pack_audio_out(peer_id: &str, ts_us: u64, pcm: &[i16]) -> Option<Vec<u8>> {
-    let mut out = peer_header(MSG_AUDIO_OUT, peer_id, ts_us, pcm.len() * 2)?;
-    for sample in pcm {
-        out.extend_from_slice(&sample.to_le_bytes());
-    }
-    Some(out)
-}
-
 pub fn pack_h264_out(peer_id: &str, ts_us: u64, keyframe: bool, data: &[u8]) -> Option<Vec<u8>> {
     let mut out = peer_header(MSG_H264_OUT, peer_id, ts_us, 1 + data.len())?;
     out.push(u8::from(keyframe));
@@ -172,8 +183,26 @@ pub fn pack_jpeg_out(peer_id: &str, ts_us: u64, width: u32, height: u32, jpeg: &
     Some(out)
 }
 
-pub fn keyframe_requested_message() -> Vec<u8> {
-    vec![MSG_KEYFRAME_REQUESTED, 0x01]
+pub fn layer_demand_message(demand: LayerDemand) -> Vec<u8> {
+    vec![MSG_LAYER_DEMAND, demand.flags()]
+}
+
+pub fn pack_audio_mixed_out(frame: &MixedAudioFrame) -> Option<Vec<u8>> {
+    let peer_count = u8::try_from(frame.peers.len()).ok()?;
+    let mut out = Vec::with_capacity(10 + frame.peers.len() * 74 + frame.pcm.len() * 2);
+    out.push(MSG_AUDIO_MIXED_OUT);
+    out.extend_from_slice(&frame.mix_ts_us.to_le_bytes());
+    out.push(peer_count);
+    for (peer_id, rms, peer_ts_us) in &frame.peers {
+        out.push(u8::try_from(peer_id.len()).ok()?);
+        out.extend_from_slice(peer_id.as_bytes());
+        out.push(*rms);
+        out.extend_from_slice(&peer_ts_us.to_le_bytes());
+    }
+    for sample in &frame.pcm {
+        out.extend_from_slice(&sample.to_le_bytes());
+    }
+    Some(out)
 }
 
 /// Constant-time check of the `token` query parameter.
@@ -197,19 +226,21 @@ pub struct ClientMediaSinks {
 }
 
 pub struct MediaWsServer {
-    addr: SocketAddr,
     token: String,
     clients: AtomicUsize,
     webcodecs_receive: AtomicBool,
     out_tx: broadcast::Sender<Bytes>,
     sinks: ClientMediaSinks,
-    accept_task: std::sync::Mutex<Option<JoinHandle<()>>>,
+    listener: std::sync::Mutex<Option<Listener>>,
+}
+
+struct Listener {
+    addr: SocketAddr,
+    accept_task: JoinHandle<()>,
 }
 
 impl MediaWsServer {
     pub async fn start(sinks: ClientMediaSinks) -> Result<Arc<Self>> {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
-        let addr = listener.local_addr()?;
         let token = {
             use rand::RngExt;
             let bytes: [u8; 32] = rand::rng().random();
@@ -217,16 +248,26 @@ impl MediaWsServer {
         };
         let (out_tx, _) = broadcast::channel(OUTBOUND_QUEUE);
         let server = Arc::new(Self {
-            addr,
             token,
             clients: AtomicUsize::new(0),
             webcodecs_receive: AtomicBool::new(false),
             out_tx,
             sinks,
-            accept_task: std::sync::Mutex::new(None),
+            listener: std::sync::Mutex::new(None),
         });
-        let accept_server = Arc::downgrade(&server);
-        let task = tokio::spawn(async move {
+        server.rebind().await?;
+        Ok(server)
+    }
+
+    /// Listens on a fresh port, replacing the previous listener. iOS reclaims
+    /// listening sockets while the app is suspended and the old one then never
+    /// accepts again, so this runs on every resume. Attached clients keep
+    /// their own sockets; new ones pick up the new address from `url()`.
+    pub async fn rebind(self: &Arc<Self>) -> Result<()> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let addr = listener.local_addr()?;
+        let accept_server = Arc::downgrade(self);
+        let accept_task = tokio::spawn(async move {
             loop {
                 let stream = match listener.accept().await {
                     Ok((stream, _)) => stream,
@@ -247,13 +288,23 @@ impl MediaWsServer {
                 });
             }
         });
-        *server.accept_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
+        let old = self
+            .listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(Listener { addr, accept_task });
+        if let Some(old) = old {
+            old.accept_task.abort();
+        }
         tracing::info!("Media WebSocket listening on ws://{addr}");
-        Ok(server)
+        Ok(())
     }
 
     pub fn url(&self) -> String {
-        format!("ws://{}", self.addr)
+        match &*self.listener.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(listener) => format!("ws://{}", listener.addr),
+            None => String::new(),
+        }
     }
 
     pub fn token(&self) -> &str {
@@ -277,18 +328,13 @@ impl MediaWsServer {
         }
     }
 
-    pub fn notify_keyframe_requested(&self) {
-        self.send(keyframe_requested_message());
+    pub fn send_layer_demand(&self, demand: LayerDemand) {
+        self.send(layer_demand_message(demand));
     }
 
     pub fn shutdown(&self) {
-        if let Some(task) = self
-            .accept_task
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
-            task.abort();
+        if let Some(listener) = self.listener.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            listener.accept_task.abort();
         }
     }
 
@@ -412,6 +458,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rebind_moves_to_a_new_port_and_keeps_attached_clients() {
+        let (server, mut audio_rx, mut video_rx) = server().await;
+        let old_url = server.url();
+        let (mut attached, _) = tokio_tungstenite::connect_async(format!("{old_url}/?token={}", server.token()))
+            .await
+            .unwrap();
+        assert_eq!(video_rx.recv().await.unwrap(), ClientMedia::RequestKeyframes);
+
+        server.rebind().await.unwrap();
+        assert_ne!(server.url(), old_url);
+        assert!(tokio_tungstenite::connect_async(format!("{old_url}/?token={}", server.token())).await.is_err());
+        tokio_tungstenite::connect_async(format!("{}/?token={}", server.url(), server.token()))
+            .await
+            .unwrap();
+        assert_eq!(video_rx.recv().await.unwrap(), ClientMedia::RequestKeyframes);
+
+        let mut audio = vec![MSG_AUDIO_IN];
+        audio.extend_from_slice(&5u64.to_le_bytes());
+        audio.extend_from_slice(&7i16.to_le_bytes());
+        attached.send(Message::Binary(audio.into())).await.unwrap();
+        assert_eq!(audio_rx.recv().await.unwrap(), ClientMedia::Audio { ts_us: 5, pcm: vec![7] });
+    }
+
+    #[tokio::test]
     async fn authenticated_client_round_trips_binary_frames() {
         let (server, mut audio_rx, mut video_rx) = server().await;
         let url = format!("{}/?token={}", server.url(), server.token());
@@ -444,23 +514,37 @@ mod tests {
         h264.extend_from_slice(&99u64.to_le_bytes());
         h264.push(1);
         h264.extend_from_slice(&[0, 0, 1, 0x65]);
+        ws.send(Message::Binary(h264.clone().into())).await.unwrap();
+        assert_eq!(
+            video_rx.recv().await.unwrap(),
+            ClientMedia::EncodedVideo { ts_us: 99, layer: VideoLayer::High, data: vec![0, 0, 1, 0x65] }
+        );
+        // bit1 tags the Low layer.
+        h264[9] = 0x03;
         ws.send(Message::Binary(h264.into())).await.unwrap();
         assert_eq!(
             video_rx.recv().await.unwrap(),
-            ClientMedia::EncodedVideo { ts_us: 99, keyframe: true, data: vec![0, 0, 1, 0x65] }
+            ClientMedia::EncodedVideo { ts_us: 99, layer: VideoLayer::Low, data: vec![0, 0, 1, 0x65] }
         );
 
         // 0x03 rgba.
         let mut rgba = vec![MSG_RGBA_IN];
         rgba.extend_from_slice(&2u16.to_le_bytes());
         rgba.extend_from_slice(&1u16.to_le_bytes());
-        rgba.push(1);
+        rgba.push(0x03);
         rgba.extend_from_slice(&7u64.to_le_bytes());
         rgba.extend_from_slice(&[9u8; 8]);
         ws.send(Message::Binary(rgba.into())).await.unwrap();
         assert_eq!(
             video_rx.recv().await.unwrap(),
-            ClientMedia::RawVideo { width: 2, height: 1, force_keyframe: true, ts_us: 7, rgba: vec![9; 8] }
+            ClientMedia::RawVideo {
+                width: 2,
+                height: 1,
+                force_keyframe: true,
+                layer: VideoLayer::Low,
+                ts_us: 7,
+                rgba: vec![9; 8]
+            }
         );
 
         // 0x04 switches receive mode and requests keyframes.
@@ -469,17 +553,18 @@ mod tests {
         assert_eq!(video_rx.recv().await.unwrap(), ClientMedia::RequestKeyframes);
         assert!(server.webcodecs_receive_enabled());
 
-        // Rust -> client frames.
-        server.send(pack_audio_out("peer", 5, &[1, 2]).unwrap());
-        server.notify_keyframe_requested();
+        // Rust -> client frames, in order.
+        let mixed = mixed_frame();
+        server.send(pack_audio_mixed_out(&mixed).unwrap());
+        server.send_layer_demand(LayerDemand {
+            need_high: true,
+            high_keyframe: true,
+            ..Default::default()
+        });
         let first = ws.next().await.unwrap().unwrap().into_data();
-        assert_eq!(first[0], MSG_AUDIO_OUT);
-        assert_eq!(first[1] as usize, 4);
-        assert_eq!(&first[2..6], b"peer");
-        assert_eq!(u64::from_le_bytes(first[6..14].try_into().unwrap()), 5);
-        assert_eq!(&first[14..], &[1, 0, 2, 0]);
+        assert_eq!(parse_mixed(&first), mixed);
         let second = ws.next().await.unwrap().unwrap().into_data();
-        assert_eq!(second.as_ref(), &[MSG_KEYFRAME_REQUESTED, 0x01]);
+        assert_eq!(second.as_ref(), &[MSG_LAYER_DEMAND, 0b0101]);
 
         ws.close(None).await.unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -507,7 +592,66 @@ mod tests {
         assert_eq!(u16::from_le_bytes(jpeg[14..16].try_into().unwrap()), 360);
         assert_eq!(&jpeg[16..], &[0xff, 0xd8]);
 
-        assert!(pack_audio_out(&"x".repeat(300), 0, &[]).is_none(), "peer id > 255 bytes");
+        assert!(pack_h264_out(&"x".repeat(300), 0, false, &[]).is_none(), "peer id > 255 bytes");
+    }
+
+    fn mixed_frame() -> MixedAudioFrame {
+        MixedAudioFrame {
+            mix_ts_us: 0x0102_0304_0506,
+            peers: vec![("alice".into(), 200, 40_000), ("bob".into(), 3, 0xdead_beef)],
+            pcm: (0..crate::audio_mixer::MIX_FRAME_SAMPLES as i32).map(|i| (i * 37 - 16_000) as i16).collect(),
+        }
+    }
+
+    /// Mirror of the client-side `0x16` decoder.
+    fn parse_mixed(data: &[u8]) -> MixedAudioFrame {
+        assert_eq!(data[0], MSG_AUDIO_MIXED_OUT);
+        let mix_ts_us = u64::from_le_bytes(data[1..9].try_into().unwrap());
+        let mut at = 10;
+        let peers = (0..data[9])
+            .map(|_| {
+                let len = data[at] as usize;
+                let id = String::from_utf8(data[at + 1..at + 1 + len].to_vec()).unwrap();
+                at += 1 + len;
+                let rms = data[at];
+                let ts = u64::from_le_bytes(data[at + 1..at + 9].try_into().unwrap());
+                at += 9;
+                (id, rms, ts)
+            })
+            .collect();
+        let pcm = data[at..].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+        MixedAudioFrame { mix_ts_us, peers, pcm }
+    }
+
+    #[test]
+    fn mixed_audio_and_layer_demand_match_the_documented_layout() {
+        let frame = mixed_frame();
+        let packed = pack_audio_mixed_out(&frame).unwrap();
+        // 1 + 8 + 1 + (1 + 5 + 1 + 8) + (1 + 3 + 1 + 8) + 1920
+        assert_eq!(packed.len(), 10 + 15 + 13 + 1920);
+        assert_eq!(&packed[10..16], b"\x05alice");
+        assert_eq!(parse_mixed(&packed), frame);
+
+        let long = MixedAudioFrame {
+            peers: vec![("x".repeat(300), 0, 0)],
+            ..frame.clone()
+        };
+        assert!(pack_audio_mixed_out(&long).is_none(), "peer id > 255 bytes");
+
+        let all = LayerDemand {
+            need_high: true,
+            need_low: true,
+            high_keyframe: true,
+            low_keyframe: true,
+        };
+        assert_eq!(layer_demand_message(all), vec![MSG_LAYER_DEMAND, 0x0f]);
+        let low_only = LayerDemand {
+            need_low: true,
+            low_keyframe: true,
+            ..Default::default()
+        };
+        assert_eq!(layer_demand_message(low_only), vec![0x15, 0x0a]);
+        assert_eq!(layer_demand_message(LayerDemand::default()), vec![0x15, 0x00]);
     }
 
     #[test]

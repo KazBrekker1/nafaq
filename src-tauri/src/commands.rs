@@ -739,10 +739,13 @@ pub async fn init_codecs(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     validate_resolution(width, height)?;
-    let (bitrate_bps, fps) = validate_rate(bitrate_bps.unwrap_or(400_000), fps.unwrap_or(12.0))?;
+    let (default_bps, default_fps, _, _) = crate::connection::ConnectionManager::quality_profile_for_peers(1);
+    let (bitrate_bps, fps) =
+        validate_rate(bitrate_bps.unwrap_or(default_bps), fps.unwrap_or(default_fps as f32))?;
     *state.audio_codec.encoder.lock().await = Some(AudioEncoder::new().map_err(err_string)?);
     *state.video_codec.encoder.lock().await =
         Some(VideoEncoder::new_with_config(width, height, bitrate_bps, fps).map_err(err_string)?);
+    *state.video_codec.low_encoder.lock().await = None;
     tracing::info!("Codecs initialized: {width}x{height} @ {bitrate_bps}bps {fps}fps");
     Ok(())
 }
@@ -762,6 +765,7 @@ pub async fn destroy_codecs(state: State<'_, AppState>) -> Result<(), String> {
     *state.audio_codec.encoder.lock().await = None;
     state.audio_codec.decoders.lock().await.clear();
     *state.video_codec.encoder.lock().await = None;
+    *state.video_codec.low_encoder.lock().await = None;
     tracing::info!("Codecs destroyed");
     Ok(())
 }
@@ -1419,11 +1423,55 @@ pub async fn reject_file_offer(
 
 // ── Settings ────────────────────────────────────────────────────────
 
+pub const RUN_IN_BACKGROUND: &str = "runInBackground";
+pub const LAUNCH_AT_LOGIN: &str = "launchAtLogin";
+pub const NOTIFICATIONS_ENABLED: &str = "notificationsEnabled";
+
+/// Boolean settings and their defaults when never set.
+const BOOL_SETTINGS: &[(&str, bool)] = &[
+    (RUN_IN_BACKGROUND, cfg!(desktop)),
+    (LAUNCH_AT_LOGIN, false),
+    (NOTIFICATIONS_ENABLED, true),
+];
+
+/// A boolean setting from the stored `app_settings` object, or its default.
+pub fn bool_setting(settings: &serde_json::Value, key: &str) -> bool {
+    settings.get(key).and_then(serde_json::Value::as_bool).unwrap_or_else(|| {
+        BOOL_SETTINGS
+            .iter()
+            .find(|&&(k, _)| k == key)
+            .is_some_and(|&(_, default)| default)
+    })
+}
+
+/// The persisted `app_settings` object (`Null` if unreadable).
+pub fn stored_settings(app: &tauri::AppHandle) -> serde_json::Value {
+    app.store("settings.json")
+        .ok()
+        .and_then(|store| store.get("app_settings"))
+        .unwrap_or_default()
+}
+
 #[tauri::command]
 pub async fn get_settings(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let store = app.store("settings.json").map_err(err_string)?;
     let mut settings = store.get("app_settings").unwrap_or(serde_json::json!({}));
     if let serde_json::Value::Object(ref mut obj) = settings {
+        for &(key, default) in BOOL_SETTINGS {
+            if !obj.get(key).is_some_and(serde_json::Value::is_boolean) {
+                obj.insert(key.to_string(), default.into());
+            }
+        }
+        #[cfg(desktop)]
+        {
+            use tauri_plugin_autostart::ManagerExt;
+            match app.autolaunch().is_enabled() {
+                Ok(enabled) => {
+                    obj.insert(LAUNCH_AT_LOGIN.to_string(), enabled.into());
+                }
+                Err(e) => tracing::debug!("autostart state unavailable: {e}"),
+            }
+        }
         obj.insert("persistentIdentity".to_string(), serde_json::Value::Bool(true));
         let identity_status = state.identity_state.read().await.legacy_status.clone();
         obj.insert(
@@ -1442,11 +1490,18 @@ const ALLOWED_SETTINGS_KEYS: &[&str] = &[
     "preferredSpeaker",
     "videoQuality",
     "dataSaver",
+    RUN_IN_BACKGROUND,
+    LAUNCH_AT_LOGIN,
+    NOTIFICATIONS_ENABLED,
 ];
 const MAX_SETTINGS_VALUE_LEN: usize = 1024;
 
 #[tauri::command]
-pub async fn update_settings(settings: serde_json::Value, app: tauri::AppHandle) -> Result<(), String> {
+pub async fn update_settings(
+    settings: serde_json::Value,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     let store = app.store("settings.json").map_err(err_string)?;
     let mut current = store.get("app_settings").unwrap_or(serde_json::json!({}));
     if let (serde_json::Value::Object(ref mut current_obj), serde_json::Value::Object(ref patch)) =
@@ -1457,13 +1512,34 @@ pub async fn update_settings(settings: serde_json::Value, app: tauri::AppHandle)
                 tracing::warn!("update_settings: ignoring unknown key {k}");
                 continue;
             }
+            let is_bool_key = BOOL_SETTINGS.iter().any(|&(key, _)| key == k);
             let scalar = v.is_null() || v.is_boolean() || v.is_number() || v.is_string();
-            if !scalar || v.as_str().is_some_and(|s| s.len() > MAX_SETTINGS_VALUE_LEN) {
+            if !scalar
+                || (is_bool_key && !v.is_boolean())
+                || v.as_str().is_some_and(|s| s.len() > MAX_SETTINGS_VALUE_LEN)
+            {
                 return Err(format!("Invalid value for settings key {k}"));
             }
             current_obj.insert(k.clone(), v.clone());
         }
     }
+    #[cfg(desktop)]
+    if let Some(enable) = settings.get(LAUNCH_AT_LOGIN).and_then(serde_json::Value::as_bool) {
+        use tauri_plugin_autostart::ManagerExt;
+        let autolaunch = app.autolaunch();
+        let result = if enable { autolaunch.enable() } else { autolaunch.disable() };
+        if let Err(e) = result {
+            tracing::warn!("launch at login {enable} failed: {e}");
+            return Err(format!("Launch at login failed: {e}"));
+        }
+    }
+    state
+        .run_in_background
+        .store(bool_setting(&current, RUN_IN_BACKGROUND), std::sync::atomic::Ordering::Release);
+    state.notifications_enabled.store(
+        bool_setting(&current, NOTIFICATIONS_ENABLED),
+        std::sync::atomic::Ordering::Release,
+    );
     store.set("app_settings", current);
     store.save().map_err(err_string)?;
     Ok(())
@@ -1540,5 +1616,17 @@ mod tests {
         assert_eq!(stored[0].display_name, "first");
         // Second boot: no re-import.
         assert_eq!(migrate_legacy_contacts(&storage, legacy), 0);
+    }
+
+    #[test]
+    fn bool_settings_fall_back_to_defaults() {
+        let empty = serde_json::json!({});
+        assert_eq!(bool_setting(&empty, RUN_IN_BACKGROUND), cfg!(desktop));
+        assert!(!bool_setting(&empty, LAUNCH_AT_LOGIN));
+        assert!(bool_setting(&empty, NOTIFICATIONS_ENABLED));
+        assert!(bool_setting(&serde_json::Value::Null, NOTIFICATIONS_ENABLED));
+        let set = serde_json::json!({ "notificationsEnabled": false, "runInBackground": "yes" });
+        assert!(!bool_setting(&set, NOTIFICATIONS_ENABLED));
+        assert_eq!(bool_setting(&set, RUN_IN_BACKGROUND), cfg!(desktop));
     }
 }

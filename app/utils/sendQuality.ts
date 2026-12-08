@@ -11,6 +11,17 @@ export interface VideoProfile {
 
 export type SendQuality = "good" | "degraded" | "poor";
 
+// Simulcast layers, mirroring src-tauri: High is the 0–2 peer call-size
+// profile (connection.rs quality_profile_for_peers, capped on phones), Low the
+// fixed thumbnail (quality.rs LOW_LAYER_PROFILE).
+export function highLayerProfile(mobile: boolean): VideoProfile {
+  return mobile
+    ? { bitrateBps: 850_000, fps: 15, maxWidth: 960, maxHeight: 540 }
+    : { bitrateBps: 850_000, fps: 24, maxWidth: 1280, maxHeight: 720 };
+}
+
+export const LOW_LAYER_PROFILE: VideoProfile = { bitrateBps: 120_000, fps: 10, maxWidth: 320, maxHeight: 180 };
+
 export const MAX_SEND_LEVEL = 3;
 
 export function applySendLevel(base: VideoProfile, level: number): VideoProfile {

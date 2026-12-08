@@ -243,6 +243,58 @@ async function onSelect(field: SelectField, value: string) {
 
 onMounted(loadDevices);
 
+// ── Background ────────────────────────────────────────────
+const os = currentOs();
+const isDesktop = isDesktopOs(os);
+const android = androidBridge();
+
+type BackgroundKey = "runInBackground" | "launchAtLogin" | "notificationsEnabled";
+interface BackgroundToggle { key: BackgroundKey; label: string; description: string }
+
+const backgroundToggles: BackgroundToggle[] = isDesktop
+  ? [
+      { key: "runInBackground", label: "Keep running in tray", description: `Closing the window hides Nafaq to the ${os === "macos" ? "menu bar" : "system tray"}, so calls and messages still arrive.` },
+      { key: "launchAtLogin", label: "Launch at login", description: "Start Nafaq automatically when you sign in." },
+      { key: "notificationsEnabled", label: "Notifications", description: "System alerts for incoming calls and messages while Nafaq is hidden or unfocused." },
+    ]
+  : os === "android"
+    ? [
+        { key: "runInBackground", label: "Run in background", description: "Keeps Nafaq connected with an ongoing notification, so calls and messages still arrive." },
+        { key: "notificationsEnabled", label: "Notifications", description: "Alerts for incoming calls and messages while Nafaq is in the background." },
+      ]
+    : [];
+
+// Android: the setting drives the foreground service; it only saves once the
+// service actually started.
+async function onBackgroundToggle(key: BackgroundKey, value: boolean) {
+  if (key === "runInBackground" && android) {
+    if (value && !android.startBackgroundService()) {
+      toast.add({ title: "Couldn't start the background service", color: "error" });
+      return;
+    }
+    if (!value) android.stopBackgroundService();
+  }
+  const saved = await save({ [key]: value } as Partial<AppSettings>);
+  if (!saved) {
+    if (key === "runInBackground" && android && value) android.stopBackgroundService();
+    toast.add({ title: "Couldn't update setting", color: "error" });
+  }
+}
+
+// Re-read on return from Android's battery settings.
+const batteryUnrestricted = ref(android?.isIgnoringBatteryOptimizations() ?? true);
+function refreshBattery() {
+  if (android && !document.hidden) batteryUnrestricted.value = android.isIgnoringBatteryOptimizations();
+}
+useEventListener(window, "focus", refreshBattery);
+useEventListener(document, "visibilitychange", refreshBattery);
+
+function onAllowUnrestricted() {
+  if (!android?.requestIgnoreBatteryOptimizations()) {
+    toast.add({ title: "Couldn't open battery settings", color: "error" });
+  }
+}
+
 // Desktop: each section becomes a framed module card.
 const MODULE = "md:overflow-hidden md:rounded-[6px] md:border md:border-seam md:bg-panel md:pt-3";
 </script>
@@ -434,8 +486,63 @@ const MODULE = "md:overflow-hidden md:rounded-[6px] md:border md:border-seam md:
           </div>
         </PanelSection>
 
-        <!-- ── 05 ABOUT ── -->
-        <PanelSection :index="5" label="About" class="pt-5" :class="MODULE" header-class="px-4 mb-1">
+        <!-- ── 05 BACKGROUND ── -->
+        <PanelSection
+          v-if="backgroundToggles.length || os === 'ios'"
+          :index="5"
+          :label="isDesktop ? 'Background & Tray' : 'Background'"
+          class="pt-5"
+          :class="MODULE"
+          header-class="px-4 mb-1"
+        >
+          <div class="divide-y divide-seam-soft border-b border-seam-soft md:border-b-0">
+            <template v-for="toggle in backgroundToggles" :key="toggle.key">
+              <div class="flex items-center justify-between gap-4 px-4 py-3.5">
+                <div>
+                  <p :id="`${toggle.key}-label`" class="label mb-1">{{ toggle.label }}</p>
+                  <p class="text-[12px] text-muted">{{ toggle.description }}</p>
+                </div>
+                <USwitch
+                  :model-value="settings[toggle.key]"
+                  :aria-labelledby="`${toggle.key}-label`"
+                  class="shrink-0"
+                  @update:model-value="(val) => onBackgroundToggle(toggle.key, val)"
+                />
+              </div>
+
+              <!-- Android: battery optimization can still kill the service. -->
+              <div v-if="android && toggle.key === 'runInBackground'" class="flex items-center justify-between gap-4 px-4 py-3.5">
+                <div>
+                  <p class="label mb-1">Battery optimization</p>
+                  <p class="text-[12px] text-muted">
+                    {{ batteryUnrestricted ? "Android lets Nafaq run in the background." : "Android may stop Nafaq in the background to save battery." }}
+                  </p>
+                </div>
+                <span
+                  v-if="batteryUnrestricted"
+                  class="flex shrink-0 items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-dimmed"
+                >
+                  <StatusLed color="success" size="sm" />Unrestricted
+                </span>
+                <div v-else class="flex shrink-0 flex-col items-end gap-1.5">
+                  <span class="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-dimmed">
+                    <StatusLed color="warning" size="sm" />Optimized
+                  </span>
+                  <UButton size="sm" color="neutral" label="Allow unrestricted" @click="onAllowUnrestricted" />
+                </div>
+              </div>
+            </template>
+
+            <div v-if="os === 'ios'" class="px-4 py-3.5">
+              <p class="text-[12px] text-muted">
+                Active calls keep going while the screen is locked. Otherwise iOS suspends Nafaq about 30 seconds after you leave it, so calls and messages can't arrive until you reopen it. It reconnects automatically.
+              </p>
+            </div>
+          </div>
+        </PanelSection>
+
+        <!-- ── 06 ABOUT ── -->
+        <PanelSection :index="6" label="About" class="pt-5" :class="MODULE" header-class="px-4 mb-1">
           <div class="divide-y divide-seam-soft border-b border-seam-soft md:border-b-0">
             <div class="flex items-center justify-between gap-3 px-4 py-3">
               <p class="label">Version</p>

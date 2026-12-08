@@ -246,6 +246,12 @@ watch(peerId, (newId) => {
     void initiateCall();
   }
 }, { immediate: true });
+
+// Messages that landed here while backgrounded are already read; back in the
+// foreground, drop their Android notification too.
+useEventListener(document, "visibilitychange", () => {
+  if (!document.hidden) androidBridge()?.cancelMessageNotification(peerId.value);
+});
 </script>
 
 <template>

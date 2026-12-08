@@ -37,6 +37,9 @@
 
 html {
   font-size: 14.5px;
+  /* Keep iOS from enlarging text on rotation. */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 :root {

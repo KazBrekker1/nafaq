@@ -16,11 +16,13 @@ import {
   rxStats,
   type PeerMediaState,
 } from "./shared";
+import type { MixedAudioPeer } from "./wsFraming";
 
-// Remote audio: one playback worklet (jitter buffer) per peer, plus speaking /
-// active-speaker detection from the decoded PCM levels.
+// Remote audio: Rust mixes every peer into one 20 ms stream (0x16), played by
+// a single worklet (jitter buffer). Speaking / active-speaker detection uses
+// the per-peer levels Rust sends along, so no PCM is scanned here.
 //
-// Output path: peer gains → master gain → MediaStreamAudioDestinationNode →
+// Output path: mixed worklet → master gain → MediaStreamAudioDestinationNode →
 // hidden <audio autoplay playsinline>. Playing through a media element gives
 // the WebView's voice processing (Chromium/WebKit WebRTC APM) an echo
 // reference for the mic's echo cancellation; AudioContext.destination alone
@@ -35,7 +37,8 @@ export const peerSpeakingMap = ref<Record<string, boolean>>({});
  *  shows a "Tap to enable sound" prompt that calls `unlockPlayback()`. */
 export const playbackNeedsGesture = ref(false);
 
-const SPEAKING_RMS_THRESHOLD = 0.015;
+/** On the 0x16 rms scale (0..255); speech lands around 15..255. */
+const SPEAKING_RMS_THRESHOLD = 15;
 const SPEAKING_DEBOUNCE_MS = 300;
 const ACTIVE_SPEAKER_INTERVAL_MS = 300;
 const ACTIVE_SPEAKER_SWITCH_THRESHOLD = 1.5;
@@ -51,6 +54,8 @@ let disposePlaybackKeepAlive: (() => void) | null = null;
 let playbackWorkletLoaded: Promise<boolean> | null = null;
 let activeSpeakerInterval: ReturnType<typeof setInterval> | null = null;
 let masterGain: GainNode | null = null;
+let mixedAudioNode: AudioWorkletNode | null = null;
+let mixedPlayout: PlayoutReport | null = null;
 let streamDest: MediaStreamAudioDestinationNode | null = null;
 let outputEl: HTMLAudioElement | null = null;
 let outputRoutedToElement = false;
@@ -197,47 +202,48 @@ export async function ensurePlaybackContext(token: number) {
 /** Sender timestamp (µs) of the audio this peer is playing right now, or
  *  null when unknown (not playing, refilling, or reports are stale). Audio
  *  and video timestamps share the sender's clock, so video frames can be
- *  scheduled against it. */
+ *  scheduled against it. The mix plays on Rust's clock: the peer's offset
+ *  from its latest mixed frame maps one onto the other. */
 export function getPeerAudioPlayoutUs(peerId: string): number | null {
   const ctx = playbackCtx;
-  const report = peerMediaStates.get(peerId)?.audioPlayout;
-  if (!ctx || ctx.state !== "running" || !report || !report.playing) return null;
+  const report = mixedPlayout;
+  const offsetUs = peerMediaStates.get(peerId)?.audioOffsetUs;
+  if (!ctx || ctx.state !== "running" || !report || !report.playing || offsetUs == null) return null;
   const age = ctx.currentTime - report.at;
   if (age < 0 || age > PLAYOUT_REPORT_MAX_AGE_S) return null;
   const outputLatency = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
-  return report.playoutUs + (age - outputLatency) * 1e6;
+  return report.playoutUs + offsetUs + (age - outputLatency) * 1e6;
 }
 
-function ensurePeerAudioNode(peerState: PeerMediaState) {
-  if (!playbackCtx || peerState.audioNode) return;
-  const node = new AudioWorkletNode(playbackCtx, PLAYBACK_PROCESSOR_NAME, {
+function ensureMixedAudioNode(ctx: AudioContext) {
+  if (mixedAudioNode) return mixedAudioNode;
+  const node = new AudioWorkletNode(ctx, PLAYBACK_PROCESSOR_NAME, {
     numberOfInputs: 0,
     numberOfOutputs: 1,
     outputChannelCount: [1],
   });
-  const gain = playbackCtx.createGain();
-  gain.gain.value = 1;
-  node.connect(gain);
-  gain.connect(masterGain ?? playbackCtx.destination);
+  node.connect(masterGain ?? ctx.destination);
   node.port.onmessage = (event: MessageEvent<PlayoutReport>) => {
-    peerState.audioPlayout = event.data;
+    mixedPlayout = event.data;
   };
-  peerState.audioNode = node;
-  peerState.audioGainNode = gain;
+  mixedAudioNode = node;
+  return node;
+}
+
+function releaseMixedAudioNode() {
+  if (mixedAudioNode) {
+    try { mixedAudioNode.disconnect(); } catch {}
+    mixedAudioNode.port.onmessage = null;
+    mixedAudioNode.port.close();
+    mixedAudioNode = null;
+  }
+  mixedPlayout = null;
 }
 
 export function releasePeerAudio(peerState: PeerMediaState) {
-  if (peerState.audioNode) {
-    try { peerState.audioNode.disconnect(); } catch {}
-    peerState.audioNode.port.onmessage = null;
-    peerState.audioNode.port.close();
-    peerState.audioNode = null;
-  }
-  peerState.audioPlayout = null;
-  if (peerState.audioGainNode) {
-    try { peerState.audioGainNode.disconnect(); } catch {}
-    peerState.audioGainNode = null;
-  }
+  peerState.audioOffsetUs = null;
+  peerState.speaking = false;
+  peerState.lastAudioRms = 0;
 }
 
 export function updateSpeakingMap() {
@@ -248,35 +254,14 @@ export function updateSpeakingMap() {
   peerSpeakingMap.value = newMap;
 }
 
-export function handleIncomingPcm(peerId: string, tsUs: number, pcm: Int16Array) {
-  if (!playbackCtx || pcm.length === 0) return;
-  const peerState = peerStateIfInCall(peerId);
-  if (!peerState) return;
-
-  const samples = new Float32Array(pcm.length);
-  let sum = 0;
-  for (let i = 0; i < pcm.length; i++) {
-    const sample = pcm[i]! / 32768;
-    samples[i] = sample;
-    sum += sample * sample;
-  }
-
-  // Before the context runs (no user gesture yet, OS interruption) nothing
-  // drains the jitter buffer: don't queue audio that would play late.
-  if (playbackCtx.state === "running") {
-    ensurePeerAudioNode(peerState);
-    // 48 kHz PCM; the worklet resamples if the context runs at another rate.
-    peerState.audioNode?.port.postMessage({ pcm: samples, tsUs }, [samples.buffer]);
-    if (peerState.audioNode) rxStats.audioPlayed++;
-  }
-
-  const rms = Math.sqrt(sum / pcm.length);
-  const now = Date.now();
+function notePeerLevel(peer: MixedAudioPeer, mixTsUs: number, now: number): boolean {
+  const peerState = peerStateIfInCall(peer.peerId);
+  if (!peerState) return false;
+  peerState.audioOffsetUs = peer.tsUs - mixTsUs;
   peerState.lastAudioAt = now;
-  peerState.lastAudioRms = 0.7 * peerState.lastAudioRms + 0.3 * rms;
-
+  peerState.lastAudioRms = 0.7 * peerState.lastAudioRms + 0.3 * peer.rms;
   const wasSpeaking = peerState.speaking;
-  if (rms > SPEAKING_RMS_THRESHOLD) {
+  if (peer.rms >= SPEAKING_RMS_THRESHOLD) {
     if (!peerState.speaking) {
       peerState.speaking = true;
       peerState.speakingSince = now;
@@ -285,9 +270,25 @@ export function handleIncomingPcm(peerId: string, tsUs: number, pcm: Int16Array)
   } else if (peerState.speaking && now - peerState.lastSpeakingTime > SPEAKING_DEBOUNCE_MS) {
     peerState.speaking = false;
   }
+  return peerState.speaking !== wasSpeaking;
+}
 
-  // Only touch reactive state on an actual change — this runs 50x/s per peer.
-  if (peerState.speaking !== wasSpeaking) updateSpeakingMap();
+/** One 0x16 frame: the 20 ms mix to play, and the levels of the peers in it. */
+export function handleMixedAudio(mixTsUs: number, peers: MixedAudioPeer[], pcm: Int16Array) {
+  const now = Date.now();
+  let speakingChanged = false;
+  for (const peer of peers) speakingChanged = notePeerLevel(peer, mixTsUs, now) || speakingChanged;
+  // Only touch reactive state on an actual change — this runs 50x/s.
+  if (speakingChanged) updateSpeakingMap();
+
+  // Before the context runs (no user gesture yet, OS interruption) nothing
+  // drains the jitter buffer: don't queue audio that would play late.
+  if (!playbackCtx || playbackCtx.state !== "running" || pcm.length === 0) return;
+  const samples = new Float32Array(pcm.length);
+  for (let i = 0; i < pcm.length; i++) samples[i] = pcm[i]! / 32768;
+  // 48 kHz PCM; the worklet resamples if the context runs at another rate.
+  ensureMixedAudioNode(playbackCtx).port.postMessage({ pcm: samples, tsUs: mixTsUs }, [samples.buffer]);
+  rxStats.audioPlayed++;
 }
 
 export function startActiveSpeakerDetection() {
@@ -299,9 +300,9 @@ export function startActiveSpeakerDetection() {
     let speakingChanged = false;
 
     for (const [peerId, state] of peerMediaStates) {
-      // Speaking state is otherwise only updated per packet, so a peer
-      // whose audio stops mid-word (muted, stalled, paused) would stay
-      // "speaking" and keep its level forever.
+      // Speaking state is otherwise only updated per mixed frame, and a
+      // peer gone quiet is simply absent from them (Rust sends nothing for
+      // silence), so it would stay "speaking" and keep its level forever.
       if (now - state.lastAudioAt > ACTIVE_SPEAKER_INTERVAL_MS) {
         state.lastAudioRms *= 0.5;
         if (state.speaking && now - state.lastSpeakingTime > SPEAKING_DEBOUNCE_MS) {
@@ -344,7 +345,6 @@ export function startActiveSpeakerDetection() {
   }, ACTIVE_SPEAKER_INTERVAL_MS);
 }
 
-// Releases every peer's playback nodes and the playback context itself.
 /** Must run inside a user-gesture handler (click/tap). */
 export function unlockPlayback() {
   if (playbackCtx && playbackCtx.state !== "running" && playbackCtx.state !== "closed") {
@@ -353,9 +353,11 @@ export function unlockPlayback() {
   void playOutputElement();
 }
 
+// Releases the mixed playback node, per-peer levels and the context itself.
 export async function closePlayback() {
   playbackNeedsGesture.value = false;
   for (const [, state] of peerMediaStates) releasePeerAudio(state);
+  releaseMixedAudioNode();
   teardownOutputElement();
   if (masterGain) {
     try { masterGain.disconnect(); } catch {}

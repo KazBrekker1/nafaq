@@ -20,6 +20,7 @@ use crate::blobs::BlobsService;
 use crate::codec::{AudioCodecState, VideoCodecState};
 use crate::connection::ConnectionManager;
 use crate::events::EventBus;
+use crate::media_pipeline::sync_layer_demand;
 use crate::media_ws::MediaWsServer;
 use crate::messages::{AudioPacket, ControlAction, Event, RelayStatusKind, VideoPacket};
 use crate::presence::PresenceManager;
@@ -158,7 +159,12 @@ impl NodeRuntime {
             bus.clone(),
             relay_retry_notify.clone(),
         )));
-        tasks.push(spawn_quality_loop(conn_manager.clone(), deps.video_codec.clone(), bus.clone()));
+        tasks.push(spawn_quality_loop(
+            conn_manager.clone(),
+            deps.video_codec.clone(),
+            deps.media_ws.clone(),
+            bus.clone(),
+        ));
         tasks.push(spawn_liveness_loop(conn_manager.clone()));
 
         // Presence for every non-blocked contact.
@@ -252,15 +258,19 @@ pub fn spawn_internal_dispatcher(
         let conn = deps.conn_manager;
         while let Some(event) = rx.recv().await {
             match event {
+                // A newcomer needs a keyframe (its entry starts with one
+                // pending); a departure may leave a layer unwatched.
                 Event::PeerConnected { .. } => {
-                    // The newcomer needs a keyframe to start decoding us.
                     if let Some(ws) = &deps.media_ws {
-                        ws.notify_keyframe_requested();
+                        sync_layer_demand(&conn, ws, false).await;
                     }
                 }
                 Event::PeerDisconnected { peer_id } => {
                     if let Some(codec) = &deps.audio_codec {
                         codec.remove_peer_decoders(&peer_id).await;
+                    }
+                    if let Some(ws) = &deps.media_ws {
+                        sync_layer_demand(&conn, ws, false).await;
                     }
                 }
                 Event::ControlReceived { peer_id, action } => match action {
@@ -276,11 +286,14 @@ pub fn spawn_internal_dispatcher(
                     }
                     ControlAction::VideoQualityRequest { layer } => {
                         conn.set_peer_video_layer(&peer_id, layer).await;
+                        if let Some(ws) = &deps.media_ws {
+                            sync_layer_demand(&conn, ws, false).await;
+                        }
                     }
                     ControlAction::KeyframeRequest { layer } => {
                         if conn.request_peer_keyframe(&peer_id, layer).await {
                             if let Some(ws) = &deps.media_ws {
-                                ws.notify_keyframe_requested();
+                                sync_layer_demand(&conn, ws, false).await;
                             }
                         }
                     }
@@ -312,9 +325,12 @@ pub fn spawn_internal_dispatcher(
     })
 }
 
+/// Every second: per-peer congestion levels → each peer's layer cap, the
+/// High encoder's rate, and the client's layer demand.
 fn spawn_quality_loop(
     conn: Arc<ConnectionManager>,
     video_codec: Arc<VideoCodecState>,
+    media_ws: Option<Arc<MediaWsServer>>,
     bus: EventBus,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -348,7 +364,11 @@ fn spawn_quality_loop(
             }
             last_lost.retain(|peer_id, _| seen.contains(peer_id));
 
-            let level = controller.tick(&signals);
+            let levels = controller.tick(&signals);
+            let level = conn.apply_congestion_levels(&levels).await;
+            if let Some(ws) = &media_ws {
+                sync_layer_demand(&conn, ws, false).await;
+            }
             if last_level != Some(level) {
                 last_level = Some(level);
                 bus.send(Event::SendQualityChanged { level });

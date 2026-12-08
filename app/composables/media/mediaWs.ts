@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { decodeServerMessage, encodeReceiveMode, type ServerMessage } from "./wsFraming";
+import { decodeServerMessage, encodeReceiveMode, type LayerDemand, type ServerMessage } from "./wsFraming";
 
 // One shared localhost binary WebSocket per call session, carrying all media
 // between the WebView and Rust (src-tauri/src/media_ws.rs): no JSON, no
@@ -15,7 +15,7 @@ const RECONNECT_MIN_MS = 100;
 const RECONNECT_MAX_MS = 2000;
 
 export type MediaWsRole = "receive" | "encode";
-type MediaMessage = Exclude<ServerMessage, { kind: "keyframe-requested" }>;
+export type MediaMessage = Exclude<ServerMessage, { kind: "layer-demand" }>;
 
 interface MediaWsInfo {
   url: string;
@@ -33,7 +33,10 @@ let backoffMs = RECONNECT_MIN_MS;
 let infoPromise: Promise<MediaWsInfo> | null = null;
 let receiveWebCodecs = false;
 let mediaHandler: ((message: MediaMessage) => void) | null = null;
-let keyframeRequestHandler: (() => void) | null = null;
+let layerDemandHandler: ((demand: LayerDemand) => void) | null = null;
+// Rust only reports the demand on changes (and on attach), so a handler
+// registered later (capture restart on an open socket) starts from this.
+let lastLayerDemand: LayerDemand | null = null;
 const openListeners = new Set<() => void>();
 
 function getInfo() {
@@ -41,14 +44,16 @@ function getInfo() {
   return infoPromise;
 }
 
-/** Decoded 0x11/0x12/0x13 messages go here (receive side). */
+/** Decoded 0x12/0x13/0x16 messages go here (receive side). */
 export function setMediaWsMessageHandler(handler: ((message: MediaMessage) => void) | null) {
   mediaHandler = handler;
 }
 
-/** 0x14: Rust wants an IDR from our encoder on the very next frame. */
-export function setKeyframeRequestHandler(handler: (() => void) | null) {
-  keyframeRequestHandler = handler;
+/** 0x15: which simulcast layers to encode, and which need an IDR now.
+ *  Replays the current demand (without its one-shot keyframe bits). */
+export function setLayerDemandHandler(handler: ((demand: LayerDemand) => void) | null) {
+  layerDemandHandler = handler;
+  if (handler && lastLayerDemand) handler({ ...lastLayerDemand, highKeyframe: false, lowKeyframe: false });
 }
 
 /** Runs on every (re)connect. Returns an unsubscribe function. */
@@ -125,11 +130,9 @@ async function connect() {
     if (gen !== generation || roles.size === 0 || ws) return;
     const socket = new WebSocket(`${info.url}/?token=${encodeURIComponent(info.token)}`);
     socket.binaryType = "arraybuffer";
-    let opened = false;
     ws = socket;
     socket.onopen = () => {
       if (ws !== socket) return;
-      opened = true;
       backoffMs = RECONNECT_MIN_MS;
       socket.send(encodeReceiveMode(receiveWebCodecs));
       for (const listener of [...openListeners]) {
@@ -140,15 +143,21 @@ async function connect() {
       if (ws !== socket || !(event.data instanceof ArrayBuffer)) return;
       const message = decodeServerMessage(event.data);
       if (!message) return;
-      if (message.kind === "keyframe-requested") keyframeRequestHandler?.();
-      else mediaHandler?.(message);
+      if (message.kind === "layer-demand") {
+        const { kind: _, ...demand } = message;
+        lastLayerDemand = demand;
+        layerDemandHandler?.(demand);
+      } else {
+        mediaHandler?.(message);
+      }
     };
     socket.onclose = () => {
       if (ws !== socket) return;
       ws = null;
-      // Never got in (e.g. the server restarted with a new token): fetch the
+      lastLayerDemand = null;
+      // The server may have moved (it rebinds on iOS resume): fetch the
       // connection info again on the next attempt.
-      if (!opened) infoPromise = null;
+      infoPromise = null;
       scheduleReconnect();
     };
     socket.onerror = () => {
@@ -178,6 +187,8 @@ function scheduleReconnect() {
 
 function closeSocket() {
   generation++;
+  infoPromise = null;
+  lastLayerDemand = null;
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;

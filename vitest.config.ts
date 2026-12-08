@@ -4,6 +4,8 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   plugins: [vue()],
+  // Nuxt's client flag; the app is client-only (ssr: false).
+  define: { "import.meta.client": "true" },
   resolve: {
     alias: {
       "~": fileURLToPath(new URL("./app", import.meta.url)),

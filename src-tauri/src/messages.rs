@@ -105,6 +105,10 @@ pub const STREAM_VIDEO: u8 = 0x02;
 pub const STREAM_CHAT: u8 = 0x03;
 pub const STREAM_CONTROL: u8 = 0x04;
 pub const STREAM_DM: u8 = 0x05;
+/// GOP video stream (peers that advertised `Capabilities { gop_video }`):
+/// `[STREAM_VIDEO_GOP]` then `[frame_len u32 BE][seq u32 BE][timestamp_ms
+/// u64 BE][annex-b]` per frame. 0.14.x peers only read `STREAM_VIDEO`.
+pub const STREAM_VIDEO_GOP: u8 = 0x06;
 
 #[derive(Debug, Clone)]
 pub struct AudioPacket {
@@ -142,6 +146,14 @@ pub enum ControlAction {
     /// First frame on every `nafaq/call/3` control stream: proves the sender
     /// holds the call's room secret (`call_auth::compute_auth_mac`).
     CallAuth { mac: String },
+    /// Sent once per call connection after setup. Additive: 0.14.x peers drop
+    /// the unknown variant and keep reading the control stream.
+    Capabilities {
+        #[serde(default)]
+        gop_video: bool,
+        #[serde(default)]
+        simulcast: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -485,6 +497,21 @@ mod tests {
         };
         let json = serde_json::to_string(&action).unwrap();
         assert!(json.contains("peer_announce"));
+    }
+
+    #[test]
+    fn capabilities_wire_format_is_additive() {
+        let json = serde_json::to_string(&ControlAction::Capabilities {
+            gop_video: true,
+            simulcast: true,
+        })
+        .unwrap();
+        assert_eq!(json, r#"{"action":"capabilities","gop_video":true,"simulcast":true}"#);
+        // Missing flags (a future peer dropping one) read as unsupported.
+        assert!(matches!(
+            serde_json::from_str::<ControlAction>(r#"{"action":"capabilities"}"#),
+            Ok(ControlAction::Capabilities { gop_video: false, simulcast: false })
+        ));
     }
 
     #[test]

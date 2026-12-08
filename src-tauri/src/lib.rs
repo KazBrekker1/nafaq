@@ -1,3 +1,4 @@
+mod audio_mixer;
 mod blobs;
 mod call_auth;
 mod codec;
@@ -11,6 +12,8 @@ mod media_stats;
 mod media_ws;
 mod messages;
 mod node;
+#[cfg(desktop)]
+mod notifications;
 mod presence;
 mod protocol;
 mod quality;
@@ -19,6 +22,8 @@ mod relay_config;
 mod runtime;
 mod state;
 mod storage;
+#[cfg(desktop)]
+mod tray;
 mod video_transport;
 
 #[cfg(test)]
@@ -31,6 +36,7 @@ mod scenarios;
 mod test_support;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use codec::{AudioCodecState, VideoCodecState};
@@ -212,6 +218,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         loop {
             match ui_rx.recv().await {
                 Ok(event) => {
+                    #[cfg(desktop)]
+                    match &event {
+                        Event::RelayStatusChanged { status, relay_url, .. } => {
+                            tray::update_status(&forward_handle, status, relay_url)
+                        }
+                        _ => notifications::on_event(&forward_handle, &event),
+                    }
                     let _ = forward_handle.emit(ui_event_name(&event), &event);
                 }
                 Err(broadcast::error::RecvError::Lagged(n)) => {
@@ -223,7 +236,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let startup_key = identity_state.secret_key.clone();
-    let node_starting = Arc::new(std::sync::atomic::AtomicBool::new(startup_key.is_some()));
+    let node_starting = Arc::new(AtomicBool::new(startup_key.is_some()));
+    let settings = commands::stored_settings(&handle);
+    let run_in_background = commands::bool_setting(&settings, commands::RUN_IN_BACKGROUND);
+    let notifications_enabled = commands::bool_setting(&settings, commands::NOTIFICATIONS_ENABLED);
     let identity_state = Arc::new(RwLock::new(identity_state));
     app.manage(AppState {
         storage,
@@ -237,7 +253,16 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         app_data_dir,
         identity_lock: tokio::sync::Mutex::new(()),
         node_starting: node_starting.clone(),
+        run_in_background: AtomicBool::new(run_in_background),
+        notifications_enabled: AtomicBool::new(notifications_enabled),
+        #[cfg(desktop)]
+        quitting: AtomicBool::new(false),
     });
+
+    #[cfg(desktop)]
+    if let Err(e) = tray::init(&handle) {
+        tracing::warn!("system tray unavailable: {e}");
+    }
 
     // Start networking in the background: the window shows immediately, and
     // commands report "not running" until the node is up.
@@ -246,10 +271,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             match NodeRuntime::start(&runtime_deps, key).await {
                 Ok(node) => {
                     *shared_runtime.write().await = Some(node);
-                    node_starting.store(false, std::sync::atomic::Ordering::Release);
+                    node_starting.store(false, Ordering::Release);
                 }
                 Err(e) => {
-                    node_starting.store(false, std::sync::atomic::Ordering::Release);
+                    node_starting.store(false, Ordering::Release);
                     tracing::error!("Failed to initialize networking after retries: {e}");
                     let message = format!(
                         "nafaq couldn't start its networking:\n\n{e}\n\nCheck for port conflicts, VPN/firewall rules, or sandbox network restrictions, then relaunch."
@@ -313,7 +338,29 @@ pub fn run() {
     {
         builder = builder
             .plugin(tauri_plugin_updater::Builder::new().build())
-            .plugin(tauri_plugin_process::init());
+            .plugin(tauri_plugin_process::init())
+            .plugin(tauri_plugin_notification::init())
+            .plugin(tauri_plugin_autostart::init(
+                tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+                None,
+            ))
+            .on_window_event(|window, event| {
+                // Close-to-tray: only while the tray exists to bring it back.
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    let app = window.app_handle();
+                    let Some(state) = app.try_state::<AppState>() else {
+                        return;
+                    };
+                    if window.label() == "main"
+                        && state.run_in_background.load(Ordering::Acquire)
+                        && !state.quitting.load(Ordering::Acquire)
+                        && app.try_state::<tray::Tray>().is_some()
+                    {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            });
     }
 
     let app = builder
@@ -384,9 +431,46 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error building nafaq");
 
-    app.run(|handle, event| {
-        if let tauri::RunEvent::Exit = event {
-            shutdown(handle);
+    app.run(|handle, event| match event {
+        tauri::RunEvent::Exit => shutdown(handle),
+        // Tray "Quit", Cmd+Q, or the last window closing: never hide again.
+        #[cfg(desktop)]
+        tauri::RunEvent::ExitRequested { .. } => {
+            if let Some(state) = handle.try_state::<AppState>() {
+                state.quitting.store(true, Ordering::Release);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } => tray::show_main_window(handle),
+        // iOS lifecycle arrives as window events (tauri's app-level
+        // `Resumed` only fires for `ControlFlow::Poll`).
+        #[cfg(target_os = "ios")]
+        tauri::RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::Resumed,
+            ..
+        } if label == "main" => on_ios_resumed(handle.clone()),
+        _ => {}
+    });
+}
+
+/// Back in the foreground on iOS: rebind the reclaimed media socket, re-check
+/// the relay now instead of waiting out its backoff, and resume presence.
+#[cfg(target_os = "ios")]
+fn on_ios_resumed(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        if let Err(e) = state.media_ws.rebind().await {
+            tracing::error!("media ws rebind after resume failed: {e}");
+        }
+        if let Some(node) = state.node_now().await {
+            node.relay_retry_notify.notify_one();
+            node.presence.set_foreground(true).await;
         }
     });
 }

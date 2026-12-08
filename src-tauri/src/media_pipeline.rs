@@ -1,9 +1,11 @@
 //! Media between the network and the localhost media WebSocket.
 //!
-//! Receive side: decoded audio and (raw or JPEG) video go to `media_ws`, and
-//! nothing is decoded at all while no WebSocket client is attached.
+//! Receive side: peer audio is decoded and mixed into one stream, (raw or
+//! JPEG) video is forwarded per peer, all to `media_ws`; nothing is decoded
+//! at all while no WebSocket client is attached.
 //! Send side: client frames from `media_ws` are encoded (off the async
-//! workers) and sent through the current node's connection manager.
+//! workers) and sent through the current node's connection manager, and the
+//! client is told which simulcast layers to produce (`MSG_LAYER_DEMAND`).
 
 use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::sync::Arc;
@@ -11,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, mpsc};
 
+use crate::audio_mixer::AudioMixer;
 use crate::codec::{self, AudioCodecState, AudioDecoder, VideoCodecState};
 use crate::connection::ConnectionManager;
 use crate::media_ws::{self, ClientMedia, MediaWsServer};
@@ -257,15 +260,20 @@ struct AudioPeerState {
 }
 
 /// Decodes inbound audio (only while a media WebSocket client is attached)
-/// and forwards PCM as `0x11` frames.
+/// into the mixer and sends one mixed `0x16` frame per 20 ms while anyone
+/// is talking.
 pub fn spawn_audio_forwarder(ctx: MediaContext, audio_tx: broadcast::Sender<AudioPacket>) {
     let mut audio_rx = audio_tx.subscribe();
     tokio::spawn(async move {
         let mut peers: HashMap<String, AudioPeerState> = HashMap::new();
         let mut speakers = SpeakerSelector::default();
+        let mut mixer = AudioMixer::default();
         let mut last_prune = Instant::now();
-        let mut flush_tick = tokio::time::interval(Duration::from_millis(20));
-        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut flush_tick = tokio::time::interval(Duration::from_millis(AUDIO_FRAME_MS));
+        // Every tick plays exactly one 20 ms frame: catch up after a stall
+        // instead of skipping, so playback keeps pace with arrival.
+        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
+        let mix_epoch = flush_tick.tick().await;
         loop {
             tokio::select! {
                 received = audio_rx.recv() => match received {
@@ -275,6 +283,7 @@ pub fn spawn_audio_forwarder(ctx: MediaContext, audio_tx: broadcast::Sender<Audi
                             if !peers.is_empty() {
                                 peers.clear();
                                 speakers = SpeakerSelector::default();
+                                mixer = AudioMixer::default();
                                 ctx.audio_codec.decoders.lock().await.clear();
                             }
                             continue;
@@ -290,6 +299,7 @@ pub fn spawn_audio_forwarder(ctx: MediaContext, audio_tx: broadcast::Sender<Audi
                             for peer_id in stale {
                                 peers.remove(&peer_id);
                                 speakers.forget(&peer_id);
+                                mixer.remove_peer(&peer_id);
                                 ctx.audio_codec.remove_peer_decoders(&peer_id).await;
                             }
                         }
@@ -300,19 +310,20 @@ pub fn spawn_audio_forwarder(ctx: MediaContext, audio_tx: broadcast::Sender<Audi
                         // and Opus stream.
                         if state.connection_id.is_some_and(|id| id != packet.connection_id) {
                             state.reorder = AudioReorderBuffer::default();
+                            mixer.remove_peer(&peer_id);
                             ctx.audio_codec.remove_peer_decoders(&peer_id).await;
                         }
                         state.connection_id = Some(packet.connection_id);
                         let released = state.reorder.push(packet.sequence, packet.timestamp_ms, packet.payload, now);
                         let active = peers.len();
-                        decode_and_forward(&ctx, &peer_id, released, &mut speakers, active, now).await;
+                        decode_into_mixer(&ctx, &peer_id, released, &mut speakers, active, now, &mut mixer).await;
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         tracing::warn!("Audio forwarder lagged by {n} frames");
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
-                _ = flush_tick.tick() => {
+                at = flush_tick.tick() => {
                     if peers.is_empty() || !ctx.media_ws.has_clients() {
                         continue;
                     }
@@ -325,7 +336,11 @@ pub fn spawn_audio_forwarder(ctx: MediaContext, audio_tx: broadcast::Sender<Audi
                         .filter(|(_, r)| !r.is_empty())
                         .collect();
                     for (peer_id, released) in expired {
-                        decode_and_forward(&ctx, &peer_id, released, &mut speakers, active, now).await;
+                        decode_into_mixer(&ctx, &peer_id, released, &mut speakers, active, now, &mut mixer).await;
+                    }
+                    let mix_ts_us = at.duration_since(mix_epoch).as_micros() as u64;
+                    if let Some(frame) = mixer.tick(mix_ts_us).and_then(|f| media_ws::pack_audio_mixed_out(&f)) {
+                        ctx.media_ws.send(frame);
                     }
                 }
             }
@@ -333,19 +348,20 @@ pub fn spawn_audio_forwarder(ctx: MediaContext, audio_tx: broadcast::Sender<Audi
     });
 }
 
-async fn decode_and_forward(
+async fn decode_into_mixer(
     ctx: &MediaContext,
     peer_id: &str,
     released: Vec<ReleasedAudio>,
     speakers: &mut SpeakerSelector,
     active_peers: usize,
     now: Instant,
+    mixer: &mut AudioMixer,
 ) {
     for packet in released {
         if !speakers.admit(peer_id, packet.payload.len(), active_peers, now) {
             continue;
         }
-        // Decode under the decoders lock, dispatch after releasing it.
+        // Decode under the decoders lock, mix after releasing it.
         let frames: Vec<Vec<i16>> = {
             let mut decoders = ctx.audio_codec.decoders.lock().await;
             let decoder = match decoders.entry(peer_id.to_string()) {
@@ -377,14 +393,12 @@ async fn decode_and_forward(
             frames
         };
         let total = frames.len() as u64;
-        for (i, pcm) in frames.iter().enumerate() {
+        for (i, pcm) in frames.into_iter().enumerate() {
             // Concealment frames precede the real one: back-date them.
             let ts_ms = packet
                 .timestamp_ms
                 .saturating_sub(AUDIO_FRAME_MS * (total - 1 - i as u64));
-            if let Some(frame) = media_ws::pack_audio_out(peer_id, ts_ms * 1000, pcm) {
-                ctx.media_ws.send(frame);
-            }
+            mixer.push(peer_id, ts_ms * 1000, pcm);
         }
     }
 }
@@ -548,8 +562,20 @@ pub fn spawn_client_audio_router(ctx: MediaContext, mut rx: mpsc::Receiver<Clien
     });
 }
 
-/// Sends client video (`0x02` pre-encoded, `0x03` RGBA encoded here) and
-/// keyframe-request signals to peers.
+/// Tells the client which layers to encode and which need an IDR, when
+/// that changed (or always with `force_report`). Nothing is consumed while
+/// no client is attached.
+pub async fn sync_layer_demand(conn: &ConnectionManager, media_ws: &MediaWsServer, force_report: bool) {
+    if !media_ws.has_clients() {
+        return;
+    }
+    if let Some(demand) = conn.take_layer_demand(force_report).await {
+        media_ws.send_layer_demand(demand);
+    }
+}
+
+/// Sends client video (`0x02` pre-encoded, `0x03` RGBA encoded here) on its
+/// simulcast layer, and keeps the client's layer demand current.
 pub fn spawn_client_video_router(ctx: MediaContext, mut rx: mpsc::Receiver<ClientMedia>) {
     tokio::spawn(async move {
         while let Some(media) = rx.recv().await {
@@ -558,57 +584,42 @@ pub fn spawn_client_video_router(ctx: MediaContext, mut rx: mpsc::Receiver<Clien
             };
             match media {
                 ClientMedia::RequestKeyframes => {
-                    let conn = conn.clone();
-                    tokio::spawn(async move { conn.request_keyframes_from_all_peers().await });
+                    let peers = conn.clone();
+                    tokio::spawn(async move { peers.request_keyframes_from_all_peers().await });
+                    // A (re)attached client needs the current layer demand.
+                    sync_layer_demand(&conn, &ctx.media_ws, true).await;
                 }
-                ClientMedia::EncodedVideo {
-                    ts_us,
-                    keyframe,
-                    data,
-                } => {
-                    if data.len() > crate::video_transport::MAX_VIDEO_FRAME_BYTES {
-                        continue;
-                    }
+                ClientMedia::EncodedVideo { ts_us, layer, data } => {
                     if !conn.has_peers().await {
                         continue;
                     }
-                    if let Err(e) = conn.send_video_frame_all(&data, ts_us / 1000).await {
-                        tracing::debug!("video send failed: {e}");
-                    }
-                    // A keyframe satisfies outstanding requests; otherwise ask
-                    // the WebCodecs encoder for one if any peer needs it.
-                    let pending = conn.consume_pending_keyframe_requests().await;
-                    if pending && !keyframe {
-                        ctx.media_ws.notify_keyframe_requested();
-                    }
+                    conn.send_video_frame_layer(layer, data.into(), ts_us / 1000).await;
+                    sync_layer_demand(&conn, &ctx.media_ws, false).await;
                 }
                 ClientMedia::RawVideo {
                     width,
                     height,
                     force_keyframe,
+                    layer,
                     ts_us,
                     rgba,
                 } => {
                     if !conn.has_peers().await {
                         continue;
                     }
-                    let force = force_keyframe || conn.consume_pending_keyframe_requests().await;
                     let codec = ctx.video_codec.clone();
                     let encoded = ctx
                         .video_handle
                         .spawn_blocking(move || {
-                            codec.encoder.blocking_lock().as_mut().and_then(|encoder| {
-                                encoder.encode(&rgba, width as u32, height as u32, force)
-                            })
+                            codec.encode_blocking(layer, &rgba, width as u32, height as u32, force_keyframe)
                         })
                         .await
                         .ok()
                         .flatten();
                     if let Some(encoded) = encoded {
-                        if let Err(e) = conn.send_video_frame_all(&encoded, ts_us / 1000).await {
-                            tracing::debug!("video send failed: {e}");
-                        }
+                        conn.send_video_frame_layer(layer, encoded.into(), ts_us / 1000).await;
                     }
+                    sync_layer_demand(&conn, &ctx.media_ws, false).await;
                 }
                 ClientMedia::Audio { .. } => {}
             }

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ref } from "vue";
-import { fitCaptureDimensions } from "~/utils/sendQuality";
+import { fitCaptureDimensions, type VideoProfile } from "~/utils/sendQuality";
 import { CAPTURE_PROCESSOR_NAME, captureWorkletSource, type CaptureFrameMessage } from "./captureWorklet";
 import {
   acquireMediaWs,
@@ -8,11 +8,12 @@ import {
   releaseMediaWs,
   sendAudioPacket,
   sendVideoPacket,
-  setKeyframeRequestHandler,
+  setLayerDemandHandler,
   videoBackpressured,
 } from "./mediaWs";
 import {
   DEFAULT_PROFILE,
+  LOW_PROFILE,
   baseProfile,
   effectiveProfile,
   refreshBaseProfile,
@@ -28,22 +29,33 @@ import {
   micLevelFromRms,
   resumeWithTimeout,
 } from "./shared";
-import { encodeRgbaFrame, H264_HEADER_BYTES, nowUs, writeAudioHeader, writeH264Header } from "./wsFraming";
+import {
+  encodeRgbaFrame,
+  H264_HEADER_BYTES,
+  nowUs,
+  writeAudioHeader,
+  writeH264Header,
+  type LayerDemand,
+  type VideoLayer,
+} from "./wsFraming";
 
 // Local capture → localhost media WebSocket (mediaWs.ts):
 // - Mic: an AudioWorklet packs 20 ms Int16 frames (resampled to 48 kHz when
 //   needed) and reports the RMS for the level meter; sent as 0x01.
-// - Camera: frames drawn to a canvas on a Web Worker timer (not rAF, which
-//   stops when the window is minimized/occluded), encoded to H.264 in the
-//   WebView with WebCodecs (0x02) on every platform that supports it, else
-//   uploaded as RGBA for Rust's OpenH264 encoder (0x03).
+// - Camera: two simulcast layers (High: call-size profile, Low: 320×180
+//   thumbnail), each captured only while Rust says some peer receives it
+//   (0x15). Frames are taken on a Web Worker timer (not rAF, which stops
+//   when the window is minimized/occluded), encoded to H.264 in the WebView
+//   with WebCodecs (0x02) on every platform that supports it, else uploaded
+//   as RGBA for Rust's OpenH264 encoders (0x03).
 // Nothing is drawn, encoded or sent while muted or alone in the call.
 
 export const encoding = ref(false);
 /** Mic level (0..1) from the capture worklet; null while no mic capture runs. */
 export const captureMicLevel = ref<number | null>(null);
 
-const KEYFRAME_INTERVAL_MS = 4000;
+// Safety net only: IDRs are otherwise produced on demand (0x15, reconnects).
+const KEYFRAME_INTERVAL_MS = 30_000;
 const MIC_LEVEL_INTERVAL_MS = 66;
 // A tick slightly early (timer jitter) still counts as a frame slot.
 const FRAME_INTERVAL_TOLERANCE = 0.85;
@@ -59,7 +71,6 @@ const WEB_ENCODER_CODECS = ["avc1.42E01F", "avc1.42001f"];
 let audioMuted = false;
 let videoMuted = false;
 let hasPeersOverride: boolean | null = null;
-let forceKeyframe = false;
 
 function hasPeers() {
   if (hasPeersOverride !== null) return hasPeersOverride;
@@ -73,19 +84,79 @@ export function setCaptureAudioMuted(muted: boolean) {
 
 export function setCaptureVideoMuted(muted: boolean) {
   // Resume with an IDR: receivers may have dropped their decoder meanwhile.
-  if (videoMuted && !muted) forceKeyframe = true;
+  if (videoMuted && !muted) forceKeyframes();
   videoMuted = muted;
 }
 
 export function setCaptureHasPeers(has: boolean) {
   const before = hasPeers();
   hasPeersOverride = has;
-  if (!before && has) forceKeyframe = true;
+  if (!before && has) forceKeyframes();
 }
 
-/** Make the next captured frame an IDR (0x14 from Rust, reconnects, …). */
-export function requestLocalKeyframe() {
-  forceKeyframe = true;
+// ── Simulcast layers ────────────────────────────────────────────────
+
+type Surface = OffscreenCanvas | HTMLCanvasElement;
+type Surface2D = OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D;
+
+interface LayerState {
+  readonly layer: VideoLayer;
+  /** Some peer receives this layer (0x15); nothing is captured otherwise. */
+  needed: boolean;
+  width: number;
+  height: number;
+  encoder: VideoEncoder | null;
+  encoderConfigKey: string;
+  surface: Surface | null;
+  surfaceCtx: Surface2D | null;
+  surfaceReadback: boolean;
+  lastCaptureTime: number;
+  lastKeyframeAt: number;
+  forceKeyframe: boolean;
+}
+
+function newLayer(layer: VideoLayer, { maxWidth, maxHeight }: VideoProfile, needed: boolean): LayerState {
+  return {
+    layer,
+    needed,
+    width: maxWidth,
+    height: maxHeight,
+    encoder: null,
+    encoderConfigKey: "",
+    surface: null,
+    surfaceCtx: null,
+    surfaceReadback: false,
+    lastCaptureTime: 0,
+    lastKeyframeAt: Number.NEGATIVE_INFINITY,
+    forceKeyframe: false,
+  };
+}
+
+// Until Rust reports a demand (it does on every attach), send High only.
+const high = newLayer("high", DEFAULT_PROFILE, true);
+const low = newLayer("low", LOW_PROFILE, false);
+const layers = [high, low] as const;
+
+function layerFps(state: LayerState) {
+  return state === high ? targetFps : LOW_PROFILE.fps;
+}
+
+function forceKeyframes() {
+  high.forceKeyframe = low.forceKeyframe = true;
+}
+
+function applyLayerDemand(demand: LayerDemand) {
+  const updates = [
+    [high, demand.needHigh, demand.highKeyframe],
+    [low, demand.needLow, demand.lowKeyframe],
+  ] as const;
+  for (const [state, need, keyframe] of updates) {
+    // A layer (re)starting must open with an IDR.
+    if (need && (!state.needed || keyframe)) state.forceKeyframe = true;
+    if (!need) closeLayerEncoder(state);
+    state.needed = need;
+  }
+  updateCaptureTimer();
 }
 
 // ── Capture state ───────────────────────────────────────────────────
@@ -97,18 +168,11 @@ let sourceNode: MediaStreamAudioSourceNode | null = null;
 let captureSinkNode: GainNode | null = null;
 let captureVideoEl: HTMLVideoElement | null = null;
 let captureTimer: CaptureTimer | null = null;
-let captureCanvas: OffscreenCanvas | HTMLCanvasElement | null = null;
-let captureCanvasCtx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null = null;
-let captureCanvasReadback = false;
 let activeCaptureStream: MediaStream | null = null;
 let unsubscribeWsOpen: (() => void) | null = null;
-let currentWidth = 640;
-let currentHeight = 360;
 let targetFps = DEFAULT_PROFILE.fps;
 let lastSourceWidth = 0;
 let lastSourceHeight = 0;
-let lastCaptureTime = 0;
-let lastKeyframeAt = Number.NEGATIVE_INFINITY;
 let micLevelPeak = 0;
 let micLevelAt = 0;
 let loggedTickError = false;
@@ -116,8 +180,15 @@ let loggedTickError = false;
 // path) or is just the placeholder created while WebCodecs encodes.
 let rustVideoEncoderSized = false;
 
-function frameIntervalMs() {
-  return 1000 / Math.max(1, targetFps);
+// Ticks at the fastest needed layer; each layer is gated by its own rate.
+// Stopped while no layer is needed.
+function captureIntervalMs() {
+  const fps = Math.max(high.needed ? targetFps : 0, low.needed ? LOW_PROFILE.fps : 0);
+  return fps > 0 ? 1000 / fps : 0;
+}
+
+function updateCaptureTimer() {
+  captureTimer?.setInterval(captureIntervalMs());
 }
 
 // ── Capture timer (Web Worker) ──────────────────────────────────────
@@ -175,7 +246,7 @@ function createCaptureTimer(onTick: () => void): CaptureTimer {
 
   return {
     setInterval(ms: number) {
-      const next = Math.max(10, Math.round(ms));
+      const next = ms > 0 ? Math.max(10, Math.round(ms)) : 0;
       if (next === intervalMs) return;
       intervalMs = next;
       if (worker) worker.postMessage(intervalMs);
@@ -190,33 +261,36 @@ function createCaptureTimer(onTick: () => void): CaptureTimer {
   };
 }
 
-// ── Capture surface ─────────────────────────────────────────────────
+// ── Capture surfaces ────────────────────────────────────────────────
 
-function ensureCaptureSurface(width: number, height: number, readback: boolean) {
+function layerSurface(state: LayerState, readback: boolean): Surface2D | null {
   // willReadFrequently keeps the canvas in CPU memory: right for the RGBA
   // path (getImageData every frame), wrong for WebCodecs (GPU → VideoFrame).
-  if (captureCanvas && captureCanvasReadback !== readback) clearCaptureSurface();
+  if (state.surface && state.surfaceReadback !== readback) clearLayerSurface(state);
+  const { width, height } = state;
   const options: CanvasRenderingContext2DSettings = { willReadFrequently: readback, alpha: false };
-  if (!captureCanvas) {
+  if (!state.surface) {
     if (typeof OffscreenCanvas !== "undefined") {
-      captureCanvas = new OffscreenCanvas(width, height);
-      captureCanvasCtx = captureCanvas.getContext("2d", options);
+      const canvas = new OffscreenCanvas(width, height);
+      state.surface = canvas;
+      state.surfaceCtx = canvas.getContext("2d", options);
     } else {
-      captureCanvas = document.createElement("canvas");
-      captureCanvas.width = width;
-      captureCanvas.height = height;
-      captureCanvasCtx = captureCanvas.getContext("2d", options);
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      state.surface = canvas;
+      state.surfaceCtx = canvas.getContext("2d", options);
     }
-    captureCanvasReadback = readback;
+    state.surfaceReadback = readback;
   }
-  if (captureCanvas.width !== width) captureCanvas.width = width;
-  if (captureCanvas.height !== height) captureCanvas.height = height;
-  return captureCanvasCtx;
+  if (state.surface.width !== width) state.surface.width = width;
+  if (state.surface.height !== height) state.surface.height = height;
+  return state.surfaceCtx;
 }
 
-function clearCaptureSurface() {
-  captureCanvas = null;
-  captureCanvasCtx = null;
+function clearLayerSurface(state: LayerState) {
+  state.surface = null;
+  state.surfaceCtx = null;
 }
 
 function drawContainedVideoFrame(
@@ -253,9 +327,8 @@ function drawContainedVideoFrame(
 
 // Probed once per app session (support doesn't change at runtime).
 let webEncoderCodecProbe: Promise<string | null> | null = null;
-let webEncoder: VideoEncoder | null = null;
+// This call's WebCodecs codec; null while capture uses the RGBA path.
 let webEncoderCodec: string | null = null;
-let webEncoderConfigKey = "";
 // Failed at runtime in this call: fall back to RGBA until the next call.
 let webEncoderFailed = false;
 
@@ -287,91 +360,101 @@ async function webEncoderUsable() {
   return !webEncoderFailed && (await probeWebEncoderCodec()) !== null;
 }
 
-function webEncoderConfig(codec: string): VideoEncoderConfig {
+function usingWebEncoder() {
+  return webEncoderCodec !== null && !webEncoderFailed;
+}
+
+function layerEncoderConfig(state: LayerState, codec: string): VideoEncoderConfig {
   return {
     codec,
-    width: currentWidth,
-    height: currentHeight,
-    bitrate: effectiveProfile().bitrateBps,
-    framerate: targetFps,
+    width: state.width,
+    height: state.height,
+    bitrate: state === high ? effectiveProfile().bitrateBps : LOW_PROFILE.bitrateBps,
+    framerate: layerFps(state),
     latencyMode: "realtime",
     avc: { format: "annexb" },
   };
 }
 
-function onEncodedChunk(encoder: VideoEncoder, chunk: EncodedVideoChunk) {
-  if (encoder !== webEncoder) return;
+// The layer's WebCodecs encoder: created on first use (a layer nobody
+// receives has none) and reconfigured to follow size/profile changes before
+// the next frame. Null on the RGBA path.
+function layerEncoder(state: LayerState): VideoEncoder | null {
+  const codec = webEncoderCodec;
+  if (!codec || webEncoderFailed) return null;
+  if (state.encoder?.state === "closed") closeLayerEncoder(state);
+  const config = layerEncoderConfig(state, codec);
+  const key = JSON.stringify(config);
+  if (state.encoder && key === state.encoderConfigKey) return state.encoder;
+  try {
+    if (!state.encoder) {
+      const encoder: VideoEncoder = new VideoEncoder({
+        output: (chunk) => onEncodedChunk(state, encoder, chunk),
+        error: (e) => onWebEncoderError(state, encoder, e),
+      });
+      state.encoder = encoder;
+    }
+    state.encoder.configure(config);
+    state.encoderConfigKey = key;
+    state.forceKeyframe = true;
+    return state.encoder;
+  } catch (e) {
+    console.warn(`[transport] WebCodecs ${state.layer} encoder unavailable; falling back to RGBA uploads`, e);
+    failWebEncoders();
+    return null;
+  }
+}
+
+function onEncodedChunk(state: LayerState, encoder: VideoEncoder, chunk: EncodedVideoChunk) {
+  if (encoder !== state.encoder) return;
   const keyframe = chunk.type === "key";
   const packet = new Uint8Array(H264_HEADER_BYTES + chunk.byteLength);
   // chunk.timestamp is the VideoFrame timestamp: monotonic µs.
-  writeH264Header(packet, chunk.timestamp, keyframe);
+  writeH264Header(packet, chunk.timestamp, keyframe, state.layer);
   chunk.copyTo(packet.subarray(H264_HEADER_BYTES));
   if (!sendVideoPacket(packet.buffer, keyframe)) {
-    // A dropped delta breaks every receiver's reference chain.
-    forceKeyframe = true;
+    // A dropped delta breaks this layer's receivers' reference chain.
+    state.forceKeyframe = true;
     return;
   }
-  if (keyframe) lastKeyframeAt = performance.now();
+  if (keyframe) state.lastKeyframeAt = performance.now();
 }
 
-function onWebEncoderError(encoder: VideoEncoder, error: DOMException) {
-  if (encoder !== webEncoder) return;
-  console.warn("[transport] WebCodecs encoder failed; falling back to RGBA uploads", error);
+function onWebEncoderError(state: LayerState, encoder: VideoEncoder, error: DOMException) {
+  if (encoder !== state.encoder) return;
+  console.warn(`[transport] WebCodecs ${state.layer} encoder failed; falling back to RGBA uploads`, error);
+  failWebEncoders();
+}
+
+function failWebEncoders() {
   webEncoderFailed = true;
-  closeWebEncoder();
-  forceKeyframe = true;
+  for (const state of layers) closeLayerEncoder(state);
+  forceKeyframes();
   void ensureRustVideoEncoder();
 }
 
-async function setupWebEncoder(token: number): Promise<boolean> {
-  if (webEncoder) return true;
-  if (webEncoderFailed) return false;
-  const codec = await probeWebEncoderCodec();
-  // Capture was torn down meanwhile — don't install an orphan encoder.
-  if (token !== currentCaptureRun() || !codec) return false;
-  try {
-    const config = webEncoderConfig(codec);
-    const encoder: VideoEncoder = new VideoEncoder({
-      output: (chunk) => onEncodedChunk(encoder, chunk),
-      error: (e) => onWebEncoderError(encoder, e),
-    });
-    webEncoder = encoder;
-    encoder.configure(config);
-    webEncoderCodec = codec;
-    webEncoderConfigKey = JSON.stringify(config);
-    forceKeyframe = true;
-    return true;
-  } catch (e) {
-    console.warn("[transport] WebCodecs encoder unavailable", e);
-    closeWebEncoder();
-    webEncoderFailed = true;
-    return false;
-  }
-}
-
-// Follows capture size and profile changes (applied before the next frame).
-function reconfigureWebEncoder() {
-  if (!webEncoder || webEncoder.state !== "configured" || !webEncoderCodec) return;
-  const config = webEncoderConfig(webEncoderCodec);
-  const key = JSON.stringify(config);
-  if (key === webEncoderConfigKey) return;
-  try {
-    webEncoder.configure(config);
-    webEncoderConfigKey = key;
-    forceKeyframe = true;
-  } catch (e) {
-    console.warn("[transport] WebCodecs encoder reconfigure failed", e);
-  }
-}
-
-function closeWebEncoder() {
-  const encoder = webEncoder;
-  webEncoder = null;
-  webEncoderCodec = null;
-  webEncoderConfigKey = "";
+function closeLayerEncoder(state: LayerState) {
+  const encoder = state.encoder;
+  state.encoder = null;
+  state.encoderConfigKey = "";
   if (encoder && encoder.state !== "closed") {
     try { encoder.close(); } catch {}
   }
+}
+
+// Cap the High RGBA upload path (no WebCodecs) to 640x360@12fps (~11 MB/s)
+// so raw frames don't flood the localhost WebSocket at 720p@24fps (~88 MB/s).
+const RGBA_HIGH_CAP = { maxWidth: 640, maxHeight: 360, fps: 12, bitrateBps: 400_000 };
+
+function activeHighProfile(): VideoProfile {
+  const p = effectiveProfile();
+  if (usingWebEncoder()) return p;
+  return {
+    bitrateBps: Math.min(p.bitrateBps, RGBA_HIGH_CAP.bitrateBps),
+    fps: Math.min(p.fps, RGBA_HIGH_CAP.fps),
+    maxWidth: Math.min(p.maxWidth, RGBA_HIGH_CAP.maxWidth),
+    maxHeight: Math.min(p.maxHeight, RGBA_HIGH_CAP.maxHeight),
+  };
 }
 
 // The RGBA path needs Rust's encoder at the real size and rate (initCodecs
@@ -379,11 +462,19 @@ function closeWebEncoder() {
 async function ensureRustVideoEncoder() {
   if (rustVideoEncoderSized) return;
   rustVideoEncoderSized = true;
+  const cap = activeHighProfile();
+  const { width, height } = lastSourceWidth > 0
+    ? fitCaptureDimensions(lastSourceWidth, lastSourceHeight, cap)
+    : resolveCaptureDimensions(activeCaptureStream, cap);
+  high.width = width;
+  high.height = height;
+  targetFps = cap.fps;
+  updateCaptureTimer();
   await invoke("reinit_video_encoder_with_config", {
-    width: currentWidth,
-    height: currentHeight,
-    bitrateBps: baseProfile.bitrateBps,
-    fps: baseProfile.fps,
+    width: high.width,
+    height: high.height,
+    bitrateBps: Math.min(baseProfile.bitrateBps, RGBA_HIGH_CAP.bitrateBps),
+    fps: Math.min(baseProfile.fps, RGBA_HIGH_CAP.fps),
   }).catch((e) => {
     rustVideoEncoderSized = false;
     console.warn("[transport] reinit_video_encoder_with_config failed:", e);
@@ -393,17 +484,24 @@ async function ensureRustVideoEncoder() {
 // ── Capture loop ────────────────────────────────────────────────────
 
 async function setCaptureDimensions(width: number, height: number) {
-  if (width === currentWidth && height === currentHeight) return;
-  currentWidth = width;
-  currentHeight = height;
-  forceKeyframe = true;
+  if (width === high.width && height === high.height) return;
+  high.width = width;
+  high.height = height;
+  high.forceKeyframe = true;
   // WebCodecs reconfigures on the next frame; a placeholder Rust encoder is
   // sized when (if ever) the RGBA path needs it.
-  if (webEncoder || !rustVideoEncoderSized) return;
+  if (usingWebEncoder() || !rustVideoEncoderSized) return;
   // Keeps the encoder's bitrate/fps profile; only the resolution changes.
   await invoke("reinit_video_encoder", { width, height }).catch((e) => {
     console.warn("[transport] reinit_video_encoder failed:", e);
   });
+}
+
+function setLowDimensions({ width, height }: { width: number; height: number }) {
+  if (width === low.width && height === low.height) return;
+  low.width = width;
+  low.height = height;
+  low.forceKeyframe = true;
 }
 
 // The camera's real frame size can change mid-call (Android rotation,
@@ -415,8 +513,59 @@ function trackSourceDimensions(videoEl: HTMLVideoElement) {
   if (sourceWidth === lastSourceWidth && sourceHeight === lastSourceHeight) return;
   lastSourceWidth = sourceWidth;
   lastSourceHeight = sourceHeight;
-  const { width, height } = fitCaptureDimensions(sourceWidth, sourceHeight, effectiveProfile());
+  const { width, height } = fitCaptureDimensions(sourceWidth, sourceHeight, activeHighProfile());
   void setCaptureDimensions(width, height);
+  setLowDimensions(fitCaptureDimensions(sourceWidth, sourceHeight, LOW_PROFILE));
+}
+
+// Straight from the <video> when the layer runs at the source size (no
+// blit), else scaled through the layer's canvas.
+function layerVideoFrame(state: LayerState, videoEl: HTMLVideoElement, tsUs: number): VideoFrame | null {
+  if (state.width === videoEl.videoWidth && state.height === videoEl.videoHeight) {
+    try {
+      const frame = new VideoFrame(videoEl, { timestamp: tsUs });
+      // Rotation metadata (some mobile cameras) isn't honored by every
+      // encoder: let the canvas apply it instead.
+      const rotated = !!(frame as VideoFrame & { rotation?: number }).rotation;
+      if (!rotated && frame.displayWidth === state.width && frame.displayHeight === state.height) return frame;
+      frame.close();
+    } catch {
+      // Not ready as a frame source yet: draw instead.
+    }
+  }
+  const ctx = layerSurface(state, false);
+  if (!ctx || !state.surface || !drawContainedVideoFrame(ctx, videoEl, state.width, state.height)) return null;
+  return new VideoFrame(state.surface, { timestamp: tsUs });
+}
+
+function captureLayer(state: LayerState, videoEl: HTMLVideoElement, now: number, tsUs: number) {
+  const encoder = layerEncoder(state);
+  // One frame in flight: skip rather than queue behind a slow encoder.
+  if (encoder && encoder.encodeQueueSize > 1) return;
+  const keyframe = state.forceKeyframe || now - state.lastKeyframeAt >= KEYFRAME_INTERVAL_MS;
+  if (encoder) {
+    const frame = layerVideoFrame(state, videoEl, tsUs);
+    if (!frame) return;
+    state.lastCaptureTime = now;
+    try {
+      encoder.encode(frame, { keyFrame: keyframe });
+    } finally {
+      frame.close();
+    }
+  } else {
+    if (!rustVideoEncoderSized) void ensureRustVideoEncoder();
+    const { width, height } = state;
+    const ctx = layerSurface(state, true);
+    if (!ctx || !drawContainedVideoFrame(ctx, videoEl, width, height)) return;
+    state.lastCaptureTime = now;
+    const { data } = ctx.getImageData(0, 0, width, height);
+    // Dropped before encoding: no chain broken, keep any keyframe request.
+    if (!sendVideoPacket(encodeRgbaFrame(width, height, keyframe, tsUs, data, state.layer), keyframe)) return;
+  }
+  if (keyframe) {
+    state.forceKeyframe = false;
+    state.lastKeyframeAt = now;
+  }
 }
 
 function captureTick(token: number) {
@@ -427,39 +576,15 @@ function captureTick(token: number) {
   if (videoMuted || !hasPeers()) return;
   // Socket down or backlogged: a new frame would only add latency.
   if (videoBackpressured()) return;
-  const now = performance.now();
-  if (now - lastCaptureTime < frameIntervalMs() * FRAME_INTERVAL_TOLERANCE) return;
   if (videoEl.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
-  const encoder = webEncoder && webEncoder.state === "configured" ? webEncoder : null;
-  // One frame in flight: skip rather than queue behind a slow encoder.
-  if (encoder && encoder.encodeQueueSize > 1) return;
-
+  const now = performance.now();
   trackSourceDimensions(videoEl);
-  if (encoder) reconfigureWebEncoder();
-  const width = currentWidth;
-  const height = currentHeight;
-  const ctx = ensureCaptureSurface(width, height, !encoder);
-  if (!ctx || !captureCanvas || !drawContainedVideoFrame(ctx, videoEl, width, height)) return;
-  lastCaptureTime = now;
-
-  const keyframe = forceKeyframe || now - lastKeyframeAt >= KEYFRAME_INTERVAL_MS;
   const tsUs = Math.round(now * 1000);
-  if (encoder) {
-    const frame = new VideoFrame(captureCanvas, { timestamp: tsUs });
-    try {
-      encoder.encode(frame, { keyFrame: keyframe });
-    } finally {
-      frame.close();
+  for (const state of layers) {
+    const intervalMs = 1000 / Math.max(1, layerFps(state));
+    if (state.needed && now - state.lastCaptureTime >= intervalMs * FRAME_INTERVAL_TOLERANCE) {
+      captureLayer(state, videoEl, now, tsUs);
     }
-  } else {
-    if (!rustVideoEncoderSized) void ensureRustVideoEncoder();
-    const { data } = ctx.getImageData(0, 0, width, height);
-    // Dropped before encoding: no chain broken, keep any keyframe request.
-    if (!sendVideoPacket(encodeRgbaFrame(width, height, keyframe, tsUs, data), keyframe)) return;
-  }
-  if (keyframe) {
-    forceKeyframe = false;
-    lastKeyframeAt = now;
   }
 }
 
@@ -483,8 +608,9 @@ function onCaptureFrame(token: number, message: CaptureFrameMessage) {
 export async function initCodecs(stream?: MediaStream | null) {
   refreshBaseProfile(); // settings may have changed since the last call
   const { width, height } = resolveCaptureDimensions(stream);
-  currentWidth = width;
-  currentHeight = height;
+  high.width = width;
+  high.height = height;
+  setLowDimensions(resolveCaptureDimensions(stream, LOW_PROFILE));
   targetFps = effectiveProfile().fps;
   const hasVideo = (stream?.getVideoTracks().length ?? 0) > 0;
   // WebCodecs will encode (or there's no camera): Rust only needs its Opus
@@ -515,14 +641,10 @@ export async function startSending(stream: MediaStream) {
   activeCaptureStream = stream;
   const token = currentCaptureRun();
 
-  setKeyframeRequestHandler(() => {
-    forceKeyframe = true;
-  });
+  setLayerDemandHandler(applyLayerDemand);
   // Frames sent while the socket was down never arrived: restart the
   // receivers' chains with an IDR.
-  unsubscribeWsOpen = onMediaWsOpen(() => {
-    forceKeyframe = true;
-  });
+  unsubscribeWsOpen = onMediaWsOpen(forceKeyframes);
   acquireMediaWs("encode");
 
   try {
@@ -604,10 +726,12 @@ async function startSendingInner(stream: MediaStream, token: number) {
     videoEl.style.cssText = "position:fixed;left:-9999px;top:-9999px;width:640px;height:360px;pointer-events:none;z-index:-1";
     document.body.appendChild(videoEl);
 
-    if (!(await setupWebEncoder(token))) {
-      ensureCaptureRun(token);
-      await ensureRustVideoEncoder();
-    }
+    // Encoders are created per layer on first use (captureLayer).
+    const codec = webEncoderFailed ? null : await probeWebEncoderCodec();
+    ensureCaptureRun(token);
+    webEncoderCodec = codec;
+    forceKeyframes();
+    if (!codec) await ensureRustVideoEncoder();
     ensureCaptureRun(token);
 
     captureTimer = createCaptureTimer(() => {
@@ -620,7 +744,7 @@ async function startSendingInner(stream: MediaStream, token: number) {
         }
       }
     });
-    captureTimer.setInterval(frameIntervalMs());
+    updateCaptureTimer();
 
     videoEl.play().catch((error) => {
       console.warn("[transport] Failed to start capture video element.", error);
@@ -631,25 +755,25 @@ async function startSendingInner(stream: MediaStream, token: number) {
 // Point capture (and the encoder, when the base profile changed) at
 // base profile + controller level.
 export async function applyCaptureProfile({ rebuildEncoder }: { rebuildEncoder: boolean }) {
-  const profile = effectiveProfile();
+  const profile = activeHighProfile();
   targetFps = profile.fps;
-  captureTimer?.setInterval(frameIntervalMs());
+  updateCaptureTimer();
   const { width, height } = lastSourceWidth > 0
     ? fitCaptureDimensions(lastSourceWidth, lastSourceHeight, profile)
     : resolveCaptureDimensions(activeCaptureStream, profile);
   // WebCodecs picks up size, bitrate and fps on the next frame.
-  if (!rebuildEncoder || webEncoder || !rustVideoEncoderSized) {
+  if (!rebuildEncoder || usingWebEncoder() || !rustVideoEncoderSized) {
     await setCaptureDimensions(width, height);
     return;
   }
-  currentWidth = width;
-  currentHeight = height;
-  forceKeyframe = true;
+  high.width = width;
+  high.height = height;
+  high.forceKeyframe = true;
   await invoke("reinit_video_encoder_with_config", {
     width,
     height,
-    bitrateBps: baseProfile.bitrateBps,
-    fps: baseProfile.fps,
+    bitrateBps: Math.min(baseProfile.bitrateBps, RGBA_HIGH_CAP.bitrateBps),
+    fps: Math.min(baseProfile.fps, RGBA_HIGH_CAP.fps),
   }).catch((e) => {
     console.warn("[transport] reinit_video_encoder_with_config failed:", e);
   });
@@ -658,10 +782,20 @@ export async function applyCaptureProfile({ rebuildEncoder }: { rebuildEncoder: 
 export function teardownCapture() {
   bumpCaptureRun();
   encoding.value = false;
-  closeWebEncoder();
+  setLayerDemandHandler(null);
+  for (const state of layers) {
+    closeLayerEncoder(state);
+    clearLayerSurface(state);
+    state.lastCaptureTime = 0;
+    state.lastKeyframeAt = Number.NEGATIVE_INFINITY;
+    state.forceKeyframe = false;
+  }
+  // Defaults until the next handler registration replays the demand.
+  high.needed = true;
+  low.needed = false;
+  webEncoderCodec = null;
   captureTimer?.stop();
   captureTimer = null;
-  setKeyframeRequestHandler(null);
   unsubscribeWsOpen?.();
   unsubscribeWsOpen = null;
   releaseMediaWs("encode");
@@ -691,13 +825,9 @@ export function teardownCapture() {
     captureVideoEl.remove();
     captureVideoEl = null;
   }
-  clearCaptureSurface();
   captureMicLevel.value = null;
   lastSourceWidth = 0;
   lastSourceHeight = 0;
-  lastCaptureTime = 0;
-  lastKeyframeAt = Number.NEGATIVE_INFINITY;
-  forceKeyframe = false;
   loggedTickError = false;
 }
 

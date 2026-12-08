@@ -26,8 +26,18 @@ class MainActivity : TauriActivity() {
     webView.addJavascriptInterface(b, "__NAFAQ_ANDROID__")
   }
 
+  override fun onResume() {
+    super.onResume()
+    // The user is back in the app: drop stale message notifications. The incoming-call
+    // notification is cancelled from JS (accept / decline / cancel), not here, so opening
+    // the app to answer doesn't dismiss it early.
+    bridge?.clearMessageNotifications()
+  }
+
   override fun onDestroy() {
-    // Never leak the foreground service / MODE_IN_COMMUNICATION if the activity goes away.
+    // Never leak the call service / MODE_IN_COMMUNICATION if the activity goes away.
+    // BackgroundNodeService is left running on purpose: it only stops via its Stop action
+    // or the JS bridge.
     bridge?.stopCallMode()
     bridge = null
     super.onDestroy()

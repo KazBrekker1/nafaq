@@ -15,12 +15,13 @@ use crate::events::EventBus;
 use crate::messages::{
     AudioDatagram, AudioPacket, ControlAction, DmMessage, Event, PeerConnectionKind,
     VideoLayerRequest, VideoPacket, MAX_CHAT_FRAME_BYTES, MAX_CONTROL_FRAME_BYTES,
-    MAX_DM_FRAME_BYTES, STREAM_CHAT, STREAM_CONTROL, STREAM_DM, STREAM_VIDEO,
+    MAX_DM_FRAME_BYTES, STREAM_CHAT, STREAM_CONTROL, STREAM_DM, STREAM_VIDEO, STREAM_VIDEO_GOP,
 };
+use crate::quality::{self, KeyframeGate, LayerDemand, VideoLayer};
 use crate::storage::Storage;
 use crate::video_transport::{
-    decode_video_frame, PeerVideoWriter, PendingVideoFrame, ReceivedVideoFrame, VideoReorderBuffer,
-    MAX_VIDEO_FRAME_BYTES, VIDEO_FRAME_HEADER_LEN, VIDEO_FRAME_READ_TIMEOUT,
+    decode_video_frame, read_gop_frame, PeerVideoWriter, PendingVideoFrame, ReceivedVideoFrame,
+    VideoReorderBuffer, MAX_VIDEO_FRAME_BYTES, VIDEO_FRAME_HEADER_LEN, VIDEO_FRAME_READ_TIMEOUT,
 };
 
 mod dm;
@@ -420,6 +421,12 @@ struct PeerConnection {
     video_writer: PeerVideoWriter,
     /// Requested video layer: 0=High, 1=Low, 2=None
     requested_video_layer: Arc<AtomicU8>,
+    /// This peer's own congestion level (`quality::SendQualityController`).
+    congestion_level: AtomicU8,
+    /// Layer it actually receives (`quality::effective_layer`), same codes.
+    effective_layer: AtomicU8,
+    /// It needs a keyframe of its layer (lost frame, new connection, layer
+    /// switch); folded into the global `KeyframeGate`.
     pending_keyframe: Arc<AtomicBool>,
     last_activity_ms: Arc<AtomicU64>,
     connection_status: PeerConnectionKind,
@@ -433,6 +440,35 @@ struct PeerConnection {
     /// Outbound audio datagram sequence counter. Lives on the peer entry so
     /// the audio hot path never needs a separate map lock.
     audio_sequence: Arc<AtomicU16>,
+}
+
+impl PeerConnection {
+    /// Liveness hasn't flagged it as silent (Suspect/Reconnecting).
+    fn is_reachable(&self) -> bool {
+        matches!(
+            self.connection_status,
+            PeerConnectionKind::Connected | PeerConnectionKind::Connecting
+        )
+    }
+
+    fn layer(&self) -> Option<VideoLayer> {
+        quality::layer_from_code(self.effective_layer.load(Ordering::Relaxed))
+    }
+
+    /// Recomputes the effective layer; on a change the next frame it gets
+    /// must be an IDR of the new layer.
+    fn refresh_layer(&self) -> Option<VideoLayer> {
+        let layer = quality::effective_layer(
+            self.requested_video_layer.load(Ordering::Relaxed),
+            self.congestion_level.load(Ordering::Relaxed),
+        );
+        let code = quality::layer_code(layer);
+        if self.effective_layer.swap(code, Ordering::Relaxed) != code {
+            self.video_writer.mark_gap();
+            self.pending_keyframe.store(layer.is_some(), Ordering::Relaxed);
+        }
+        layer
+    }
 }
 
 struct ConnectingReservation {
@@ -710,6 +746,8 @@ pub struct ConnectionManager {
     allow_private_announce_ips: bool,
     /// Peers whose outbox is being flushed right now.
     outbox_flushing: Arc<StdMutex<HashSet<String>>>,
+    /// Per-layer IDR requests, coalesced across peers.
+    keyframe_gate: Arc<StdMutex<KeyframeGate>>,
 }
 
 impl std::fmt::Debug for ConnectionManager {
@@ -754,6 +792,7 @@ impl ConnectionManager {
             mesh_dial_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_MESH_DIALS)),
             allow_private_announce_ips: cfg!(test),
             outbox_flushing: Arc::new(StdMutex::new(HashSet::new())),
+            keyframe_gate: Arc::new(StdMutex::new(KeyframeGate::default())),
         }
     }
 
@@ -1150,12 +1189,14 @@ impl ConnectionManager {
         self.active_call_secret().is_some() || self.peer_count().await > 0
     }
 
+    /// High-layer profile for the call size: (bitrate_bps, fps, max_width,
+    /// max_height). Peers that can't take it get the fixed Low layer
+    /// (`quality::LOW_LAYER_PROFILE`) instead of everyone being scaled down.
     pub fn quality_profile_for_peers(count: usize) -> (u32, u32, u32, u32) {
-        // Returns (bitrate_bps, fps, max_width, max_height)
         match count {
-            0..=2 => (400_000, 12, 640, 360),
-            3 => (250_000, 10, 480, 270),
-            _ => (150_000, 8, 320, 180),
+            0..=2 => (850_000, 24, 1280, 720),
+            3 => (700_000, 20, 960, 540),
+            _ => (600_000, 20, 960, 540),
         }
     }
 
@@ -1391,7 +1432,8 @@ impl ConnectionManager {
             }
         };
 
-        let pending_keyframe = Arc::new(AtomicBool::new(false));
+        // A new connection has no reference chain yet.
+        let pending_keyframe = Arc::new(AtomicBool::new(true));
         let peer_conn = PeerConnection {
             connection: connection.clone(),
             direction,
@@ -1399,6 +1441,8 @@ impl ConnectionManager {
             control_send: Arc::new(Mutex::new(Some(control_send))),
             video_writer: PeerVideoWriter::new(pending_keyframe.clone()),
             requested_video_layer: Arc::new(AtomicU8::new(0)),
+            congestion_level: AtomicU8::new(0),
+            effective_layer: AtomicU8::new(0),
             pending_keyframe,
             last_activity_ms: Arc::new(AtomicU64::new(Self::current_timestamp_ms())),
             connection_status: PeerConnectionKind::Connected,
@@ -1469,6 +1513,12 @@ impl ConnectionManager {
         Self::emit_quality_profile_if_changed(old_count, new_count, &self.event_tx);
 
         self.spawn_stream_receivers(peer_id.clone(), connection, direction, last_activity_ms, pre_auth);
+
+        let capabilities = ControlAction::Capabilities {
+            gop_video: true,
+            simulcast: true,
+        };
+        let _ = self.send_control(&peer_id, &capabilities).await;
 
         if let Some(announce_self) = self.latest_self_announce_action().await {
             let _ = self.send_control(&peer_id, &announce_self).await;
@@ -1849,7 +1899,7 @@ impl ConnectionManager {
     }
 
     /// Reads one peer-opened uni stream of a call connection: one video
-    /// frame per stream (no other uni-stream types are in use).
+    /// frame (`STREAM_VIDEO`) or a run of them (`STREAM_VIDEO_GOP`).
     async fn handle_uni_stream(
         &self,
         mut recv: RecvStream,
@@ -1858,7 +1908,7 @@ impl ConnectionManager {
         last_activity_ms: &AtomicU64,
     ) {
         let mut type_buf = [0u8; 1];
-        // Bounded like the frame body below: a stream that never sends its
+        // Bounded like the frame bodies below: a stream that never sends its
         // type byte must not pin this task.
         match tokio::time::timeout(VIDEO_FRAME_READ_TIMEOUT, recv.read_exact(&mut type_buf)).await {
             Ok(Ok(())) => {}
@@ -1867,31 +1917,65 @@ impl ConnectionManager {
                 return;
             }
         }
-        if type_buf[0] != STREAM_VIDEO {
-            let _ = recv.stop(0u32.into());
-            return;
+        // A read error means the sender abandoned the stream (reset) — the
+        // reorder buffer handles the hole. Every read is bounded in size and
+        // time, so a peer can't pin memory with stalled streams.
+        match type_buf[0] {
+            STREAM_VIDEO => {
+                let read = tokio::time::timeout(
+                    VIDEO_FRAME_READ_TIMEOUT,
+                    recv.read_to_end(MAX_VIDEO_FRAME_BYTES + VIDEO_FRAME_HEADER_LEN),
+                )
+                .await;
+                match read {
+                    Ok(Ok(body)) => {
+                        self.deliver_video_frame(peer_id, body, video_state, last_activity_ms)
+                            .await
+                    }
+                    _ => {
+                        let _ = recv.stop(0u32.into());
+                    }
+                }
+            }
+            STREAM_VIDEO_GOP => loop {
+                match tokio::time::timeout(VIDEO_FRAME_READ_TIMEOUT, read_gop_frame(&mut recv)).await {
+                    Ok(Ok(Some(body))) => {
+                        self.deliver_video_frame(peer_id, body, video_state, last_activity_ms)
+                            .await
+                    }
+                    Ok(Ok(None)) => break,
+                    _ => {
+                        let _ = recv.stop(0u32.into());
+                        break;
+                    }
+                }
+            },
+            _ => {
+                let _ = recv.stop(0u32.into());
+            }
         }
-        // One frame per stream. A read error means the sender abandoned
-        // it (reset) — the reorder buffer handles the hole. Bounded in
-        // size and time, so a peer can't pin memory with stalled streams.
-        let read = tokio::time::timeout(
-            VIDEO_FRAME_READ_TIMEOUT,
-            recv.read_to_end(MAX_VIDEO_FRAME_BYTES + VIDEO_FRAME_HEADER_LEN),
-        )
-        .await;
-        let Ok(Ok(body)) = read else {
-            let _ = recv.stop(0u32.into());
-            return;
-        };
+    }
+
+    /// Feeds one received frame body (`[seq][timestamp_ms][payload]`)
+    /// through the connection's reorder buffer to the media pipeline.
+    async fn deliver_video_frame(
+        &self,
+        peer_id: &str,
+        mut body: Vec<u8>,
+        video_state: &StdMutex<VideoReceiveState>,
+        last_activity_ms: &AtomicU64,
+    ) {
         let Some((seq, timestamp_ms, payload)) = decode_video_frame(&body) else {
             return;
         };
         mark_active(last_activity_ms);
+        let is_keyframe = is_keyframe(payload);
+        body.drain(..VIDEO_FRAME_HEADER_LEN);
         let frame = ReceivedVideoFrame {
             seq,
             timestamp_ms,
-            is_keyframe: is_keyframe(payload),
-            payload: payload.to_vec(),
+            is_keyframe,
+            payload: body,
         };
         let now = std::time::Instant::now();
         let (ready, request_keyframe) = {
@@ -1960,6 +2044,12 @@ impl ConnectionManager {
                     STREAM_CONTROL => {
                         mark_active(last_activity_ms);
                         if let Ok(action) = serde_json::from_slice::<ControlAction>(&data) {
+                            if let ControlAction::Capabilities { gop_video, .. } = action {
+                                if gop_video {
+                                    self.enable_peer_gop_video(peer_id).await;
+                                }
+                                continue;
+                            }
                             if matches!(
                                 action,
                                 ControlAction::Heartbeat | ControlAction::CallAuth { .. }
@@ -2044,61 +2134,103 @@ impl ConnectionManager {
         }
     }
 
-    pub async fn send_video_frame_all(&self, data: &[u8], timestamp: u64) -> Result<()> {
-        if data.len() > MAX_VIDEO_FRAME_BYTES {
-            // Receivers refuse it anyway; treat it as a lost frame so every
-            // peer waits for (and we produce) the next keyframe.
+    /// Sends one encoded frame of `layer` to every reachable peer whose
+    /// effective layer it is. Peers getting no video at all are marked so
+    /// that their next frame is a keyframe; peers on the other layer are
+    /// untouched.
+    pub async fn send_video_frame_layer(&self, layer: VideoLayer, data: Bytes, timestamp: u64) {
+        let oversized = data.len() > MAX_VIDEO_FRAME_BYTES;
+        if oversized {
+            // Receivers refuse it anyway; treat it as lost so this layer's
+            // peers wait for (and we produce) the next keyframe.
             tracing::warn!("Dropping oversized video frame ({} bytes)", data.len());
-            let peers = self.peers.lock().await;
-            for peer in peers.values() {
-                peer.video_writer.mark_gap();
-                peer.pending_keyframe.store(true, Ordering::Relaxed);
-            }
-            return Ok(());
         }
-        let (active, skipped): (Vec<PeerVideoWriter>, Vec<PeerVideoWriter>) = {
-            let peers_guard = self.peers.lock().await;
-            let mut active = Vec::with_capacity(peers_guard.len());
-            let mut skipped = Vec::new();
-            for peer in peers_guard.values() {
-                // Skip peers the liveness ticker has flagged as silent
-                // (Suspect/Reconnecting) — their connection may be dead — and
-                // peers that asked us to stop (VideoQualityRequest{None}).
-                let reachable = matches!(
-                    peer.connection_status,
-                    PeerConnectionKind::Connected | PeerConnectionKind::Connecting
-                );
-                let wanted = peer.requested_video_layer.load(Ordering::Relaxed)
-                    != VideoLayerRequest::None.to_u8();
-                if reachable && wanted {
-                    active.push(peer.video_writer.clone());
-                } else {
-                    skipped.push(peer.video_writer.clone());
+        let keyframe = is_keyframe(&data);
+        let targets: Vec<PeerVideoWriter> = {
+            let peers = self.peers.lock().await;
+            let mut targets = Vec::with_capacity(peers.len());
+            for peer in peers.values() {
+                let peer_layer = peer.layer();
+                if !peer.is_reachable() || peer_layer.is_none() {
+                    peer.video_writer.mark_gap();
+                } else if peer_layer == Some(layer) {
+                    if oversized {
+                        peer.video_writer.mark_gap();
+                        peer.pending_keyframe.store(true, Ordering::Relaxed);
+                    } else {
+                        if keyframe {
+                            peer.pending_keyframe.store(false, Ordering::Relaxed);
+                        }
+                        targets.push(peer.video_writer.clone());
+                    }
                 }
             }
-            (active, skipped)
+            targets
         };
-
-        // A skipped peer misses this frame, so whatever it gets next must be
-        // a keyframe or it would decode garbage until the periodic IDR.
-        for writer in skipped {
-            writer.mark_gap();
-        }
-        if active.is_empty() {
+        if targets.is_empty() {
             crate::media_stats::bump(&crate::media_stats::STATS.video_tx_no_target);
-            return Ok(());
+            return;
         }
         crate::media_stats::bump(&crate::media_stats::STATS.video_tx);
+        let now = std::time::Instant::now();
+        if keyframe {
+            self.lock_keyframe_gate().keyframe_sent(layer, now);
+        }
         let frame = PendingVideoFrame {
             timestamp_ms: timestamp,
-            payload: Arc::new(data.to_vec()),
-            is_keyframe: is_keyframe(data),
-            queued_at: std::time::Instant::now(),
+            payload: data,
+            is_keyframe: keyframe,
+            queued_at: now,
         };
-        for writer in active {
+        for writer in targets {
             writer.enqueue(frame.clone());
         }
-        Ok(())
+    }
+
+    fn lock_keyframe_gate(&self) -> std::sync::MutexGuard<'_, KeyframeGate> {
+        self.keyframe_gate
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Which layers the local encoders must produce and which need an IDR
+    /// now (at most one per layer per `GLOBAL_KEYFRAME_COOLDOWN`). `None`
+    /// when nothing changed since the last report, unless `force_report`.
+    pub async fn take_layer_demand(&self, force_report: bool) -> Option<LayerDemand> {
+        let peers = self.peers.lock().await;
+        let mut gate = self.lock_keyframe_gate();
+        let mut need = [false; 2];
+        for peer in peers.values().filter(|peer| peer.is_reachable()) {
+            let Some(layer) = peer.layer() else {
+                continue;
+            };
+            need[layer as usize] = true;
+            if peer.pending_keyframe.swap(false, Ordering::Relaxed) {
+                gate.request(layer);
+            }
+        }
+        gate.poll(need, force_report, std::time::Instant::now())
+    }
+
+    /// Applies this tick's per-peer congestion levels (re-deriving every
+    /// peer's layer) and returns the level for the High encoder.
+    pub async fn apply_congestion_levels(&self, levels: &HashMap<String, u8>) -> u8 {
+        let peers = self.peers.lock().await;
+        let layers: Vec<(Option<VideoLayer>, u8)> = peers
+            .iter()
+            .map(|(peer_id, peer)| {
+                let level = levels.get(peer_id).copied().unwrap_or(0);
+                peer.congestion_level.store(level, Ordering::Relaxed);
+                (peer.refresh_layer(), level)
+            })
+            .collect();
+        quality::encoder_level(&layers)
+    }
+
+    async fn enable_peer_gop_video(&self, peer_id: &str) {
+        if let Some(peer) = self.peers.lock().await.get(peer_id) {
+            peer.video_writer.enable_gop_video();
+        }
     }
 
     /// Video frames each peer's writer skipped or abandoned since last call.
@@ -2118,28 +2250,11 @@ impl ConnectionManager {
         !self.peers.lock().await.is_empty()
     }
 
-    pub async fn consume_pending_keyframe_requests(&self) -> bool {
-        let peers = self.peers.lock().await;
-        let mut force_keyframe = false;
-        for peer in peers.values() {
-            if peer.pending_keyframe.swap(false, Ordering::Relaxed) {
-                force_keyframe = true;
-            }
-        }
-        force_keyframe
-    }
-
     pub async fn set_peer_video_layer(&self, peer_id: &str, layer: VideoLayerRequest) {
-        let peers = self.peers.lock().await;
-        if let Some(peer) = peers.get(peer_id) {
-            let new_val = layer.to_u8();
-            let current = peer.requested_video_layer.load(Ordering::Relaxed);
-            if current != new_val {
-                peer.requested_video_layer.store(new_val, Ordering::Relaxed);
-                if new_val < 2 {
-                    peer.pending_keyframe.store(true, Ordering::Relaxed);
-                }
-            }
+        if let Some(peer) = self.peers.lock().await.get(peer_id) {
+            peer.requested_video_layer
+                .store(layer.to_u8(), Ordering::Relaxed);
+            peer.refresh_layer();
         }
     }
 
@@ -4819,28 +4934,61 @@ mod tests {
         assert!(mgr.lock_pending_invitees().is_empty());
     }
 
-    #[tokio::test]
-    async fn video_frames_arrive_in_order_starting_at_a_keyframe() {
+    /// Waits until `mgr` learned (via `Capabilities`) that `peer_id` reads
+    /// GOP streams.
+    async fn wait_for_gop_video(mgr: &ConnectionManager, peer_id: &str) {
+        timeout(Duration::from_secs(10), async {
+            while !mgr
+                .peers
+                .lock()
+                .await
+                .get(peer_id)
+                .is_some_and(|peer| peer.video_writer.gop_video_enabled())
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("peer should advertise gop_video");
+    }
+
+    fn key(n: u8) -> Vec<u8> {
+        vec![0, 0, 0, 1, 0x65, n]
+    }
+
+    fn delta(n: u8) -> Vec<u8> {
+        vec![0, 0, 0, 1, 0x41, n]
+    }
+
+    async fn frames_arrive_in_order_starting_at_a_keyframe(gop: bool) {
         let _net = crate::test_support::network_permit().await;
         let (event_tx_a, _) = broadcast::channel::<Event>(64);
         let (event_tx_b, _) = broadcast::channel::<Event>(64);
         let (mgr_a, mgr_b, endpoint_a, endpoint_b, router_a, _peer_id) =
             connected_call_pair(event_tx_a, event_tx_b).await;
+        let a_id = endpoint_a.id().to_string();
+        let b_id = endpoint_b.id().to_string();
         let mut video_rx = mgr_a.video_media_tx.subscribe();
+        wait_for_gop_video(&mgr_b, &a_id).await;
+        wait_for_gop_video(&mgr_a, &b_id).await;
+        if !gop {
+            // Talk to A like a 0.14.x peer: one frame per STREAM_VIDEO stream.
+            mgr_b.peers.lock().await[&a_id].video_writer.disable_gop_video();
+        }
 
-        let key = |n: u8| vec![0, 0, 0, 1, 0x65, n];
-        let delta = |n: u8| vec![0, 0, 0, 1, 0x41, n];
         // Deltas before any keyframe are useless to a fresh decoder: the
         // writer must hold them back (and ask the encoder for a keyframe).
-        mgr_b.send_video_frame_all(&delta(0), 0).await.unwrap();
-        assert!(mgr_b.consume_pending_keyframe_requests().await);
+        mgr_b.send_video_frame_layer(VideoLayer::High, delta(0).into(), 0).await;
+        let demand = mgr_b.take_layer_demand(false).await.unwrap();
+        assert!(demand.need_high && demand.high_keyframe && !demand.need_low);
 
         let mut sent = Vec::new();
         for n in 1..=6u8 {
             let frame = if n == 1 { key(n) } else { delta(n) };
-            mgr_b.send_video_frame_all(&frame, n as u64).await.unwrap();
+            mgr_b
+                .send_video_frame_layer(VideoLayer::High, frame.clone().into(), n as u64)
+                .await;
             sent.push(frame);
-            // Let each frame leave the single-slot queue before the next.
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
 
@@ -4854,6 +5002,81 @@ mod tests {
         .await
         .expect("all frames delivered");
         assert_eq!(received, sent);
+
+        router_a.shutdown().await.ok();
+        endpoint_b.close().await;
+        endpoint_a.close().await;
+    }
+
+    #[tokio::test]
+    async fn gop_video_frames_arrive_in_order_starting_at_a_keyframe() {
+        frames_arrive_in_order_starting_at_a_keyframe(true).await;
+    }
+
+    #[tokio::test]
+    async fn legacy_video_frames_arrive_in_order_starting_at_a_keyframe() {
+        frames_arrive_in_order_starting_at_a_keyframe(false).await;
+    }
+
+    /// The next frame A's pipeline gets within 400 ms (subscribed now).
+    fn next_frame(rx: &broadcast::Receiver<VideoPacket>) -> impl Future<Output = Option<Vec<u8>>> {
+        let mut rx = rx.resubscribe();
+        async move {
+            timeout(Duration::from_millis(400), rx.recv())
+                .await
+                .ok()
+                .map(|packet| packet.unwrap().payload)
+        }
+    }
+
+    #[tokio::test]
+    async fn frames_reach_a_peer_only_on_its_effective_layer() {
+        let _net = crate::test_support::network_permit().await;
+        let (event_tx_a, _) = broadcast::channel::<Event>(64);
+        let (event_tx_b, _) = broadcast::channel::<Event>(64);
+        let (mgr_a, mgr_b, endpoint_a, endpoint_b, router_a, _peer_id) =
+            connected_call_pair(event_tx_a, event_tx_b).await;
+        let a_id = endpoint_a.id().to_string();
+        let video_rx = mgr_a.video_media_tx.subscribe();
+        wait_for_gop_video(&mgr_b, &a_id).await;
+        let levels = |level: u8| HashMap::from([(a_id.clone(), level)]);
+
+        // A newcomer on High: encode High only, with an IDR for it.
+        let demand = mgr_b.take_layer_demand(false).await.unwrap();
+        assert_eq!(demand.flags(), 0b0101);
+        assert_eq!(mgr_b.take_layer_demand(false).await, None);
+
+        // Mild congestion (level 1) keeps High at reduced bitrate; level 2
+        // caps A to Low on its own.
+        assert_eq!(mgr_b.apply_congestion_levels(&levels(1)).await, 1);
+        assert_eq!(mgr_b.apply_congestion_levels(&levels(2)).await, 2);
+        let demand = mgr_b.take_layer_demand(false).await.unwrap();
+        assert_eq!(demand.flags(), 0b1010, "Low only, with an IDR of it");
+        let arrival = next_frame(&video_rx);
+        mgr_b.send_video_frame_layer(VideoLayer::High, key(1).into(), 1).await;
+        mgr_b.send_video_frame_layer(VideoLayer::Low, key(2).into(), 2).await;
+        assert_eq!(arrival.await, Some(key(2)), "the High frame was not sent");
+
+        // Severe congestion: no video until the path recovers.
+        mgr_b.apply_congestion_levels(&levels(quality::MAX_LEVEL)).await;
+        assert_eq!(mgr_b.take_layer_demand(false).await.unwrap().flags(), 0);
+        let arrival = next_frame(&video_rx);
+        mgr_b.send_video_frame_layer(VideoLayer::Low, key(3).into(), 3).await;
+        mgr_b.send_video_frame_layer(VideoLayer::High, key(4).into(), 4).await;
+        assert_eq!(arrival.await, None);
+
+        // Recovered: back on the High layer it asked for.
+        assert_eq!(mgr_b.apply_congestion_levels(&levels(0)).await, 0);
+        let demand = mgr_b.take_layer_demand(false).await.unwrap();
+        assert!(demand.need_high && !demand.need_low);
+        let arrival = next_frame(&video_rx);
+        mgr_b.send_video_frame_layer(VideoLayer::Low, key(5).into(), 5).await;
+        mgr_b.send_video_frame_layer(VideoLayer::High, key(6).into(), 6).await;
+        assert_eq!(arrival.await, Some(key(6)));
+
+        // A asks for no video at all.
+        mgr_b.set_peer_video_layer(&a_id, VideoLayerRequest::None).await;
+        assert_eq!(mgr_b.take_layer_demand(false).await.unwrap().flags(), 0);
 
         router_a.shutdown().await.ok();
         endpoint_b.close().await;

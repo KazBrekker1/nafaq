@@ -2,6 +2,9 @@ package com.nafaq.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,12 +13,16 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
+import android.media.RingtoneManager
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import org.json.JSONObject
@@ -434,6 +441,172 @@ class NafaqAndroidBridge(private val activity: Activity, private val webView: We
   private fun emitApkError(cbId: String, msg: String) =
     evalJs("window.__NAFAQ_ANDROID_APK__?.onError(${JSONObject.quote(cbId)}, ${JSONObject.quote(msg)})")
 
+  // ---- background node service + battery optimisation ----
+
+  /** Keep the process (and relay connection) alive while the app is backgrounded. */
+  @JavascriptInterface
+  fun startBackgroundService(): Boolean {
+    (activity as? MainActivity)?.requestCallPermissionsOnce()
+    return try {
+      ContextCompat.startForegroundService(
+        context,
+        Intent(context, BackgroundNodeService::class.java).apply { action = BackgroundNodeService.ACTION_START }
+      )
+      true
+    } catch (e: Exception) {
+      Log.w(TAG, "could not start background service", e)
+      false
+    }
+  }
+
+  @JavascriptInterface
+  fun stopBackgroundService(): Boolean = try {
+    context.startService(
+      Intent(context, BackgroundNodeService::class.java).apply { action = BackgroundNodeService.ACTION_STOP }
+    )
+    true
+  } catch (e: Exception) {
+    // Not allowed to start a service from the background: a plain stop still works.
+    context.stopService(Intent(context, BackgroundNodeService::class.java))
+    true
+  }
+
+  @JavascriptInterface
+  fun isBackgroundServiceRunning(): Boolean = BackgroundNodeService.isRunning
+
+  @JavascriptInterface
+  fun isIgnoringBatteryOptimizations(): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+    val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+    return pm.isIgnoringBatteryOptimizations(context.packageName)
+  }
+
+  @JavascriptInterface
+  fun requestIgnoreBatteryOptimizations(): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+    val direct = Intent(
+      Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}")
+    )
+    val list = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+    return listOf(direct, list).any {
+      try {
+        context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+      } catch (e: Exception) {
+        Log.w(TAG, "battery settings intent failed: ${it.action}", e)
+        false
+      }
+    }
+  }
+
+  // ---- incoming call + message notifications ----
+
+  @JavascriptInterface
+  fun notifyIncomingCall(callerName: String?, peerId: String?) {
+    if (!canNotify()) return
+    ensureNotificationChannels()
+    val notification = NotificationCompat.Builder(context, CHANNEL_CALLS)
+      .setSmallIcon(android.R.drawable.stat_sys_phone_call)
+      .setContentTitle(callerName?.ifBlank { null } ?: "Nafaq")
+      .setContentText("Incoming call")
+      .setCategory(NotificationCompat.CATEGORY_CALL)
+      .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setDefaults(NotificationCompat.DEFAULT_ALL) // pre-O; O+ uses the channel's ringtone
+      .setAutoCancel(true)
+      .setContentIntent(openAppIntent(ID_INCOMING_CALL, peerId))
+      .build()
+    notify(null, ID_INCOMING_CALL, notification)
+  }
+
+  @JavascriptInterface
+  fun cancelIncomingCallNotification() {
+    NotificationManagerCompat.from(context).cancel(ID_INCOMING_CALL)
+  }
+
+  @JavascriptInterface
+  fun notifyMessage(senderName: String?, preview: String?, peerId: String?) {
+    if (!canNotify()) return
+    ensureNotificationChannels()
+    val id = messageNotificationId(peerId)
+    val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+      .setSmallIcon(android.R.drawable.stat_notify_chat)
+      .setContentTitle(senderName?.ifBlank { null } ?: "Nafaq")
+      .setContentText(preview ?: "")
+      .setStyle(NotificationCompat.BigTextStyle().bigText(preview ?: ""))
+      .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+      .setAutoCancel(true)
+      .setContentIntent(openAppIntent(id, peerId))
+      .build()
+    notify(TAG_MESSAGE, id, notification)
+  }
+
+  /** Clear one contact's message notification (e.g. when their chat is opened). */
+  @JavascriptInterface
+  fun cancelMessageNotification(peerId: String?) {
+    NotificationManagerCompat.from(context).cancel(TAG_MESSAGE, messageNotificationId(peerId))
+  }
+
+  /** Clear every message notification (e.g. when the app returns to the foreground). */
+  @JavascriptInterface
+  fun clearMessageNotifications() {
+    val nm = NotificationManagerCompat.from(context)
+    nm.activeNotifications.filter { it.tag == TAG_MESSAGE }.forEach { nm.cancel(it.tag, it.id) }
+  }
+
+  private fun canNotify(): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+      ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+      PackageManager.PERMISSION_GRANTED
+
+  private fun notify(tag: String?, id: Int, notification: android.app.Notification) {
+    try {
+      NotificationManagerCompat.from(context).notify(tag, id, notification)
+    } catch (e: SecurityException) {
+      Log.w(TAG, "notify skipped: no notification permission", e)
+    }
+  }
+
+  /** Stable per-contact id, kept clear of the service notifications (4201-4203). */
+  private fun messageNotificationId(peerId: String?): Int =
+    MESSAGE_ID_BASE + ((peerId ?: "").hashCode() and 0x7FFFFF)
+
+  private fun openAppIntent(requestCode: Int, peerId: String?): PendingIntent {
+    val open = Intent(context, MainActivity::class.java).apply {
+      flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+      if (peerId != null) putExtra(EXTRA_PEER_ID, peerId)
+    }
+    return PendingIntent.getActivity(
+      context, requestCode, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+  }
+
+  private fun ensureNotificationChannels() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    if (nm.getNotificationChannel(CHANNEL_CALLS) == null) {
+      nm.createNotificationChannel(
+        NotificationChannel(CHANNEL_CALLS, "Incoming calls", NotificationManager.IMPORTANCE_HIGH).apply {
+          description = "Rings when someone calls you on Nafaq"
+          enableVibration(true)
+          setSound(
+            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+            AudioAttributes.Builder()
+              .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+              .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+              .build()
+          )
+        }
+      )
+    }
+    if (nm.getNotificationChannel(CHANNEL_MESSAGES) == null) {
+      nm.createNotificationChannel(
+        NotificationChannel(CHANNEL_MESSAGES, "Messages", NotificationManager.IMPORTANCE_DEFAULT).apply {
+          description = "New direct messages"
+        }
+      )
+    }
+  }
+
   // ---- service ----
 
   private fun startService(title: String, body: String, hasCamera: Boolean) {
@@ -468,6 +641,12 @@ class NafaqAndroidBridge(private val activity: Activity, private val webView: We
     private const val UPDATE_PREFS = "nafaq_update"
     private const val KEY_UPDATE_APK_URL = "apk_url"
     private const val MAX_REDIRECTS = 5
+    private const val CHANNEL_CALLS = "nafaq_incoming_calls"
+    private const val CHANNEL_MESSAGES = "nafaq_messages"
+    private const val ID_INCOMING_CALL = 4203
+    private const val MESSAGE_ID_BASE = 10_000
+    private const val TAG_MESSAGE = "nafaq_message"
+    private const val EXTRA_PEER_ID = "peerId"
     private const val PROGRESS_INTERVAL_MS = 120L
   }
 }

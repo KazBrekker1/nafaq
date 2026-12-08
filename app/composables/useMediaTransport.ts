@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
+import { ref, watch } from "vue";
 import { sendQualityForLevel } from "~/utils/sendQuality";
+import { useSettings } from "./useSettings";
 import {
   activeSpeaker,
   applyPreferredSpeaker,
@@ -48,9 +50,11 @@ import {
   currentReceiveRun,
   ensureReceiveRun,
   listenForRun,
+  getOrCreatePeerState,
   peerMediaStates,
   requestKeyframe,
   setPeerIdsProvider,
+  type VideoLayerChoice,
 } from "./media/shared";
 
 // Media transport orchestrator: owns the receive/capture lifecycle (start,
@@ -184,7 +188,7 @@ export function useMediaTransport() {
   // Keyframes requested before the bridge existed were decoded to nowhere.
   function requestKeyframesForMountedTiles() {
     for (const [peerId, state] of peerMediaStates) {
-      if (state.canvas && !state.videoPaused) requestKeyframe(peerId, true).catch(() => {});
+      if (state.canvas && state.videoLayer !== "none") requestKeyframe(peerId, true).catch(() => {});
     }
   }
 
@@ -219,19 +223,24 @@ export function useMediaTransport() {
     receiveState = "idle";
   }
 
-  async function setPeerVideoPaused(peerId: string, paused: boolean) {
-    const state = peerMediaStates.get(peerId);
-    if (!state || state.videoPaused === paused) return;
-    state.videoPaused = paused;
-    // Deltas were dropped while paused: resume from a fresh keyframe.
-    if (!paused) resyncPeerVideo(peerId);
+  /** Which of the peer's simulcast layers to receive ("none" = no video).
+   *  Identical requests are not re-sent. */
+  async function setPeerVideoLayer(peerId: string, layer: VideoLayerChoice) {
+    const state = getOrCreatePeerState(peerId);
+    if (state.videoLayer === layer) return;
+    const resuming = state.videoLayer === "none";
+    state.videoLayer = layer;
+    // Deltas were dropped while paused: resume from a fresh keyframe. A
+    // High ↔ Low switch needs nothing: the sender opens it with an IDR.
+    if (resuming) resyncPeerVideo(peerId);
     await invoke("send_control", {
       peerId,
-      action: {
-        action: "video_quality_request",
-        layer: paused ? "none" : "high",
-      },
+      action: { action: "video_quality_request", layer },
     }).catch(() => {});
+  }
+
+  function setPeerVideoPaused(peerId: string, paused: boolean) {
+    return setPeerVideoLayer(peerId, paused ? "none" : "high");
   }
 
   /** Local mic mute: no audio packets are sent while muted. */
@@ -263,6 +272,7 @@ export function useMediaTransport() {
     restartSending,
     startReceiving,
     stop,
+    setPeerVideoLayer,
     setPeerVideoPaused,
     setAudioMuted,
     setVideoMuted,

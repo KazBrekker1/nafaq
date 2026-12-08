@@ -5,11 +5,16 @@ import {
   peerStateIfInCall,
   requestKeyframe,
   rxStats,
+  type PeerMediaState,
   type PendingVideoFrame,
 } from "./shared";
+import type { VideoWorkerEvent, VideoWorkerRequest } from "./videoWorkerProtocol";
 
 // Remote video: raw H.264 decoded in the WebView (WebCodecs) where supported,
 // otherwise JPEG frames decoded by the backend, drawn to each peer's canvas.
+// Where the WebView can, each canvas is handed to a worker (videoWorker.ts)
+// that decodes, syncs and draws off the main thread; this module keeps the
+// keyframe / error-storm / fallback policy for both paths.
 
 // Constrained Baseline, level 3.1: covers openh264's output and the Android
 // WebView encoder (which declares 3.1).
@@ -28,14 +33,126 @@ const MAX_DECODE_QUEUE = 3;
 const SYNC_MIN_AHEAD_US = 35_000;
 const SYNC_MAX_AHEAD_US = 400_000;
 const MAX_SCHEDULED_FRAMES = 6;
-export function supportsWebCodecsDecode(): Promise<boolean> {
-  if (webCodecsDisabled) return Promise.resolve(false);
-  if (!webCodecsDecodeSupport) {
-    webCodecsDecodeSupport = typeof VideoDecoder === "undefined"
-      ? Promise.resolve(false)
-      : VideoDecoder.isConfigSupported({ codec: DECODER_CODEC })
-        .then((support) => support.supported === true, () => false);
+const WORKER_PROBE_TIMEOUT_MS = 2000;
+
+// ── Decode worker ───────────────────────────────────────────────────
+// Decided once per app session: "worker" when the worker started and
+// answered its probe, else "main". Frames for a canvas wait until then (a
+// canvas touched by the main path can no longer be transferred).
+type DecodeMode = "worker" | "main";
+let decodeMode: DecodeMode | null = null;
+let decodeModePromise: Promise<DecodeMode> | null = null;
+let videoWorker: Worker | null = null;
+let workerWebCodecs = false;
+/** Peers whose canvas is bound in the worker. */
+const workerPeers = new Set<string>();
+// transferControlToOffscreen() works once per element: a canvas coming back
+// (tile re-render after its peer state was dropped) is re-bound by id.
+const canvasIds = new WeakMap<HTMLCanvasElement, number>();
+let nextCanvasId = 1;
+const canvasRegistry = typeof FinalizationRegistry === "undefined"
+  ? null
+  : new FinalizationRegistry<number>((canvasId) => postToWorker({ type: "release", canvasId }));
+
+function wallMs() {
+  return performance.timeOrigin + performance.now();
+}
+
+function postToWorker(message: VideoWorkerRequest, transfer: Transferable[] = []) {
+  videoWorker?.postMessage(message, transfer);
+}
+
+function canUseVideoWorker() {
+  return typeof Worker !== "undefined"
+    && typeof OffscreenCanvas !== "undefined"
+    && typeof HTMLCanvasElement !== "undefined"
+    && "transferControlToOffscreen" in HTMLCanvasElement.prototype;
+}
+
+async function startVideoWorker(): Promise<DecodeMode> {
+  if (!canUseVideoWorker()) return "main";
+  let worker: Worker;
+  try {
+    worker = new Worker(new URL("./videoWorker.ts", import.meta.url), { type: "module" });
+  } catch (e) {
+    console.warn("[transport] Video worker unavailable; decoding on the main thread", e);
+    return "main";
   }
+  const webCodecs = await new Promise<boolean | null>((resolve) => {
+    const timer = setTimeout(() => resolve(null), WORKER_PROBE_TIMEOUT_MS);
+    worker.onmessage = (event: MessageEvent<VideoWorkerEvent>) => {
+      if (event.data.type !== "probe") return;
+      clearTimeout(timer);
+      resolve(event.data.webCodecs);
+    };
+    worker.onerror = () => {
+      clearTimeout(timer);
+      resolve(null);
+    };
+    worker.postMessage({ type: "probe" } satisfies VideoWorkerRequest);
+  });
+  if (webCodecs === null) {
+    worker.terminate();
+    console.warn("[transport] Video worker didn't start; decoding on the main thread");
+    return "main";
+  }
+  workerWebCodecs = webCodecs;
+  worker.onmessage = (event: MessageEvent<VideoWorkerEvent>) => onWorkerEvent(event.data);
+  worker.onerror = (event) => console.warn("[transport] Video worker error", event);
+  videoWorker = worker;
+  return "worker";
+}
+
+function resolveDecodeMode(): Promise<DecodeMode> {
+  decodeModePromise ??= startVideoWorker().then((mode) => (decodeMode = mode));
+  return decodeModePromise;
+}
+
+function onWorkerEvent(event: VideoWorkerEvent) {
+  switch (event.type) {
+    case "error":
+      if (workerPeers.has(event.peerId)) recoverVideoDecoder(event.peerId, event.reason, event.notSupported);
+      return;
+    case "need-keyframe":
+      requestKeyframe(event.peerId).catch(() => {});
+      return;
+    case "drawn":
+      rxStats.videoDrawn += event.count;
+  }
+}
+
+function attachCanvasToWorker(peerId: string, canvas: HTMLCanvasElement): boolean {
+  let canvasId = canvasIds.get(canvas);
+  if (canvasId !== undefined) {
+    postToWorker({ type: "attach", peerId, canvasId });
+  } else {
+    let offscreen: OffscreenCanvas;
+    try {
+      offscreen = canvas.transferControlToOffscreen();
+    } catch (e) {
+      console.warn(`[transport] Canvas for ${peerId} can't move to the video worker`, e);
+      return false;
+    }
+    canvasId = nextCanvasId++;
+    canvasIds.set(canvas, canvasId);
+    canvasRegistry?.register(canvas, canvasId);
+    postToWorker({ type: "attach", peerId, canvasId, canvas: offscreen }, [offscreen]);
+  }
+  workerPeers.add(peerId);
+  return true;
+}
+
+function detachFromWorker(peerId: string) {
+  if (workerPeers.delete(peerId)) postToWorker({ type: "detach", peerId });
+}
+
+export async function supportsWebCodecsDecode(): Promise<boolean> {
+  if (webCodecsDisabled) return false;
+  if ((await resolveDecodeMode()) === "worker") return workerWebCodecs && !webCodecsDisabled;
+  webCodecsDecodeSupport ??= typeof VideoDecoder === "undefined"
+    ? Promise.resolve(false)
+    : VideoDecoder.isConfigSupported({ codec: DECODER_CODEC })
+      .then((support) => support.supported === true, () => false);
   return webCodecsDecodeSupport;
 }
 
@@ -252,6 +369,7 @@ function presentFrame(peerId: string, canvas: HTMLCanvasElement, ctx: CanvasRend
 }
 
 function destroyVideoDecoder(peerId: string) {
+  if (workerPeers.has(peerId)) postToWorker({ type: "destroy", peerId });
   clearScheduledFrames(peerId);
   const decoder = peerVideoDecoders.get(peerId);
   if (decoder && decoder.state !== "closed") {
@@ -263,6 +381,7 @@ function destroyVideoDecoder(peerId: string) {
 
 export function forgetPeerVideoDecoderState(peerId: string) {
   destroyVideoDecoder(peerId);
+  detachFromWorker(peerId);
   peerDecoderErrorTimestamps.delete(peerId);
   peerDecoderCooldownUntil.delete(peerId);
 }
@@ -271,6 +390,7 @@ export function forgetPeerVideoDecoderState(peerId: string) {
  *  and ask for, a fresh keyframe before decoding again. */
 export function resyncPeerVideo(peerId: string) {
   if (peerVideoDecoders.has(peerId)) peersAwaitingKeyframe.add(peerId);
+  if (workerPeers.has(peerId)) postToWorker({ type: "resync", peerId });
   requestKeyframe(peerId, true).catch(() => {});
 }
 
@@ -284,6 +404,7 @@ export function webCodecsDecodeDisabled() {
 }
 
 export function destroyAllVideoDecoders() {
+  postToWorker({ type: "destroy-all" });
   for (const peerId of [...peerVideoDecoders.keys()]) {
     destroyVideoDecoder(peerId);
   }
@@ -298,7 +419,7 @@ export function handleRawNalu(peerId: string, tsUs: number, isKeyframe: boolean,
   // applying the mode switch.
   if (webCodecsDisabled) return;
   const peerState = peerMediaStates.get(peerId);
-  if (!peerState || peerState.videoPaused) return;
+  if (!peerState || peerState.videoLayer === "none") return;
   if (!peerState.canvas) return;
   if (isVideoDecoderInCooldown(peerId)) {
     // Backing off from a recent error storm — keep asking for a
@@ -306,6 +427,23 @@ export function handleRawNalu(peerId: string, tsUs: number, isKeyframe: boolean,
     requestKeyframe(peerId).catch(() => {});
     return;
   }
+  if (decodeMode === "worker") {
+    if (!workerPeers.has(peerId)) return;
+    // The message buffer has no other reader: hand it over without a copy.
+    postToWorker({
+      type: "h264",
+      peerId,
+      tsUs,
+      key: isKeyframe,
+      buf: h264Data.buffer as ArrayBuffer,
+      offset: h264Data.byteOffset,
+      length: h264Data.byteLength,
+      playoutUs: getPeerAudioPlayoutUs(peerId),
+      syncAt: wallMs(),
+    }, [h264Data.buffer as ArrayBuffer]);
+    return;
+  }
+  if (decodeMode !== "main") return;
   const decoder = getOrCreateVideoDecoder(peerId, peerState.canvas);
   if (decoder.state === "closed") {
     recoverVideoDecoder(peerId, "decoder was already closed before decode");
@@ -387,6 +525,23 @@ export async function handleIncomingVideoFrame(
   const peerState = peerStateIfInCall(peerId);
   if (!peerState) return;
   const frame: PendingVideoFrame = { jpegBytes, width, height, timestamp };
+  if (decodeMode !== "main") {
+    if (decodeMode === "worker" && workerPeers.has(peerId)) {
+      postToWorker({
+        type: "jpeg",
+        peerId,
+        tsUs: timestamp,
+        width,
+        height,
+        buf: jpegBytes.buffer as ArrayBuffer,
+        offset: jpegBytes.byteOffset,
+        length: jpegBytes.byteLength,
+      }, [jpegBytes.buffer as ArrayBuffer]);
+    } else {
+      peerState.pendingVideoFrame = frame;
+    }
+    return;
+  }
   // Image decoding is async, so frames could finish out of order. Keep one
   // render in flight per peer; anything arriving meanwhile replaces the
   // waiting frame (latest wins) and is drawn when the current one is done.
@@ -424,10 +579,22 @@ export function registerPeerCanvas(peerId: string, canvas: HTMLCanvasElement | n
   peerState.canvas = canvas;
   // The decoder's output callback draws to the canvas it was created with.
   destroyVideoDecoder(peerId);
+  detachFromWorker(peerId);
   if (!canvas) {
     peerState.pendingVideoFrame = null;
     return;
   }
+  if (decodeMode) {
+    attachCanvas(peerId, peerState, canvas);
+    return;
+  }
+  void resolveDecodeMode().then(() => {
+    if (peerState.canvas === canvas && peerMediaStates.get(peerId) === peerState) attachCanvas(peerId, peerState, canvas);
+  });
+}
+
+function attachCanvas(peerId: string, peerState: PeerMediaState, canvas: HTMLCanvasElement) {
+  if (decodeMode === "worker" && !attachCanvasToWorker(peerId, canvas)) return;
   if (peerState.pendingVideoFrame) {
     const frame = peerState.pendingVideoFrame;
     peerState.pendingVideoFrame = null;

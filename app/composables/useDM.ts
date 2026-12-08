@@ -1,7 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { computed, ref } from "vue";
+import { androidAlertBridge, androidBridge } from "~/utils/androidBridge";
+import { useContacts } from "./useContacts";
 import { onIdentityChanged } from "./useNodeRuntime";
+import { useSettings } from "./useSettings";
 
 // DMs are persisted in SQLite by the backend (storage.rs). This composable is
 // a view over that store: it hydrates from get_conversations/get_dm_messages
@@ -155,6 +158,23 @@ function markIncoming(peerId: string, isRequest: boolean) {
   }
 }
 
+const PREVIEW_MAX_CHARS = 100;
+
+function notificationPreview(row: StoredDmMessage): string {
+  if (row.kind === "file") return `Sent a file: ${row.fileName || "file"}`;
+  const chars = [...row.content.trim()];
+  if (chars.length === 0) return "New message";
+  return chars.length > PREVIEW_MAX_CHARS ? `${chars.slice(0, PREVIEW_MAX_CHARS).join("").trimEnd()}…` : chars.join("");
+}
+
+// Android only; desktop alerts come from the Rust backend.
+function notifyIncoming(row: StoredDmMessage) {
+  const bridge = androidAlertBridge(useSettings().settings.value.notificationsEnabled);
+  const contacts = useContacts();
+  if (!bridge || contacts.isBlocked(row.peerId)) return;
+  bridge.notifyMessage(contacts.displayName(row.peerId), notificationPreview(row), row.peerId);
+}
+
 function resetStore() {
   conversations.value = {};
   lastMessages.value = {};
@@ -228,7 +248,10 @@ function onDmReceived(payload: DmReceivedPayload) {
       isRequest: payload.isRequest === true,
     };
   }
-  if (upsertMessage(row)) markIncoming(peerId, payload.isRequest === true || row.isRequest);
+  if (upsertMessage(row)) {
+    markIncoming(peerId, payload.isRequest === true || row.isRequest);
+    notifyIncoming(row);
+  }
 }
 
 async function registerListeners(): Promise<void> {
@@ -252,7 +275,10 @@ async function registerListeners(): Promise<void> {
     listen<{ peer_id?: string; file_id?: string; message?: StoredDmMessage }>("dm-file-offered", (event) => {
       const { peer_id, message } = event.payload ?? {};
       if (!peer_id || !message) return;
-      if (upsertMessage(message)) markIncoming(peer_id, message.isRequest);
+      if (upsertMessage(message)) {
+        markIncoming(peer_id, message.isRequest);
+        notifyIncoming(message);
+      }
     }),
 
     listen<{ peer_id?: string; file_id?: string; received?: number; total?: number }>("dm-file-progress", (event) => {
@@ -479,6 +505,7 @@ export function useDM() {
   function markRead(peerId: string) {
     const hadUnread = (unreadCounts.value[peerId] ?? 0) > 0;
     unreadCounts.value[peerId] = 0;
+    androidBridge()?.cancelMessageNotification(peerId);
     if (hadUnread || activeConversation === peerId) {
       invoke("mark_dm_read", { peerId }).catch((error) => {
         console.warn("[dm] mark_dm_read failed:", error);

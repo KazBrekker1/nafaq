@@ -2,9 +2,10 @@
 import { useElementSize, useEventListener, useIntervalFn, useMediaQuery, useTimeoutFn, useWakeLock } from "@vueuse/core";
 import { platform } from "@tauri-apps/plugin-os";
 import { useNodeRuntime } from "~/composables/useNodeRuntime";
-import type { AndroidAudioRoute } from "~/composables/useMedia";
+import type { AndroidAudioRoute } from "~/utils/androidBridge";
 import { avatarLetter, truncateNodeId } from "~/utils/format";
 import { waitForMediaWsOpen } from "~/composables/media/mediaWs";
+import type { VideoLayerChoice } from "~/composables/media/shared";
 import { quantise, type NafaqMarkState } from "~/utils/nafaqMark";
 
 const MEDIA_WS_WARN_AFTER_MS = 8000;
@@ -161,6 +162,42 @@ const isMobile = (() => {
   }
 })();
 
+// ── Video layer subscriptions ────────────────────────────────────────
+// Off-screen tiles (or a hidden app) receive no video. A 1:1 call gets the
+// High layer; a group call gets High for one spotlight (the pinned peer,
+// else the active speaker) and the Low thumbnail for everyone else.
+const offscreenPeers = ref(new Set<string>());
+const pageHidden = ref(document.hidden);
+const pinnedPeer = ref<string | null>(null);
+const isGroupCall = computed(() => call.peers.value.length >= 2);
+// Pinned in a group call: that tile large, the others in a strip below.
+const spotlightLayout = computed(() => isGroupCall.value && pinnedPeer.value !== null);
+
+const desiredVideoLayers = computed(() => {
+  const peers = call.peers.value;
+  const spotlight = isGroupCall.value ? (pinnedPeer.value ?? transport.activeSpeaker.value) : null;
+  const layers: Record<string, VideoLayerChoice> = {};
+  for (const peer of peers) {
+    if (pageHidden.value || offscreenPeers.value.has(peer)) layers[peer] = "none";
+    else layers[peer] = !isGroupCall.value || peer === spotlight ? "high" : "low";
+  }
+  return layers;
+});
+
+watch(desiredVideoLayers, (layers) => {
+  if (cleaned) return;
+  for (const [peer, layer] of Object.entries(layers)) void transport.setPeerVideoLayer(peer, layer);
+}, { immediate: true });
+
+function onTileClick(peerId: string, event: MouseEvent) {
+  if (!isGroupCall.value || (event.target as HTMLElement).closest("button")) return;
+  pinnedPeer.value = pinnedPeer.value === peerId ? null : peerId;
+}
+
+function tileStyle(peerId: string) {
+  return spotlightLayout.value && pinnedPeer.value === peerId ? { gridColumn: "1 / -1", order: -1 } : undefined;
+}
+
 // Portrait phones stack two tiles instead of squeezing them side by side.
 const isWide = useMediaQuery("(min-width: 640px)");
 const gridLayout = computed(() => {
@@ -171,10 +208,18 @@ const gridLayout = computed(() => {
   const cols = isWide.value ? 3 : 2;
   return { cols, rows: Math.ceil(count / cols) };
 });
-const gridStyle = computed(() => ({
-  gridTemplateColumns: `repeat(${gridLayout.value.cols}, minmax(0, 1fr))`,
-  gridTemplateRows: `repeat(${gridLayout.value.rows}, minmax(0, 1fr))`,
-}));
+const gridStyle = computed(() => {
+  if (spotlightLayout.value) {
+    return {
+      gridTemplateColumns: `repeat(${call.peers.value.length - 1}, minmax(0, 1fr))`,
+      gridTemplateRows: "minmax(0, 1fr) minmax(0, 22%)",
+    };
+  }
+  return {
+    gridTemplateColumns: `repeat(${gridLayout.value.cols}, minmax(0, 1fr))`,
+    gridTemplateRows: `repeat(${gridLayout.value.rows}, minmax(0, 1fr))`,
+  };
+});
 
 async function cleanup() {
   if (cleaned) return;
@@ -288,12 +333,14 @@ async function runConnectedPipeline() {
   videoVisibilityObserver?.disconnect();
 
   videoVisibilityObserver = new IntersectionObserver((entries) => {
+    const offscreen = new Set(offscreenPeers.value);
     for (const entry of entries) {
       const peerId = (entry.target as HTMLElement).dataset.peerId;
-      if (peerId) {
-        transport.setPeerVideoPaused(peerId, !entry.isIntersecting);
-      }
+      if (!peerId) continue;
+      if (entry.isIntersecting) offscreen.delete(peerId);
+      else offscreen.add(peerId);
     }
+    offscreenPeers.value = offscreen;
   }, { threshold: 0.1 });
   // Re-attach tiles that were observed by the previous observer instance.
   for (const el of observedPeerContainers.values()) videoVisibilityObserver.observe(el);
@@ -365,6 +412,7 @@ onMounted(async () => {
 // The OS drops screen wake locks when the app is backgrounded: take it again
 // on return while the call is still on.
 function onVisibilityChange() {
+  pageHidden.value = document.hidden;
   if (!document.hidden && !cleaned && isCallActive()) {
     requestWakeLock("screen").catch(() => {});
     media.refreshAndroidAudioState();
@@ -421,6 +469,10 @@ watch(() => [...call.peers.value], async (peerIds, oldPeerIds) => {
   // Notification sounds
   if (oldPeerIds && peerIds.length > oldPeerIds.length) playPeerConnected();
   if (oldPeerIds && peerIds.length < oldPeerIds.length) playPeerLeft();
+  if (pinnedPeer.value && !peerIds.includes(pinnedPeer.value)) pinnedPeer.value = null;
+  if ([...offscreenPeers.value].some(id => !peerIds.includes(id))) {
+    offscreenPeers.value = new Set([...offscreenPeers.value].filter(id => peerIds.includes(id)));
+  }
   if (codecsReady && media.localStream.value && peerIds.length > 0 && !transport.encoding.value) {
     await transport.startSending(media.localStream.value);
   }
@@ -802,9 +854,12 @@ async function flipCamera() {
               :data-peer-id="peer"
               class="relative flex min-h-0 items-center justify-center overflow-hidden rounded-[4px] bg-black ring-1"
               :class="[
-                isPeerTroubled(peer) ? 'ring-warning' : 'ring-[#2a2a2a]',
-                { 'nf-speaking': transport.peerSpeakingMap.value[peer] && !isPeerTroubled(peer) },
+                isPeerTroubled(peer) ? 'ring-warning' : (pinnedPeer === peer && isGroupCall ? 'ring-[#4a4a4a]' : 'ring-[#2a2a2a]'),
+                { 'nf-speaking': transport.peerSpeakingMap.value[peer] && !isPeerTroubled(peer), 'cursor-pointer': isGroupCall },
               ]"
+              :style="tileStyle(peer)"
+              :title="isGroupCall ? (pinnedPeer === peer ? 'Unpin' : 'Pin') : undefined"
+              @click="onTileClick(peer, $event)"
             >
               <canvas
                 :ref="registerPeerCanvasRef(peer)"
@@ -850,6 +905,7 @@ async function flipCamera() {
                 </span>
               </div>
               <div class="absolute top-1.5 right-1.5 flex items-center gap-1.5">
+                <span v-if="pinnedPeer === peer && isGroupCall" class="nf-tag static text-toned">Pin</span>
                 <span v-if="transport.activeSpeaker.value === peer" class="nf-tag static text-primary shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--ui-primary)_55%,transparent)]">Speaker</span>
                 <button
                   class="flex size-[28px] items-center justify-center rounded-[2px] bg-black/80 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.07)] transition-colors focus-visible:outline-2 focus-visible:outline-primary"

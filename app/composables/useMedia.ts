@@ -6,21 +6,11 @@ import {
   setCaptureVideoMuted,
 } from "./media/capture";
 import { micLevelFromRms } from "./media/shared";
+import { androidBridge, type AndroidAudioRoute } from "~/utils/androidBridge";
 
 export interface MediaDevice {
   deviceId: string;
   label: string;
-}
-
-export type AndroidAudioRoute = "speaker" | "earpiece" | "bluetooth";
-
-/** Native bridge injected by MainActivity into the Android WebView. */
-interface NafaqAndroidBridge {
-  startCallMode: (title: string, body: string, hasCamera: boolean) => void;
-  stopCallMode: () => void;
-  setAudioRoute: (route: AndroidAudioRoute) => boolean;
-  getAudioRoute: () => AndroidAudioRoute;
-  hasBluetoothAudio: () => boolean;
 }
 
 const MEDIA_API_UNAVAILABLE = "Camera/mic API unavailable in this webview. On macOS, ensure the app has camera & microphone permissions.";
@@ -59,11 +49,6 @@ let preferredFacing: "user" | "environment" | null = null;
 let prefsSeeded = false;
 let prefsPromise: Promise<void> | null = null;
 let captureLevelWatchStarted = false;
-
-function androidBridge(): NafaqAndroidBridge | null {
-  if (typeof window === "undefined") return null;
-  return (window as unknown as { __NAFAQ_ANDROID__?: NafaqAndroidBridge }).__NAFAQ_ANDROID__ ?? null;
-}
 
 function seedPrefsFromSettings() {
   const { settings } = useSettings();

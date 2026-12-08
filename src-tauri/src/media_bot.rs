@@ -19,6 +19,7 @@ use crate::call_auth::CallTicket;
 use crate::codec::{AudioEncoder, VideoEncoder, OPUS_FRAME_SIZE};
 use crate::messages::Event;
 use crate::node;
+use crate::quality::VideoLayer;
 use crate::test_support::{wait_for_event, TestNode};
 
 const TICKET_FILE: &str = "/tmp/nafaq-bot-ticket.txt";
@@ -101,11 +102,11 @@ async fn media_bot() {
             }
             _ = video_tick.tick() => {
                 let ts = start.elapsed().as_millis() as u64;
-                let force = frame_no % KEYFRAME_EVERY == 0 || bot.mgr.consume_pending_keyframe_requests().await;
+                let force = frame_no % KEYFRAME_EVERY == 0
+                    || bot.mgr.take_layer_demand(false).await.is_some_and(|d| d.high_keyframe);
                 if let Some(encoded) = video_enc.encode(&pattern_frame(frame_no), WIDTH, HEIGHT, force) {
-                    if bot.mgr.send_video_frame_all(&encoded, ts).await.is_ok() {
-                        sent_video += 1;
-                    }
+                    bot.mgr.send_video_frame_layer(VideoLayer::High, encoded.into(), ts).await;
+                    sent_video += 1;
                 }
                 frame_no += 1;
             }

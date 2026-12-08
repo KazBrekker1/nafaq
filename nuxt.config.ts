@@ -12,7 +12,8 @@ export default defineNuxtConfig({
 
   app: {
     head: {
-      viewport: "width=device-width, initial-scale=1, viewport-fit=cover",
+      // maximum-scale stops iOS zooming into text fields under 16px.
+      viewport: "width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover",
       meta: [
         { name: "theme-color", content: "#000000" },
         { name: "format-detection", content: "telephone=no" },

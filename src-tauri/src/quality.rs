@@ -17,9 +17,15 @@
 //! baseline instead of reading the step as congestion.
 //!
 //! It steps down quickly and recovers slowly (hysteresis) so the encoder isn't
-//! reconfigured every tick. The shared encoder follows the worst peer.
+//! reconfigured every tick.
+//!
+//! Levels are per peer: a congested peer is capped to the Low simulcast layer
+//! (or no video) on its own (`effective_layer`), and the High encoder only
+//! follows peers still receiving High (`encoder_level`), so one bad path never
+//! degrades everyone else.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 pub const MAX_LEVEL: u8 = 3;
 
@@ -123,13 +129,13 @@ impl SendQualityController {
         Self::default()
     }
 
-    /// Feed one tick of per-peer signals; returns the level for the shared
-    /// encoder (0 = full quality … `MAX_LEVEL` = most constrained).
-    pub fn tick(&mut self, signals: &[(String, PeerSignal)]) -> u8 {
+    /// Feed one tick of per-peer signals; returns each peer's congestion
+    /// level (0 = full quality … `MAX_LEVEL` = most constrained).
+    pub fn tick(&mut self, signals: &[(String, PeerSignal)]) -> HashMap<String, u8> {
         self.peers
             .retain(|peer_id, _| signals.iter().any(|(id, _)| id == peer_id));
 
-        let mut worst = 0;
+        let mut levels = HashMap::with_capacity(signals.len());
         for (peer_id, signal) in signals {
             let state = self.peers.entry(peer_id.clone()).or_default();
             state.ticks_since_step_down = state.ticks_since_step_down.saturating_add(1);
@@ -155,9 +161,145 @@ impl SendQualityController {
                     state.good_ticks = 0;
                 }
             }
-            worst = worst.max(state.level);
+            levels.insert(peer_id.clone(), state.level);
         }
-        worst
+        levels
+    }
+}
+
+/// Simulcast layer of an outbound video frame. The discriminants match
+/// `VideoLayerRequest::to_u8` (2 = no video).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoLayer {
+    High = 0,
+    Low = 1,
+}
+
+pub fn layer_code(layer: Option<VideoLayer>) -> u8 {
+    layer.map_or(2, |layer| layer as u8)
+}
+
+pub fn layer_from_code(code: u8) -> Option<VideoLayer> {
+    match code {
+        0 => Some(VideoLayer::High),
+        1 => Some(VideoLayer::Low),
+        _ => None,
+    }
+}
+
+/// The layer a peer actually gets: what it asked for (`requested`, a
+/// `VideoLayerRequest` code), capped by its own congestion level. Level 1
+/// keeps High (letting 1:1 calls step bitrate down gently to 60%); level 2
+/// drops the peer to Low; level 3 (`MAX_LEVEL`) pauses video until recovery.
+pub fn effective_layer(requested: u8, congestion: u8) -> Option<VideoLayer> {
+    match layer_from_code(requested) {
+        _ if congestion >= MAX_LEVEL => None,
+        Some(VideoLayer::High) if congestion <= 1 => Some(VideoLayer::High),
+        Some(_) => Some(VideoLayer::Low),
+        None => None,
+    }
+}
+
+/// Level for the High encoder: the minimum across peers receiving High (so a
+/// single level-1 peer in a group doesn't drag healthy High peers down, while
+/// a 1:1 call gently steps down at level 1). If nobody receives High, follows
+/// the worst peer on Low, else 0.
+pub fn encoder_level(peers: &[(Option<VideoLayer>, u8)]) -> u8 {
+    if let Some(level) = peers
+        .iter()
+        .filter(|(l, _)| *l == Some(VideoLayer::High))
+        .map(|(_, level)| *level)
+        .min()
+    {
+        return level;
+    }
+    peers
+        .iter()
+        .filter(|(l, _)| *l == Some(VideoLayer::Low))
+        .map(|(_, level)| *level)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Fixed thumbnail profile of the Low layer.
+pub const LOW_LAYER_PROFILE: VideoProfile = VideoProfile {
+    bitrate_bps: 120_000,
+    fps: 10,
+    max_width: 320,
+    max_height: 180,
+};
+
+/// At most one requested IDR per layer per this window, however many peers
+/// lose frames.
+pub const GLOBAL_KEYFRAME_COOLDOWN: Duration = Duration::from_millis(1500);
+
+/// What the local encoders should produce (`MSG_LAYER_DEMAND`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LayerDemand {
+    pub need_high: bool,
+    pub need_low: bool,
+    pub high_keyframe: bool,
+    pub low_keyframe: bool,
+}
+
+impl LayerDemand {
+    /// bit0 need_high, bit1 need_low, bit2 high_keyframe, bit3 low_keyframe.
+    pub fn flags(self) -> u8 {
+        u8::from(self.need_high)
+            | u8::from(self.need_low) << 1
+            | u8::from(self.high_keyframe) << 2
+            | u8::from(self.low_keyframe) << 3
+    }
+}
+
+/// Coalesces per-peer keyframe needs into per-layer IDR requests, rate
+/// limited by `GLOBAL_KEYFRAME_COOLDOWN` (natural keyframes count too).
+#[derive(Debug, Default)]
+pub struct KeyframeGate {
+    pending: [bool; 2],
+    last_idr: [Option<Instant>; 2],
+    reported: Option<[bool; 2]>,
+}
+
+impl KeyframeGate {
+    pub fn request(&mut self, layer: VideoLayer) {
+        self.pending[layer as usize] = true;
+    }
+
+    /// A keyframe of `layer` went out: it satisfies every pending request.
+    pub fn keyframe_sent(&mut self, layer: VideoLayer, now: Instant) {
+        self.pending[layer as usize] = false;
+        self.last_idr[layer as usize] = Some(now);
+    }
+
+    /// `need[layer]`: some reachable peer receives that layer. Returns a
+    /// demand to report when the needed layers changed, an IDR is due, or
+    /// `force_report` (a client attached).
+    pub fn poll(&mut self, need: [bool; 2], force_report: bool, now: Instant) -> Option<LayerDemand> {
+        let mut keyframe = [false; 2];
+        for layer in 0..2 {
+            if !need[layer] {
+                self.pending[layer] = false;
+            } else if self.pending[layer]
+                && self.last_idr[layer]
+                    .is_none_or(|at| now.duration_since(at) >= GLOBAL_KEYFRAME_COOLDOWN)
+            {
+                self.pending[layer] = false;
+                self.last_idr[layer] = Some(now);
+                keyframe[layer] = true;
+            }
+        }
+        let changed = self.reported != Some(need);
+        if !(changed || force_report || keyframe.contains(&true)) {
+            return None;
+        }
+        self.reported = Some(need);
+        Some(LayerDemand {
+            need_high: need[0],
+            need_low: need[1],
+            high_keyframe: keyframe[0],
+            low_keyframe: keyframe[1],
+        })
     }
 }
 
@@ -197,7 +339,7 @@ mod tests {
     use super::*;
 
     fn tick(ctrl: &mut SendQualityController, signal: PeerSignal) -> u8 {
-        ctrl.tick(&[("a".to_string(), signal)])
+        ctrl.tick(&[("a".to_string(), signal)])["a"]
     }
 
     fn on_path(rtt_ms: u64, path: &str) -> PeerSignal {
@@ -303,16 +445,111 @@ mod tests {
     }
 
     #[test]
-    fn worst_peer_wins_and_departed_peers_are_forgotten() {
+    fn levels_are_per_peer_and_departed_peers_are_forgotten() {
         let mut ctrl = SendQualityController::new();
         let bad = PeerSignal {
             lost_packets: 100,
             ..Default::default()
         };
         ctrl.tick(&[("a".into(), healthy(40)), ("b".into(), healthy(40))]);
-        let level = ctrl.tick(&[("a".into(), healthy(40)), ("b".into(), bad)]);
-        assert_eq!(level, 1);
-        assert_eq!(ctrl.tick(&[("a".into(), healthy(40))]), 0);
+        let levels = ctrl.tick(&[("a".into(), healthy(40)), ("b".into(), bad)]);
+        assert_eq!((levels["a"], levels["b"]), (0, 1));
+        let levels = ctrl.tick(&[("a".into(), healthy(40))]);
+        assert_eq!(levels.len(), 1);
+        assert_eq!(levels["a"], 0);
+    }
+
+    #[test]
+    fn a_congested_peer_is_capped_alone_and_never_drags_the_high_encoder() {
+        const HIGH: u8 = 0;
+        const LOW: u8 = 1;
+        const NONE: u8 = 2;
+        assert_eq!(effective_layer(HIGH, 0), Some(VideoLayer::High));
+        assert_eq!(effective_layer(HIGH, 1), Some(VideoLayer::High));
+        assert_eq!(effective_layer(HIGH, 2), Some(VideoLayer::Low));
+        assert_eq!(effective_layer(HIGH, MAX_LEVEL), None);
+        assert_eq!(effective_layer(LOW, 0), Some(VideoLayer::Low));
+        assert_eq!(effective_layer(LOW, MAX_LEVEL), None);
+        assert_eq!(effective_layer(NONE, 0), None);
+
+        // 1:1 mild congestion steps High down gently to level 1.
+        assert_eq!(encoder_level(&[(Some(VideoLayer::High), 1)]), 1);
+
+        // Fiber peer healthy, cellular peer congested: at level 1 Fiber still
+        // keeps level 0; at level 2 cellular steps down to Low alone.
+        let mut ctrl = SendQualityController::new();
+        let lossy = PeerSignal {
+            lost_packets: 100,
+            ..Default::default()
+        };
+        ctrl.tick(&[("fiber".into(), healthy(30)), ("cell".into(), healthy(90))]);
+        let levels = ctrl.tick(&[("fiber".into(), healthy(30)), ("cell".into(), lossy.clone())]);
+        assert_eq!(
+            encoder_level(&[
+                (effective_layer(HIGH, levels["fiber"]), levels["fiber"]),
+                (effective_layer(HIGH, levels["cell"]), levels["cell"]),
+            ]),
+            0
+        );
+        ctrl.tick(&[("fiber".into(), healthy(30)), ("cell".into(), lossy.clone())]);
+        let levels = ctrl.tick(&[("fiber".into(), healthy(30)), ("cell".into(), lossy)]);
+        let layers: Vec<_> = ["fiber", "cell"]
+            .iter()
+            .map(|id| (effective_layer(HIGH, levels[*id]), levels[*id]))
+            .collect();
+        assert_eq!(layers[0].0, Some(VideoLayer::High));
+        assert_eq!(layers[1].0, Some(VideoLayer::Low));
+        assert_eq!(encoder_level(&layers), 0);
+        // Nobody on High: the encoder follows the Low peers.
+        assert_eq!(encoder_level(&[(Some(VideoLayer::Low), 2), (None, 3)]), 2);
+        assert_eq!(encoder_level(&[(None, 3)]), 0);
+    }
+
+    #[test]
+    fn keyframe_requests_from_many_peers_coalesce_under_the_global_cooldown() {
+        let mut gate = KeyframeGate::default();
+        let start = Instant::now();
+        let both = [true, true];
+        // First poll reports the needed layers.
+        let first = gate.poll(both, false, start).unwrap();
+        assert_eq!(first.flags(), 0b0011);
+        assert_eq!(gate.poll(both, false, start), None, "nothing changed");
+
+        // Five peers lose frames at once: one High IDR.
+        for _ in 0..5 {
+            gate.request(VideoLayer::High);
+        }
+        let demand = gate.poll(both, false, start).unwrap();
+        assert!(demand.high_keyframe && !demand.low_keyframe);
+        assert_eq!(demand.flags(), 0b0111);
+
+        // More losses inside the cooldown are held, not sent...
+        let soon = start + Duration::from_millis(500);
+        gate.request(VideoLayer::High);
+        gate.request(VideoLayer::Low);
+        let demand = gate.poll(both, false, soon).unwrap();
+        assert!(!demand.high_keyframe, "High is cooling down");
+        assert!(demand.low_keyframe, "the cooldown is per layer");
+        assert_eq!(gate.poll(both, false, soon + Duration::from_millis(500)), None);
+        // ...and sent once it expires.
+        let later = start + GLOBAL_KEYFRAME_COOLDOWN;
+        assert!(gate.poll(both, false, later).unwrap().high_keyframe);
+        assert_eq!(gate.poll(both, false, later), None);
+
+        // A natural keyframe satisfies a pending request and restarts the window.
+        let t = later + GLOBAL_KEYFRAME_COOLDOWN;
+        gate.request(VideoLayer::High);
+        gate.keyframe_sent(VideoLayer::High, t);
+        assert_eq!(gate.poll(both, false, t + GLOBAL_KEYFRAME_COOLDOWN), None);
+
+        // Requests for a layer nobody receives are dropped; changes and
+        // client attaches are always reported.
+        gate.request(VideoLayer::Low);
+        let demand = gate.poll([true, false], false, t + GLOBAL_KEYFRAME_COOLDOWN).unwrap();
+        assert_eq!(demand.flags(), 0b0001);
+        let demand = gate.poll([true, true], false, t + GLOBAL_KEYFRAME_COOLDOWN).unwrap();
+        assert_eq!(demand.flags(), 0b0011, "the dropped Low request is gone");
+        assert!(gate.poll([true, true], true, t + GLOBAL_KEYFRAME_COOLDOWN).is_some());
     }
 
     #[test]

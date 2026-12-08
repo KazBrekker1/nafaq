@@ -10,6 +10,8 @@ use openh264::formats::{RgbaSliceU8, YUVBuffer, YUVSource};
 use openh264::OpenH264API;
 use opus::{Application, Channels, Decoder as OpusDecoder, Encoder as OpusEncoder};
 
+use crate::quality::{VideoLayer, LOW_LAYER_PROFILE};
+
 const SAMPLE_RATE: u32 = 48000;
 const CHANNELS: Channels = Channels::Mono;
 pub const OPUS_FRAME_SIZE: usize = 960; // 20ms at 48kHz
@@ -409,17 +411,39 @@ impl AudioCodecState {
 
 // ── VideoCodecState ─────────────────────────────────────────────────
 
-/// The shared outbound encoder. Inbound fallback decoders are owned by the
-/// per-peer workers in `media_pipeline`.
+/// The outbound encoders for RGBA (non-WebCodecs) capture: High follows the
+/// call-size profile, Low is the fixed simulcast thumbnail. Inbound fallback
+/// decoders are owned by the per-peer workers in `media_pipeline`.
 pub struct VideoCodecState {
     pub encoder: tokio::sync::Mutex<Option<VideoEncoder>>,
+    pub low_encoder: tokio::sync::Mutex<Option<VideoEncoder>>,
 }
 
 impl VideoCodecState {
     pub fn new() -> Self {
         Self {
             encoder: tokio::sync::Mutex::new(None),
+            low_encoder: tokio::sync::Mutex::new(None),
         }
+    }
+
+    /// Encodes one RGBA frame of `layer` (blocking). The Low encoder is
+    /// created on first use, and only while the codecs are initialized.
+    pub fn encode_blocking(&self, layer: VideoLayer, rgba: &[u8], width: u32, height: u32, keyframe: bool) -> Option<Vec<u8>> {
+        let mut high = self.encoder.blocking_lock();
+        if layer == VideoLayer::High {
+            return high.as_mut()?.encode(rgba, width, height, keyframe);
+        }
+        high.as_ref()?;
+        let mut low = self.low_encoder.blocking_lock();
+        drop(high);
+        if low.is_none() {
+            let profile = LOW_LAYER_PROFILE;
+            *low = VideoEncoder::new_with_config(width, height, profile.bitrate_bps, profile.fps as f32)
+                .map_err(|e| tracing::warn!("Low-layer encoder init failed: {e}"))
+                .ok();
+        }
+        low.as_mut()?.encode(rgba, width, height, keyframe)
     }
 }
 

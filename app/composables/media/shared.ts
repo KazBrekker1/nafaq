@@ -1,11 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { PlayoutReport } from "~/utils/jitterBuffer";
 
 // State and helpers shared by the media transport modules (audio playback,
 // video receive, receive bridge, capture). useMediaTransport orchestrates them.
 
-export const isAndroid = /android/i.test(navigator.userAgent);
+export const isMobile = /android|iphone|ipad|ipod/i.test(navigator.userAgent);
 
 const KEYFRAME_REQUEST_DEBOUNCE_MS = 300;
 const AUDIO_CONTEXT_RESUME_TIMEOUT_MS = 1500;
@@ -69,25 +68,26 @@ export interface PendingVideoFrame {
   timestamp: number;
 }
 
+/** The video layer we subscribe to from a peer ("none" = paused). */
+export type VideoLayerChoice = "high" | "low" | "none";
+
 export interface PeerMediaState {
   canvas: HTMLCanvasElement | null;
-  /** Playback worklet holding this peer's jitter buffer. */
-  audioNode: AudioWorkletNode | null;
-  audioGainNode: GainNode | null;
   speaking: boolean;
+  /** Smoothed level (0..255, the 0x16 rms scale). */
   lastAudioRms: number;
   speakingSince: number;
   lastSpeakingTime: number;
-  /** When the last audio packet arrived; silence decays speaking state. */
+  /** When the peer was last in a mixed frame; silence decays speaking state. */
   lastAudioAt: number;
   lastKeyframeRequestAt: number;
   pendingVideoFrame: PendingVideoFrame | null;
   /** A JPEG frame is being decoded/drawn; newer ones wait in pendingVideoFrame. */
   jpegRendering: boolean;
   lastDrawnTimestamp: number;
-  videoPaused: boolean;
-  /** Latest playout report from this peer's playback worklet (A/V sync). */
-  audioPlayout: PlayoutReport | null;
+  videoLayer: VideoLayerChoice;
+  /** Peer timestamp minus mix timestamp of its latest mixed frame (A/V sync). */
+  audioOffsetUs: number | null;
 }
 
 export const peerMediaStates = new Map<string, PeerMediaState>();
@@ -107,8 +107,6 @@ export function getOrCreatePeerState(peerId: string): PeerMediaState {
   if (!state) {
     state = {
       canvas: null,
-      audioNode: null,
-      audioGainNode: null,
       speaking: false,
       lastAudioRms: 0,
       speakingSince: 0,
@@ -118,8 +116,8 @@ export function getOrCreatePeerState(peerId: string): PeerMediaState {
       pendingVideoFrame: null,
       jpegRendering: false,
       lastDrawnTimestamp: 0,
-      videoPaused: false,
-      audioPlayout: null,
+      videoLayer: "high",
+      audioOffsetUs: null,
     };
     peerMediaStates.set(peerId, state);
   }
@@ -128,7 +126,7 @@ export function getOrCreatePeerState(peerId: string): PeerMediaState {
 
 // For paths driven by packets or timers rather than the peer's tile: a peer
 // that already left (late audio packet, keyframe retry) must not be
-// resurrected with fresh state and an orphan AudioWorkletNode.
+// resurrected with fresh state.
 export function peerStateIfInCall(peerId: string): PeerMediaState | null {
   const existing = peerMediaStates.get(peerId);
   if (existing) return existing;
@@ -146,7 +144,8 @@ export async function requestKeyframe(peerId: string, force = false) {
   const now = Date.now();
   if (!force && now - peerState.lastKeyframeRequestAt < KEYFRAME_REQUEST_DEBOUNCE_MS) return;
   peerState.lastKeyframeRequestAt = now;
-  sendControl(peerId, { action: "keyframe_request", layer: "high" }).catch(() => {});
+  if (peerState.videoLayer === "none") return;
+  sendControl(peerId, { action: "keyframe_request", layer: peerState.videoLayer }).catch(() => {});
 }
 
 // ── AudioContext helpers ────────────────────────────────────────────
@@ -232,7 +231,7 @@ export function micLevelFromRms(rms: number): number {
 // Cheap counters logged as one `[stats]` line every few seconds during a
 // call (forwarded to the backend log), so "no audio/video" reports show
 // which stage the media stops at.
-export const rxStats = { audio: 0, h264: 0, jpeg: 0, audioPlayed: 0, videoDrawn: 0 };
+export const rxStats = { "audio-mixed": 0, h264: 0, jpeg: 0, audioPlayed: 0, videoDrawn: 0 };
 export function resetRxStats() {
-  rxStats.audio = rxStats.h264 = rxStats.jpeg = rxStats.audioPlayed = rxStats.videoDrawn = 0;
+  rxStats["audio-mixed"] = rxStats.h264 = rxStats.jpeg = rxStats.audioPlayed = rxStats.videoDrawn = 0;
 }

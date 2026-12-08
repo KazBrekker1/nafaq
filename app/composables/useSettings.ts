@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { ref } from "vue";
 
 // The display name is not here: it lives in the pinned-name store
 // (get_pinned_name / set_pinned_name, loaded by useCall).
@@ -8,6 +9,10 @@ export interface AppSettings {
   preferredSpeaker: string | null;
   videoQuality: "auto" | "low" | "medium" | "high";
   dataSaver: boolean;
+  /** Desktop: close to the tray. Android: keep the foreground service running. */
+  runInBackground: boolean;
+  launchAtLogin: boolean;
+  notificationsEnabled: boolean;
 }
 
 const settings = ref<AppSettings>({
@@ -16,6 +21,10 @@ const settings = ref<AppSettings>({
   preferredSpeaker: null,
   videoQuality: "auto",
   dataSaver: false,
+  // Until get_settings answers with the platform's real defaults.
+  runInBackground: false,
+  launchAtLogin: false,
+  notificationsEnabled: true,
 });
 
 let loadPromise: Promise<void> | null = null;

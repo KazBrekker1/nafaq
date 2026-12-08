@@ -205,6 +205,20 @@ impl Storage {
         Ok(contacts)
     }
 
+    #[cfg(desktop)]
+    pub fn get_contact(&self, node_id: &str) -> Result<Option<Contact>> {
+        let conn = self.lock();
+        Ok(conn
+            .query_row(
+                "SELECT node_id, display_name, added_at, last_seen, source, trust_state,
+                        relay_url, relay_updated_at
+                 FROM contacts WHERE node_id = ?1",
+                params![node_id],
+                Self::row_to_contact,
+            )
+            .optional()?)
+    }
+
     fn row_to_contact(row: &rusqlite::Row<'_>) -> rusqlite::Result<Contact> {
         let source_str: String = row.get(4)?;
         let trust_str: String = row.get(5)?;

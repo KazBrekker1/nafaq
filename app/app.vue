@@ -65,13 +65,51 @@ const { identityStatus, setAppForeground, relayStatus, nodeId } = useNodeRuntime
 const relayMark = computed(() => relayMarkState(relayStatus.value, !!nodeId.value));
 const toast = useToast();
 
-// Mobile backgrounding pauses presence gossip in the backend.
-function onVisibilityChange() {
-  void setAppForeground(!document.hidden);
+const { settings, save: saveSettings, ensureLoaded } = useSettings();
+const os = currentOs();
+
+// Backgrounding pauses presence gossip in the backend, unless the tray
+// (desktop) or the foreground service (Android) keeps the node alive.
+function syncForeground() {
+  void setAppForeground(shouldStayForeground({
+    hidden: document.hidden,
+    os,
+    runInBackground: settings.value.runInBackground,
+    androidServiceRunning: androidBridge()?.isBackgroundServiceRunning() ?? false,
+  }));
 }
-useEventListener(document, "visibilitychange", onVisibilityChange);
-onMounted(() => {
-  if (document.hidden) onVisibilityChange();
+watch(() => settings.value.runInBackground, syncForeground);
+
+// Android: the service's notification has a Stop action. If it was used while
+// we were away, the setting follows on return. Only after leaving the app, so
+// a service still starting up isn't mistaken for a stopped one.
+let leftApp = false;
+function reconcileAndroidService() {
+  if (!leftApp) return;
+  leftApp = false;
+  const bridge = androidBridge();
+  if (bridge && settings.value.runInBackground && !bridge.isBackgroundServiceRunning()) {
+    void saveSettings({ runInBackground: false });
+  }
+}
+
+useEventListener(document, "visibilitychange", () => {
+  if (document.hidden) leftApp = true;
+  else reconcileAndroidService();
+  syncForeground();
+});
+if (os === "android") {
+  useEventListener(window, "blur", () => { leftApp = true; });
+  useEventListener(window, "focus", reconcileAndroidService);
+}
+
+onMounted(async () => {
+  await ensureLoaded();
+  const bridge = androidBridge();
+  if (bridge && settings.value.runInBackground && !bridge.isBackgroundServiceRunning()) {
+    bridge.startBackgroundService();
+  }
+  syncForeground();
 });
 
 watch(missedCall, (missed) => {

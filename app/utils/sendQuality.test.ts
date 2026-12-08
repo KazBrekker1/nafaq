@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { applySendLevel, capProfileForPreference, fitCaptureDimensions, sendQualityForLevel } from "./sendQuality";
+import {
+  applySendLevel,
+  capProfileForPreference,
+  fitCaptureDimensions,
+  highLayerProfile,
+  LOW_LAYER_PROFILE,
+  sendQualityForLevel,
+} from "./sendQuality";
 
 const base = { bitrateBps: 400_000, fps: 12, maxWidth: 640, maxHeight: 360 };
 
@@ -72,5 +79,20 @@ describe("fitCaptureDimensions", () => {
 
   it("uses the box itself when the source size is unknown", () => {
     expect(fitCaptureDimensions(0, 0, bounds)).toEqual({ width: 640, height: 360 });
+  });
+});
+
+describe("simulcast layer profiles", () => {
+  // Must stay in step with quality_profile_for_peers (connection.rs) and
+  // LOW_LAYER_PROFILE (quality.rs).
+  it("High is the 0–2 peer profile, capped on phones", () => {
+    expect(highLayerProfile(false)).toEqual({ bitrateBps: 850_000, fps: 24, maxWidth: 1280, maxHeight: 720 });
+    expect(highLayerProfile(true)).toEqual({ bitrateBps: 850_000, fps: 15, maxWidth: 960, maxHeight: 540 });
+  });
+
+  it("Low is a fixed 320×180 thumbnail", () => {
+    expect(LOW_LAYER_PROFILE).toEqual({ bitrateBps: 120_000, fps: 10, maxWidth: 320, maxHeight: 180 });
+    expect(fitCaptureDimensions(1280, 720, LOW_LAYER_PROFILE)).toEqual({ width: 320, height: 180 });
+    expect(fitCaptureDimensions(720, 1280, LOW_LAYER_PROFILE)).toEqual({ width: 180, height: 320 });
   });
 });

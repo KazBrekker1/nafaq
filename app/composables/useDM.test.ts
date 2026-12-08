@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StoredDmMessage } from "./useDM";
 
 type Handler = (event: { payload: unknown }) => void;
@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   handlers: new Map<string, Handler>(),
   identityHandlers: [] as Array<() => unknown>,
   platform: vi.fn(() => "macos"),
+  settings: { value: { notificationsEnabled: true } },
+  blocked: new Set<string>(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
@@ -18,6 +20,13 @@ vi.mock("@tauri-apps/api/event", () => ({
   }),
 }));
 vi.mock("@tauri-apps/plugin-os", () => ({ platform: mocks.platform }));
+vi.mock("./useSettings", () => ({ useSettings: () => ({ settings: mocks.settings }) }));
+vi.mock("./useContacts", () => ({
+  useContacts: () => ({
+    isBlocked: (id: string) => mocks.blocked.has(id),
+    displayName: (id: string) => (id === "layla" ? "Layla" : `${id.slice(0, 8)}…`),
+  }),
+}));
 vi.mock("./useNodeRuntime", () => ({
   onIdentityChanged: (handler: () => unknown) => {
     mocks.identityHandlers.push(handler);
@@ -256,5 +265,72 @@ describe("useDM", () => {
 
     expect(dm.totalUnread.value).toBe(0);
     expect(dm.conversationList.value).toHaveLength(0);
+  });
+});
+
+describe("useDM Android notifications", () => {
+  const bridge = { notifyMessage: vi.fn(), cancelMessageNotification: vi.fn() };
+  const win = window as unknown as { __NAFAQ_ANDROID__?: typeof bridge };
+  let hidden = true;
+
+  beforeEach(() => {
+    mocks.invoke.mockReset();
+    backend();
+    bridge.notifyMessage.mockReset();
+    bridge.cancelMessageNotification.mockReset();
+    mocks.settings.value.notificationsEnabled = true;
+    mocks.blocked.clear();
+    hidden = true;
+    win.__NAFAQ_ANDROID__ = bridge;
+    vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+  });
+
+  afterEach(() => {
+    delete win.__NAFAQ_ANDROID__;
+    vi.restoreAllMocks();
+  });
+
+  const text = (content: string, peerId = "layla", id = "t1") =>
+    ({ peer_id: peerId, message: { type: "text" }, stored: row({ id, peerId, direction: "in", content }) });
+
+  it("notifies texts and file offers while hidden, once per message", async () => {
+    await freshDM();
+    emit("dm-received", text("  salam  "));
+    emit("dm-received", text("  salam  "));
+    emit("dm-file-offered", { peer_id: "layla", message: row({ id: "f1", peerId: "layla", direction: "in", kind: "file", fileName: "a.pdf", status: "offered" }) });
+
+    expect(bridge.notifyMessage.mock.calls).toEqual([
+      ["Layla", "salam", "layla"],
+      ["Layla", "Sent a file: a.pdf", "layla"],
+    ]);
+  });
+
+  it("truncates long previews", async () => {
+    await freshDM();
+    emit("dm-received", text("x".repeat(150)));
+    expect(bridge.notifyMessage).toHaveBeenCalledWith("Layla", `${"x".repeat(100)}…`, "layla");
+  });
+
+  it("stays quiet when visible, disabled, blocked or off Android", async () => {
+    await freshDM();
+    hidden = false;
+    emit("dm-received", text("visible", "layla", "1"));
+    hidden = true;
+    mocks.settings.value.notificationsEnabled = false;
+    emit("dm-received", text("disabled", "layla", "2"));
+    mocks.settings.value.notificationsEnabled = true;
+    mocks.blocked.add("layla");
+    emit("dm-received", text("blocked", "layla", "3"));
+    mocks.blocked.clear();
+    delete win.__NAFAQ_ANDROID__;
+    expect(() => emit("dm-received", text("desktop", "layla", "4"))).not.toThrow();
+
+    expect(bridge.notifyMessage).not.toHaveBeenCalled();
+  });
+
+  it("clears a conversation's notification when it is opened", async () => {
+    const dm = await freshDM();
+    await dm.openConversation("layla");
+    expect(bridge.cancelMessageNotification).toHaveBeenCalledWith("layla");
   });
 });

@@ -1,13 +1,18 @@
 import { useSettings } from "~/composables/useSettings";
-import { applySendLevel, capProfileForPreference, fitCaptureDimensions, type VideoProfile } from "~/utils/sendQuality";
-import { isAndroid } from "./shared";
+import {
+  applySendLevel,
+  capProfileForPreference,
+  fitCaptureDimensions,
+  highLayerProfile,
+  LOW_LAYER_PROFILE,
+  type VideoProfile,
+} from "~/utils/sendQuality";
+import { isMobile } from "./shared";
 
-export const DEFAULT_PROFILE: VideoProfile = {
-  bitrateBps: 400_000,
-  fps: isAndroid ? 8 : 12,
-  maxWidth: 640,
-  maxHeight: 360,
-};
+/** High simulcast layer at its best (phones capped to 960×540 @ 15 fps). */
+export const DEFAULT_PROFILE: VideoProfile = highLayerProfile(isMobile);
+/** Low simulcast layer: fixed, never follows the call size or congestion. */
+export const LOW_PROFILE: VideoProfile = LOW_LAYER_PROFILE;
 
 // Call-size profile (quality-profile-changed), capped by the user's video
 // quality / data saver settings, and the backend controller's congestion
@@ -35,9 +40,9 @@ export function noteQualityProfileEvent() {
 export function setBaseProfileFromBackend({ bitrate_bps, fps, max_width, max_height }: QualityProfilePayload) {
   callSizeProfile = {
     bitrateBps: bitrate_bps,
-    fps: isAndroid ? Math.min(fps, DEFAULT_PROFILE.fps) : fps,
-    maxWidth: max_width,
-    maxHeight: max_height,
+    fps: Math.min(fps, DEFAULT_PROFILE.fps),
+    maxWidth: Math.min(max_width, DEFAULT_PROFILE.maxWidth),
+    maxHeight: Math.min(max_height, DEFAULT_PROFILE.maxHeight),
   };
   refreshBaseProfile();
 }
