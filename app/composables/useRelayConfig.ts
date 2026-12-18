@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ref } from "vue";
+import { onIdentityChanged } from "./useNodeRuntime";
 
 // commands.rs relay commands (all camelCase).
 export const DEFAULT_RELAY_ID = "default";
@@ -59,13 +60,26 @@ export interface ShareAddress {
 }
 
 const config = ref<RelayConfigSnapshot | null>(null);
+let revision = 0;
 
 async function apply(request: Promise<RelayConfigSnapshot>): Promise<RelayConfigSnapshot> {
-  config.value = await request;
-  return config.value;
+  const token = ++revision;
+  const next = await request;
+  if (token === revision) config.value = next;
+  return next;
 }
 
 const refresh = () => apply(invoke<RelayConfigSnapshot>("get_relay_config"));
+
+const offIdentityChanged = onIdentityChanged(async () => {
+  revision += 1;
+  config.value = null;
+  try {
+    await refresh();
+  } catch {
+    // Best-effort refresh on identity change.
+  }
+});
 
 export function useRelayConfig() {
   return {
@@ -89,4 +103,12 @@ export function useRelayConfig() {
       invoke<ParsedContactAddress>("parse_contact_address", { input: input.trim() }),
     getShareAddress: () => invoke<ShareAddress>("get_share_address"),
   };
+}
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    offIdentityChanged();
+    revision += 1;
+    config.value = null;
+  });
 }

@@ -1,3 +1,6 @@
+const rawBaseUrl = process.env.NUXT_APP_BASE_URL || "/";
+const basePrefix = rawBaseUrl.endsWith("/") ? rawBaseUrl : `${rawBaseUrl}/`;
+
 export default defineNuxtConfig({
   ssr: false,
   modules: ["@nuxt/ui", "@vueuse/nuxt"],
@@ -12,11 +15,20 @@ export default defineNuxtConfig({
 
   app: {
     head: {
+      title: "Nafaq",
       // maximum-scale stops iOS zooming into text fields under 16px.
       viewport: "width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover",
+      link: [
+        { rel: "manifest", href: `${basePrefix}manifest.webmanifest` },
+        { rel: "icon", href: `${basePrefix}favicon.svg`, type: "image/svg+xml" },
+        { rel: "apple-touch-icon", href: `${basePrefix}apple-touch-icon.png` },
+      ],
       meta: [
         { name: "theme-color", content: "#000000" },
         { name: "format-detection", content: "telephone=no" },
+        { name: "apple-mobile-web-app-capable", content: "yes" },
+        { name: "apple-mobile-web-app-status-bar-style", content: "black-translucent" },
+        { name: "apple-mobile-web-app-title", content: "Nafaq" },
       ],
     },
   },
@@ -76,12 +88,17 @@ export default defineNuxtConfig({
         "lucide:mic-off",
         "lucide:minimize",
         "lucide:paperclip",
+        "lucide:pause",
         "lucide:pencil",
         "lucide:phone",
         "lucide:phone-off",
+        "lucide:play",
         "lucide:plus",
         "lucide:qr-code",
+        "lucide:radio-tower",
         "lucide:refresh-cw",
+        "lucide:reply",
+        "lucide:scan-line",
         "lucide:search",
         "lucide:send",
         "lucide:sliders-horizontal",

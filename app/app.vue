@@ -39,7 +39,8 @@
       <IncomingCallBanner
         v-if="state === 'ringing' && incomingInvite"
         :caller-name="contactName(incomingInvite.peerId)"
-        @accept="acceptInvite"
+        @accept="acceptInvite({ video: true })"
+        @accept-audio="acceptInvite({ video: false })"
         @decline="declineInvite"
       />
     </Transition>
@@ -49,14 +50,15 @@
 <script setup lang="ts">
 import { navTabFor } from "~/utils/navTabs";
 import { relayMarkState } from "~/utils/nafaqMark";
+import { parsePendingNotificationTap, type NafaqAndroidNav } from "~/utils/androidBridge";
 
 const route = useRoute();
 const currentTab = computed(() => navTabFor(route.path));
-// The phone header and tab bar (and, from md, the pane insets). /call and
-// /dm/* are full-screen on phones; from md the rail stays on every route.
+// The phone header and tab bar (and, from md, the pane insets). /call,
+// /dm/* and /group/* are full-screen on phones; from md the rail stays on every route.
 const showNav = computed(() => {
   const path = route.path;
-  return path !== '/call' && !path.startsWith('/dm/');
+  return path !== "/call" && !path.startsWith("/dm/") && !path.startsWith("/group/");
 });
 
 const { state, incomingInvite, missedCall, acceptInvite, declineInvite } = useCall();
@@ -66,7 +68,24 @@ const relayMark = computed(() => relayMarkState(relayStatus.value, !!nodeId.valu
 const toast = useToast();
 
 const { settings, save: saveSettings, ensureLoaded } = useSettings();
+const colorMode = useColorMode();
 const os = currentOs();
+
+watch(() => settings.value.theme, (theme) => {
+  if (theme === "system" || theme === "light" || theme === "dark") {
+    colorMode.preference = theme;
+  }
+}, { immediate: true });
+
+function handleAndroidNotificationTap(peerId: string, kind: "dm" | "call") {
+  if (!peerId) return;
+  androidBridge()?.consumePendingNotificationTap?.();
+  if (kind === "dm") {
+    void navigateTo(`/dm/${peerId}`);
+  } else if (kind === "call" && route.path !== "/call") {
+    void navigateTo(`/dm/${peerId}`);
+  }
+}
 
 // Backgrounding pauses presence gossip in the backend, unless the tray
 // (desktop) or the foreground service (Android) keeps the node alive.
@@ -98,14 +117,19 @@ useEventListener(document, "visibilitychange", () => {
   else reconcileAndroidService();
   syncForeground();
 });
-if (os === "android") {
-  useEventListener(window, "blur", () => { leftApp = true; });
-  useEventListener(window, "focus", reconcileAndroidService);
-}
 
 onMounted(async () => {
-  await ensureLoaded();
   const bridge = androidBridge();
+  if (typeof window !== "undefined") {
+    (window as unknown as { __NAFAQ_ANDROID_NAV__?: NafaqAndroidNav }).__NAFAQ_ANDROID_NAV__ = {
+      onNotificationTap: handleAndroidNotificationTap,
+    };
+  }
+  const pendingTap = parsePendingNotificationTap(bridge?.consumePendingNotificationTap?.());
+  if (pendingTap) {
+    handleAndroidNotificationTap(pendingTap.peerId, pendingTap.kind);
+  }
+  await ensureLoaded();
   if (bridge && settings.value.runInBackground && !bridge.isBackgroundServiceRunning()) {
     bridge.startBackgroundService();
   }
@@ -114,7 +138,7 @@ onMounted(async () => {
 
 watch(missedCall, (missed) => {
   if (missed) {
-    toast.add({ title: `Missed call from ${missed.callerName}`, icon: "i-heroicons-phone-x-mark", duration: 4000 });
+    toast.add({ title: `Missed call from ${missed.callerName}`, icon: "i-lucide-phone-missed", duration: 4000 });
   }
 });
 </script>

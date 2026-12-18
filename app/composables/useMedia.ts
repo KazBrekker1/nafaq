@@ -5,8 +5,10 @@ import {
   setCaptureAudioMuted,
   setCaptureVideoMuted,
 } from "./media/capture";
+import { applyPreferredSpeaker } from "./media/audioPlayback";
 import { micLevelFromRms } from "./media/shared";
 import { androidBridge, type AndroidAudioRoute } from "~/utils/androidBridge";
+import { isAndroidDevice, isMobileDevice } from "~/utils/platform";
 
 export interface MediaDevice {
   deviceId: string;
@@ -20,16 +22,22 @@ const MIC_LEVEL_INTERVAL_MS = 66;
 const localStream = shallowRef<MediaStream | null>(null);
 const cameras = ref<MediaDevice[]>([]);
 const microphones = ref<MediaDevice[]>([]);
+const speakers = ref<MediaDevice[]>([]);
 const selectedCamera = ref("");
 const selectedMic = ref("");
+const selectedSpeaker = ref("");
+const facingMode = ref<"user" | "environment">("user");
 const micLevel = ref(0);
 const audioMuted = ref(false);
 const videoMuted = ref(false);
 const error = ref<string | null>(null);
 
-const IS_ANDROID = typeof navigator !== "undefined" && /android/i.test(navigator.userAgent);
-const IS_MOBILE = IS_ANDROID || (typeof navigator !== "undefined" && /iphone|ipad|ipod/i.test(navigator.userAgent));
-const isAndroidPlatformRef = ref(IS_ANDROID);
+const canPickSpeaker = typeof window !== "undefined" && (
+  "setSinkId" in (globalThis.AudioContext?.prototype ?? {})
+  || "setSinkId" in (globalThis.HTMLMediaElement?.prototype ?? {})
+);
+
+const isAndroidPlatformRef = ref(isAndroidDevice());
 const isAndroidPlatform: Readonly<Ref<boolean>> = readonly(isAndroidPlatformRef);
 const androidAudioRoute = ref<AndroidAudioRoute>("earpiece");
 const hasBluetoothAudio = ref(false);
@@ -49,11 +57,14 @@ let preferredFacing: "user" | "environment" | null = null;
 let prefsSeeded = false;
 let prefsPromise: Promise<void> | null = null;
 let captureLevelWatchStarted = false;
+let deviceChangeListenerAttached = false;
+let deviceChangeHandler: (() => void) | null = null;
 
 function seedPrefsFromSettings() {
   const { settings } = useSettings();
   if (!selectedCamera.value && settings.value.preferredCamera) selectedCamera.value = settings.value.preferredCamera;
   if (!selectedMic.value && settings.value.preferredMic) selectedMic.value = settings.value.preferredMic;
+  if (!selectedSpeaker.value && settings.value.preferredSpeaker) selectedSpeaker.value = settings.value.preferredSpeaker;
 }
 
 // Persisted device preferences load asynchronously; wait for them once so
@@ -154,6 +165,9 @@ export function useMedia() {
       microphones.value = devices
         .filter((d) => d.kind === "audioinput")
         .map((d) => ({ deviceId: d.deviceId, label: d.label || `Mic ${d.deviceId.slice(0, 8)}` }));
+      speakers.value = devices
+        .filter((d) => d.kind === "audiooutput")
+        .map((d) => ({ deviceId: d.deviceId, label: d.label || `Speaker ${d.deviceId.slice(0, 8)}` }));
       const firstCamera = cameras.value[0];
       const firstMic = microphones.value[0];
       if (!selectedCamera.value && firstCamera) selectedCamera.value = firstCamera.deviceId;
@@ -161,6 +175,14 @@ export function useMedia() {
     } catch (e: unknown) {
       error.value = `Device enumeration failed: ${e instanceof Error ? e.message : String(e)}`;
     }
+  }
+
+  if (!deviceChangeListenerAttached && typeof navigator !== "undefined" && navigator.mediaDevices?.addEventListener) {
+    deviceChangeListenerAttached = true;
+    deviceChangeHandler = () => {
+      void enumerateDevices();
+    };
+    navigator.mediaDevices.addEventListener("devicechange", deviceChangeHandler);
   }
 
   // Stops the current stream and meter without touching mute state (a
@@ -172,21 +194,18 @@ export function useMedia() {
     micLevel.value = 0;
   }
 
-  /** Returns whether a stream with video was acquired. `releaseCamera` stops
-   *  the current camera first — Android's camera HAL won't open a second one
-   *  while it's held (NotReadableError). */
-  async function startPreview({ releaseCamera = false }: { releaseCamera?: boolean } = {}) {
+  async function runPreview(releaseCamera: boolean): Promise<{ gotVideo: boolean; cancelled: boolean }> {
     error.value = null;
 
     if (!navigator.mediaDevices?.getUserMedia) {
       error.value = MEDIA_API_UNAVAILABLE;
-      return false;
+      return { gotVideo: false, cancelled: false };
     }
 
     const token = ++previewToken;
     const stale = () => token !== previewToken;
     await ensurePrefsLoaded();
-    if (stale()) return false;
+    if (stale()) return { gotVideo: false, cancelled: true };
     if (releaseCamera) localStream.value?.getVideoTracks().forEach((t) => t.stop());
 
     // Capture is downscaled to at most 640x360 @ 12 fps before encoding;
@@ -243,48 +262,69 @@ export function useMedia() {
         stream = await getUserMediaWithFallback(true);
         break;
       } catch (e: unknown) {
-        if (stale()) return false;
+        if (stale()) return { gotVideo: false, cancelled: true };
         const name = e instanceof DOMException || e instanceof Error ? e.name : "";
         if (name === "NotReadableError" && attempt < 2) {
           await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
-          if (stale()) return false;
+          if (stale()) return { gotVideo: false, cancelled: true };
           continue;
         }
         try {
           stream = await getUserMediaWithFallback(false);
-          error.value = "Camera unavailable — audio only.";
+          if (!stale()) error.value = "Camera unavailable — audio only.";
         } catch {
           if (!stale()) error.value = `Camera/mic access failed: ${e instanceof Error ? e.message : String(e)}`;
-          return false;
+          return { gotVideo: false, cancelled: stale() };
         }
         break;
       }
     }
 
-    if (!stream) return false;
+    if (!stream) return { gotVideo: false, cancelled: stale() };
     if (stale()) {
       // Superseded while getUserMedia was in flight — release the capture.
       stream.getTracks().forEach((t) => t.stop());
-      return false;
+      return { gotVideo: false, cancelled: true };
     }
 
     releasePreview();
     localStream.value = stream;
+    // Android: ensure call foreground service is running once mic permission is granted.
+    try {
+      androidBridge()?.ensureCallServiceRunning?.();
+    } catch (e) {
+      console.warn("[media] ensureCallServiceRunning failed:", e);
+    }
     // Remember what was actually opened (fallbacks may differ from the pick).
-    const videoId = stream.getVideoTracks()[0]?.getSettings().deviceId;
+    const videoSettings = stream.getVideoTracks()[0]?.getSettings();
+    const videoId = videoSettings?.deviceId;
     const audioId = stream.getAudioTracks()[0]?.getSettings().deviceId;
     if (videoId) selectedCamera.value = videoId;
     if (audioId) selectedMic.value = audioId;
+    if (videoSettings?.facingMode === "environment" || videoSettings?.facingMode === "user") {
+      facingMode.value = videoSettings.facingMode;
+    } else if (preferredFacing) {
+      facingMode.value = preferredFacing;
+    } else {
+      facingMode.value = "user";
+    }
     applyMuteState();
 
     await enumerateDevices();
     if (stale() || localStream.value !== stream) {
       // stopPreview ran during enumeration: it already stopped this stream.
       stream.getTracks().forEach((t) => t.stop());
-      return false;
+      return { gotVideo: false, cancelled: true };
     }
     startMicLevelMonitor(stream);
-    return stream.getVideoTracks().length > 0;
+    return { gotVideo: stream.getVideoTracks().length > 0, cancelled: false };
+  }
+
+  /** Returns whether a stream with video was acquired. `releaseCamera` stops
+   *  the current camera first — Android's camera HAL won't open a second one
+   *  while it's held (NotReadableError). */
+  async function startPreview({ releaseCamera = false }: { releaseCamera?: boolean } = {}) {
+    return (await runPreview(releaseCamera)).gotVideo;
   }
 
   // Mid-call device switch. Desktop keeps the old stream until the new one
@@ -297,14 +337,16 @@ export function useMedia() {
     selected.value = deviceId;
     if (kind === "camera") preferredFacing = null;
     if (!localStream.value) return;
-    const releaseCamera = kind === "camera" || IS_ANDROID;
+    const releaseCamera = kind === "camera" || isAndroidDevice();
     const hadVideo = localStream.value.getVideoTracks().length > 0;
-    const gotVideo = await startPreview({ releaseCamera });
-    if (hadVideo && !gotVideo && previous !== deviceId) {
+    const { gotVideo, cancelled } = await runPreview(releaseCamera);
+    if (!cancelled && hadVideo && !gotVideo && previous !== deviceId) {
       const failure = error.value;
       selected.value = previous;
-      await startPreview({ releaseCamera: true });
-      error.value = failure ?? `Couldn't switch ${kind}; kept the previous one.`;
+      const rollback = await runPreview(true);
+      if (!rollback.cancelled) {
+        error.value = failure ?? `Couldn't switch ${kind}; kept the previous one.`;
+      }
     }
   }
 
@@ -351,12 +393,24 @@ export function useMedia() {
     void broadcastControl({ action: "video_off", off: videoMuted.value });
   }
 
+  function setVideoMuted(muted: boolean) {
+    videoMuted.value = muted;
+    applyMuteState();
+    void broadcastControl({ action: "video_off", off: videoMuted.value });
+  }
+
   async function switchCamera(deviceId: string) {
     await switchDevice("camera", deviceId);
   }
 
   async function switchMic(deviceId: string) {
     await switchDevice("mic", deviceId);
+  }
+
+  async function switchSpeaker(deviceId: string) {
+    selectedSpeaker.value = deviceId;
+    await useSettings().save({ preferredSpeaker: deviceId || null });
+    applyPreferredSpeaker();
   }
 
   // Front/rear on phones (by facing mode, or the camera labelled with the
@@ -370,7 +424,7 @@ export function useMedia() {
       ? settings.facingMode
       : null;
 
-    if (IS_MOBILE || currentFacing) {
+    if (isMobileDevice() || currentFacing) {
       // Unknown facing: phones open the front camera for calls by default.
       const facingNow = currentFacing ?? preferredFacing ?? "user";
       const target: "user" | "environment" = facingNow === "user" ? "environment" : "user";
@@ -388,13 +442,15 @@ export function useMedia() {
       preferredFacing = target;
       if (!localStream.value) return;
       const hadVideo = localStream.value.getVideoTracks().length > 0;
-      const gotVideo = await startPreview({ releaseCamera: true });
-      if (hadVideo && !gotVideo) {
+      const { gotVideo, cancelled } = await runPreview(true);
+      if (!cancelled && hadVideo && !gotVideo) {
         const failure = error.value;
         selectedCamera.value = previousCamera;
         preferredFacing = previousFacing;
-        await startPreview({ releaseCamera: true });
-        error.value = failure ?? "Couldn't flip the camera; kept the current one.";
+        const rollback = await runPreview(true);
+        if (!rollback.cancelled) {
+          error.value = failure ?? "Couldn't flip the camera; kept the current one.";
+        }
       }
       return;
     }
@@ -457,12 +513,24 @@ export function useMedia() {
   }
 
   return {
-    localStream, cameras, microphones, selectedCamera, selectedMic,
+    localStream, cameras, microphones, speakers, selectedCamera, selectedMic, selectedSpeaker,
+    canPickSpeaker, facingMode,
     micLevel, audioMuted, videoMuted, error,
     enumerateDevices, startPreview, stopPreview,
-    toggleAudio, toggleVideo, switchCamera, switchMic,
+    toggleAudio, toggleVideo, setVideoMuted, switchCamera, switchMic, switchSpeaker,
     isAndroidPlatform, androidAudioRoute, hasBluetoothAudio,
     flipCamera, startAndroidCallMode, stopAndroidCallMode,
     setAndroidAudioRoute, refreshAndroidAudioState,
   };
+}
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    stopMicLevelMonitor();
+    if (deviceChangeHandler && typeof navigator !== "undefined" && navigator.mediaDevices?.removeEventListener) {
+      navigator.mediaDevices.removeEventListener("devicechange", deviceChangeHandler);
+    }
+    deviceChangeListenerAttached = false;
+    deviceChangeHandler = null;
+  });
 }

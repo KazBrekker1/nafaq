@@ -3,21 +3,21 @@
 // with the peer's audio, or backend-decoded JPEG frames are drawn. Driven by
 // receiveVideo.ts, which keeps the error-storm / keyframe policy.
 
+import {
+  closeScheduledFrames,
+  computeSyncDelayMs,
+  DECODER_CODEC,
+  MAX_DECODE_QUEUE,
+  pushScheduledFrame,
+  takeLatestDueFrame,
+  wallMs,
+  type ScheduledFrame,
+} from "./videoSync";
 import type { VideoWorkerEvent, VideoWorkerRequest } from "./videoWorkerProtocol";
 
-const DECODER_CODEC = "avc1.42E01F";
-const MAX_DECODE_QUEUE = 3;
-const SYNC_MIN_AHEAD_US = 35_000;
-const SYNC_MAX_AHEAD_US = 400_000;
-const MAX_SCHEDULED_FRAMES = 6;
 /** Playout estimates older than this are not trusted for A/V sync. */
 const SYNC_MAX_AGE_MS = 500;
 const STATS_INTERVAL_MS = 1000;
-
-interface ScheduledFrame {
-  frame: VideoFrame;
-  dueAt: number;
-}
 
 interface PendingJpeg {
   bytes: Uint8Array;
@@ -55,11 +55,6 @@ const surfaces = new Map<number, Surface>();
 const peers = new Map<string, PeerVideo>();
 let drawn = 0;
 
-/** Same clock as the main thread's `performance.timeOrigin + now()`. */
-function wallMs() {
-  return performance.timeOrigin + performance.now();
-}
-
 function post(message: VideoWorkerEvent) {
   scope.postMessage(message);
 }
@@ -82,16 +77,14 @@ function drawFrame(peer: PeerVideo, frame: VideoFrame) {
 function clearScheduled(peer: PeerVideo) {
   if (peer.timer !== null) clearTimeout(peer.timer);
   peer.timer = null;
-  for (const { frame } of peer.frames) frame.close();
-  peer.frames = [];
+  closeScheduledFrames(peer.frames);
 }
 
 function syncDelayMs(peer: PeerVideo, tsUs: number): number {
   if (peer.playoutUs === null) return 0;
   const age = wallMs() - peer.syncAt;
   if (age < 0 || age > SYNC_MAX_AGE_MS) return 0;
-  const aheadUs = tsUs - (peer.playoutUs + age * 1000);
-  return aheadUs > SYNC_MIN_AHEAD_US && aheadUs < SYNC_MAX_AHEAD_US ? aheadUs / 1000 : 0;
+  return computeSyncDelayMs(tsUs, peer.playoutUs + age * 1000);
 }
 
 function armTimer(peer: PeerVideo) {
@@ -107,18 +100,8 @@ function armTimer(peer: PeerVideo) {
 
 // Draws the newest due frame; older due ones are superseded and closed.
 function flushDue(peer: PeerVideo) {
-  const now = performance.now() + 2;
-  let due = -1;
-  for (let i = 0; i < peer.frames.length; i++) {
-    if (peer.frames[i]!.dueAt <= now) due = i;
-    else break;
-  }
-  if (due >= 0) {
-    const ready = peer.frames.splice(0, due + 1);
-    const latest = ready.pop()!;
-    for (const { frame } of ready) frame.close();
-    drawFrame(peer, latest.frame);
-  }
+  const latest = takeLatestDueFrame(peer.frames);
+  if (latest) drawFrame(peer, latest);
   armTimer(peer);
 }
 
@@ -129,8 +112,7 @@ function present(peer: PeerVideo, frame: VideoFrame) {
     drawFrame(peer, frame);
     return;
   }
-  peer.frames.push({ frame, dueAt: performance.now() + delayMs });
-  while (peer.frames.length > MAX_SCHEDULED_FRAMES) peer.frames.shift()!.frame.close();
+  pushScheduledFrame(peer.frames, frame, performance.now() + delayMs);
   if (peer.timer === null) armTimer(peer);
 }
 

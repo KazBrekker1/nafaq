@@ -28,6 +28,7 @@ mod dm;
 
 use dm::*;
 pub use dm::PeerTrust;
+pub(crate) use dm::{voice_extension_for_mime, voice_mime_for_extension};
 
 const CALL_DIAL_TIMEOUT: Duration = Duration::from_secs(20);
 const MESH_DIAL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -551,6 +552,27 @@ fn call_gate_rejection(direction: ConnectionDirection) -> Result<()> {
 const RECEIVER_KEYFRAME_REQUEST_INTERVAL: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerConnectionPath {
+    pub peer_id: String,
+    /// `"direct"` (UDP hole-punched), `"relay"` (relay-backed), or `"none"`.
+    pub transport: String,
+    /// Live RTT in milliseconds on the selected path, if available.
+    pub rtt_ms: Option<u64>,
+    /// `"call"` or `"dm"` indicating which connection was inspected.
+    pub scope: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct SelectedPathSnapshot {
+    is_direct: bool,
+    rtt_ms: Option<u64>,
+    lost_packets: u64,
+    lost_bytes: u64,
+    path_key: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct NetworkPeerStats {
     pub peer_id: String,
     pub rtt_ms: u64,
@@ -748,6 +770,8 @@ pub struct ConnectionManager {
     outbox_flushing: Arc<StdMutex<HashSet<String>>>,
     /// Per-layer IDR requests, coalesced across peers.
     keyframe_gate: Arc<StdMutex<KeyframeGate>>,
+    /// Set once at startup (`set_blobs`), for auto-fetching incoming voice notes.
+    blobs: Arc<OnceLock<(crate::blobs::BlobsService, std::path::PathBuf)>>,
 }
 
 impl std::fmt::Debug for ConnectionManager {
@@ -793,6 +817,7 @@ impl ConnectionManager {
             allow_private_announce_ips: cfg!(test),
             outbox_flushing: Arc::new(StdMutex::new(HashSet::new())),
             keyframe_gate: Arc::new(StdMutex::new(KeyframeGate::default())),
+            blobs: Arc::new(OnceLock::new()),
         }
     }
 
@@ -869,14 +894,17 @@ impl ConnectionManager {
 
     /// Handles a CallDecline from `peer_id`: closes the call session only if
     /// it answers our last outstanding invite and no call peer is connected.
-    async fn handle_call_decline(&self, peer_id: &str) {
-        let close = {
+    /// Returns whether `peer_id` was actually a pending invitee.
+    async fn handle_call_decline(&self, peer_id: &str) -> bool {
+        let (was_invited, close) = {
             let mut invitees = self.lock_pending_invitees();
-            invitees.remove(peer_id) && invitees.is_empty()
+            let removed = invitees.remove(peer_id);
+            (removed, removed && invitees.is_empty())
         };
         if close && self.peer_count().await == 0 {
             self.set_active_call(None);
         }
+        was_invited
     }
 
     pub(crate) fn record_pending_invitee(&self, peer_id: &str) {
@@ -900,6 +928,14 @@ impl ConnectionManager {
     pub fn set_presence(&self, presence: Arc<crate::presence::PresenceManager>) {
         if self.presence.set(presence).is_err() {
             tracing::warn!("ConnectionManager presence already set; ignoring");
+        }
+    }
+
+    /// Installs the blob service and voice-notes directory for automatic
+    /// incoming voice note downloads.
+    pub fn set_blobs(&self, blobs: crate::blobs::BlobsService, voice_notes_dir: std::path::PathBuf) {
+        if self.blobs.set((blobs, voice_notes_dir)).is_err() {
+            tracing::warn!("ConnectionManager blobs already set; ignoring");
         }
     }
 
@@ -1376,17 +1412,6 @@ impl ConnectionManager {
             anyhow::bail!("endpoint not initialized");
         };
 
-        if !self
-            .should_accept_call_connection(&peer_id, direction, connection.stable_id())
-            .await
-        {
-            tracing::info!(
-                "Closing duplicate {direction:?} call connection for peer {peer_id}; existing connection wins"
-            );
-            connection.close(0u32.into(), CLOSE_DUPLICATE_CALL_CONNECTION);
-            return Ok(());
-        }
-
         // Keep the transport-level uni-stream cap (256) — do NOT raise it back
         // to thousands here, which reopened the unbounded-accept-task DoS the
         // transport config closes. 256 is ample headroom for pipelined video.
@@ -1399,7 +1424,8 @@ impl ConnectionManager {
         control_send.set_priority(100)?;
 
         // Prove we hold the room secret, then demand the same from the peer
-        // before it gets anywhere near the peer map, media or chat.
+        // BEFORE evicting any existing call peer or touching the peer map, so
+        // an unauthenticated dial can never disconnect a live call peer.
         let auth = ControlAction::CallAuth {
             mac: call_auth::compute_auth_mac(&room_secret, &local_id, &peer_id),
         };
@@ -1431,6 +1457,17 @@ impl ConnectionManager {
                 };
             }
         };
+
+        if !self
+            .should_accept_call_connection(&peer_id, direction, connection.stable_id())
+            .await
+        {
+            tracing::info!(
+                "Closing duplicate {direction:?} call connection for peer {peer_id}; existing connection wins"
+            );
+            connection.close(0u32.into(), CLOSE_DUPLICATE_CALL_CONNECTION);
+            return Ok(());
+        }
 
         // A new connection has no reference chain yet.
         let pending_keyframe = Arc::new(AtomicBool::new(true));
@@ -2644,41 +2681,120 @@ impl ConnectionManager {
             .map_err(|e| anyhow::anyhow!("control write to {peer_id} failed: {e}"))
     }
 
+    fn inspect_selected_path(connection: &Connection) -> SelectedPathSnapshot {
+        let paths = connection.paths();
+        let selected = paths
+            .iter()
+            .find(|path| path.is_selected())
+            .or_else(|| paths.iter().next());
+        match selected {
+            Some(path) => {
+                let stats = path.stats();
+                SelectedPathSnapshot {
+                    is_direct: path.remote_addr().is_ip(),
+                    rtt_ms: Some(stats.rtt.as_millis() as u64),
+                    lost_packets: stats.lost_packets,
+                    lost_bytes: stats.lost_bytes,
+                    path_key: Some(format!("{:?}|{:?}", path.id(), path.remote_addr())),
+                }
+            }
+            None => SelectedPathSnapshot {
+                is_direct: false,
+                rtt_ms: connection.rtt(PathId::ZERO).map(|rtt| rtt.as_millis() as u64),
+                lost_packets: 0,
+                lost_bytes: 0,
+                path_key: None,
+            },
+        }
+    }
+
     pub async fn snapshot_network_stats(&self) -> Vec<NetworkPeerStats> {
         let peers = self.peers.lock().await;
 
         peers
             .iter()
             .map(|(peer_id, peer)| {
-                let paths = peer.connection.paths();
-                let selected = paths
-                    .iter()
-                    .find(|path| path.is_selected())
-                    .or_else(|| paths.iter().next());
-                let path_key = selected
-                    .as_ref()
-                    .map(|path| format!("{:?}|{:?}", path.id(), path.remote_addr()));
-                let path_stats = selected.map(|path| path.stats());
-
-                let rtt_ms = path_stats
-                    .map(|path| path.rtt.as_millis() as u64)
-                    .or_else(|| {
-                        peer.connection
-                            .rtt(PathId::ZERO)
-                            .map(|rtt| rtt.as_millis() as u64)
-                    })
-                    .unwrap_or_default();
-                let lost_packets = path_stats.map(|path| path.lost_packets).unwrap_or_default();
-                let lost_bytes = path_stats.map(|path| path.lost_bytes).unwrap_or_default();
-
+                let snap = Self::inspect_selected_path(&peer.connection);
                 NetworkPeerStats {
                     peer_id: peer_id.clone(),
-                    rtt_ms,
-                    lost_packets,
-                    lost_bytes,
+                    rtt_ms: snap.rtt_ms.unwrap_or_default(),
+                    lost_packets: snap.lost_packets,
+                    lost_bytes: snap.lost_bytes,
                     datagram_send_buffer_space: peer.connection.datagram_send_buffer_space(),
-                    path_key,
+                    path_key: snap.path_key,
                 }
+            })
+            .collect()
+    }
+
+    fn inspect_connection_path(
+        connection: &Connection,
+        peer_id: String,
+        scope: &'static str,
+    ) -> PeerConnectionPath {
+        let snap = Self::inspect_selected_path(connection);
+        PeerConnectionPath {
+            peer_id,
+            transport: if snap.is_direct { "direct" } else { "relay" }.to_string(),
+            rtt_ms: snap.rtt_ms,
+            scope: Some(scope.to_string()),
+        }
+    }
+
+    /// Returns every peer that currently has a live (not closed) DM connection.
+    pub async fn connected_dm_peer_ids(&self) -> Vec<String> {
+        let dm_peers = self.dm_peers.lock().await;
+        dm_peers
+            .iter()
+            .filter(|(_, peer)| peer.connection.close_reason().is_none())
+            .map(|(peer_id, _)| peer_id.clone())
+            .collect()
+    }
+
+    /// Returns whether the live connection to `peer_id` (preferring an active
+    /// call connection, otherwise the DM connection) is direct UDP or relayed.
+    pub async fn peer_connection_path(&self, peer_id: &str) -> PeerConnectionPath {
+        {
+            let peers = self.peers.lock().await;
+            if let Some(peer) = peers.get(peer_id) {
+                if peer.connection.close_reason().is_none() {
+                    return Self::inspect_connection_path(
+                        &peer.connection,
+                        peer_id.to_string(),
+                        "call",
+                    );
+                }
+            }
+        }
+        {
+            let dm_peers = self.dm_peers.lock().await;
+            if let Some(peer) = dm_peers.get(peer_id) {
+                if peer.connection.close_reason().is_none() {
+                    return Self::inspect_connection_path(
+                        &peer.connection,
+                        peer_id.to_string(),
+                        "dm",
+                    );
+                }
+            }
+        }
+        PeerConnectionPath {
+            peer_id: peer_id.to_string(),
+            transport: "none".to_string(),
+            rtt_ms: None,
+            scope: None,
+        }
+    }
+
+    /// Returns the live path (`direct` vs `relay` + RTT) for every peer in the
+    /// current call.
+    pub async fn call_peer_connection_paths(&self) -> Vec<PeerConnectionPath> {
+        let peers = self.peers.lock().await;
+        peers
+            .iter()
+            .filter(|(_, peer)| peer.connection.close_reason().is_none())
+            .map(|(peer_id, peer)| {
+                Self::inspect_connection_path(&peer.connection, peer_id.clone(), "call")
             })
             .collect()
     }
@@ -2945,6 +3061,8 @@ mod tests {
             content: "\u{1}".repeat(64 * 1024),
             timestamp: u64::MAX,
             id: Some("x".repeat(64)),
+            reply_to_id: None,
+            reply_preview: None,
         };
         let encoded = serde_json::to_vec(&text).unwrap();
         assert!(encoded.len() <= MAX_DM_FRAME_BYTES, "{} bytes", encoded.len());
@@ -4156,6 +4274,8 @@ mod tests {
                     content: "hello without explicit connect".to_string(),
                     timestamp: 1,
                     id: None,
+                    reply_to_id: None,
+                    reply_preview: None,
                 },
             )
             .await
@@ -4229,6 +4349,8 @@ mod tests {
                     content: "retry after stale stream".to_string(),
                     timestamp: 2,
                     id: None,
+                    reply_to_id: None,
+                    reply_preview: None,
                 },
             )
             .await
@@ -4306,6 +4428,8 @@ mod tests {
                     content: "strict-transfer".to_string(),
                     timestamp: 0,
                     id: None,
+                    reply_to_id: None,
+                    reply_preview: None,
                 },
             )
             .await
@@ -4452,6 +4576,9 @@ mod tests {
                 timestamp: 1,
                 is_read: true,
                 is_request: false,
+                reply_to_id: None,
+                reply_preview: None,
+                voice_duration_ms: None,
             })
             .unwrap();
 
@@ -4674,11 +4801,15 @@ mod tests {
                 content: format!("duplicate-first-{index}"),
                 timestamp: index as u64,
                 id: None,
+                reply_to_id: None,
+                reply_preview: None,
             };
             let second = DmMessage::Text {
                 content: format!("duplicate-second-{index}"),
                 timestamp: index as u64,
                 id: None,
+                reply_to_id: None,
+                reply_preview: None,
             };
             crate::messages::write_framed(&mut send, &serde_json::to_vec(&first).unwrap())
                 .await
@@ -4736,6 +4867,8 @@ mod tests {
                     content: "dm-survived-duplicate-flood".to_string(),
                     timestamp: 99,
                     id: None,
+                    reply_to_id: None,
+                    reply_preview: None,
                 },
             )
             .await
@@ -4922,14 +5055,14 @@ mod tests {
         mgr.record_pending_invitee("callee-2");
 
         // A stray decline from someone we didn't invite leaves the gate open.
-        mgr.handle_call_decline("someone-else").await;
+        assert!(!mgr.handle_call_decline("someone-else").await);
         assert!(mgr.is_call_session_active());
 
         // One of two invitees declining keeps it open for the other.
-        mgr.handle_call_decline("callee").await;
+        assert!(mgr.handle_call_decline("callee").await);
         assert!(mgr.is_call_session_active());
 
-        mgr.handle_call_decline("callee-2").await;
+        assert!(mgr.handle_call_decline("callee-2").await);
         assert!(!mgr.is_call_session_active());
         assert!(mgr.lock_pending_invitees().is_empty());
     }
@@ -5303,6 +5436,8 @@ mod tests {
                     content: "hello".to_string(),
                     timestamp: 1,
                     id: Some("msg-1".to_string()),
+                    reply_to_id: None,
+                    reply_preview: None,
                 },
             )
             .await
@@ -5359,6 +5494,8 @@ mod tests {
             content: "duplicate-payload".to_string(),
             timestamp: 1,
             id: Some("dup-1".to_string()),
+            reply_to_id: None,
+            reply_preview: None,
         };
         mgr_b.send_dm(&a_id, &msg).await.unwrap();
         mgr_b.send_dm(&a_id, &msg).await.unwrap();
@@ -5652,6 +5789,8 @@ mod tests {
                     content: "hello stranger".into(),
                     timestamp: 1,
                     id: Some("req-1".into()),
+                    reply_to_id: None,
+                    reply_preview: None,
                 },
             )
             .await
@@ -5713,7 +5852,9 @@ mod tests {
         let mut rx_b = event_tx_b.subscribe();
 
         // A is not accepting DMs yet: B's text is persisted and queued.
-        let row = mgr_b.persist_outgoing_text(&a_id, "while you were away", None).unwrap();
+        let row = mgr_b
+            .persist_outgoing_text(&a_id, "while you were away", None, None, None)
+            .unwrap();
         assert_eq!(row.status, "sending");
         assert!(mgr_b.deliver_stored_text(&row).await.is_err());
         assert_eq!(mgr_b.storage().get_dm_message(&row.id).unwrap().unwrap().status, "queued");
@@ -5765,7 +5906,7 @@ mod tests {
         .await
         .expect("ack marks the message delivered");
         assert!(mgr_b.storage().list_pending_outbox(Some(&a_id)).unwrap().is_empty());
-        assert_eq!(mgr_a.storage().list_dm_messages(&b_id, 10).unwrap().len(), 1);
+        assert_eq!(mgr_a.storage().list_dm_messages(&b_id, 10, None, None).unwrap().len(), 1);
 
         router_a.shutdown().await.ok();
         endpoint_b.close().await;

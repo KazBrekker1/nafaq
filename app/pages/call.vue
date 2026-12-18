@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useElementSize, useEventListener, useIntervalFn, useMediaQuery, useTimeoutFn, useWakeLock } from "@vueuse/core";
+import { invoke } from "@tauri-apps/api/core";
 import { platform } from "@tauri-apps/plugin-os";
 import { useNodeRuntime } from "~/composables/useNodeRuntime";
 import type { AndroidAudioRoute } from "~/utils/androidBridge";
@@ -10,6 +11,7 @@ import { quantise, type NafaqMarkState } from "~/utils/nafaqMark";
 
 const MEDIA_WS_WARN_AFTER_MS = 8000;
 
+const route = useRoute();
 const call = useCall();
 const media = useMedia();
 const chat = useChat();
@@ -21,7 +23,7 @@ const { request: requestWakeLock, release: releaseWakeLock } = useWakeLock();
 const toast = useToast();
 
 watch(call.lastDisconnectedPeer, (left) => {
-  if (left) toast.add({ title: `${left.name} left the call`, icon: "i-heroicons-arrow-right-start-on-rectangle", duration: 3000 });
+  if (left) toast.add({ title: `${left.name} left the call`, icon: "i-lucide-log-out", duration: 3000 });
 });
 
 // What a peer said their name is, else our contact name, else a short id.
@@ -32,6 +34,7 @@ function peerLabel(peerId: string): string {
 const starredPeers = ref<Set<string>>(new Set());
 
 async function handleStar(peerId: string) {
+  if (isPeerStarred(peerId)) return;
   try {
     await starFromCall(peerId, peerLabel(peerId));
     starredPeers.value = new Set([...starredPeers.value, peerId]);
@@ -91,15 +94,78 @@ const { resume: startDurationTimer, pause: stopDurationTimer } = useIntervalFn((
 
 const isLobby = computed(() => call.state.value !== "connected");
 
+// ── Per-peer connection path (Direct UDP vs Relay + RTT) ─────────────
+interface PeerConnectionPath {
+  peerId: string;
+  transport: "direct" | "relay" | "none";
+  rttMs: number | null;
+  scope: "call" | "dm" | null;
+}
+
+const callPeerPaths = ref<Record<string, PeerConnectionPath>>({});
+
+async function refreshCallPaths() {
+  if (isLobby.value || call.peers.value.length === 0) {
+    callPeerPaths.value = {};
+    return;
+  }
+  try {
+    const list = await invoke<PeerConnectionPath[]>("get_call_connection_paths");
+    const next: Record<string, PeerConnectionPath> = {};
+    for (const item of list) {
+      next[item.peerId] = item;
+    }
+    callPeerPaths.value = next;
+  } catch {
+    // Best-effort readout
+  }
+}
+
+useIntervalFn(() => {
+  if (!isLobby.value) void refreshCallPaths();
+}, 2000);
+
+watch([isLobby, () => call.peers.value.length], ([lobby]) => {
+  if (!lobby) void refreshCallPaths();
+  else callPeerPaths.value = {};
+}, { immediate: true });
+
+const primaryCallPath = computed<PeerConnectionPath | null>(() => {
+  const peers = call.peers.value;
+  if (peers.length === 1) {
+    return callPeerPaths.value[peers[0]!] ?? null;
+  }
+  if (peers.length > 1) {
+    const known = peers.map(p => callPeerPaths.value[p]).filter((p): p is PeerConnectionPath => Boolean(p && p.transport !== "none"));
+    if (known.length === 0) return null;
+    const allDirect = known.every(p => p.transport === "direct");
+    const rtts = known.map(p => p.rttMs).filter((r): r is number => typeof r === "number" && r > 0);
+    const maxRtt = rtts.length > 0 ? Math.max(...rtts) : null;
+    return {
+      peerId: "",
+      transport: allDirect ? "direct" : "relay",
+      rttMs: maxRtt,
+      scope: "call",
+    };
+  }
+  return null;
+});
+
 // ── Lobby readouts (display only) ────────────────────────────────────
 // Ring/wait time since the lobby opened, for the seven-segment readout.
 const lobbyStartedAt = Date.now();
 const lobbyElapsed = ref("00:00");
-useIntervalFn(() => {
-  if (!isLobby.value) return;
+const { pause: pauseLobbyTimer } = useIntervalFn(() => {
+  if (!isLobby.value) {
+    pauseLobbyTimer();
+    return;
+  }
   const elapsed = Math.floor((Date.now() - lobbyStartedAt) / 1000);
   lobbyElapsed.value = `${String(Math.floor(elapsed / 60) % 100).padStart(2, "0")}:${String(elapsed % 60).padStart(2, "0")}`;
 }, 1000);
+watch(isLobby, (lobby) => {
+  if (!lobby) pauseLobbyTimer();
+}, { immediate: true });
 
 const lobbyStatus = computed(() => {
   if (call.state.value === "joining") return "CONNECTING";
@@ -194,18 +260,23 @@ function onTileClick(peerId: string, event: MouseEvent) {
   pinnedPeer.value = pinnedPeer.value === peerId ? null : peerId;
 }
 
+function onTileKeydown(peerId: string, event: KeyboardEvent) {
+  if (!isGroupCall.value || (event.target as HTMLElement).closest("button")) return;
+  pinnedPeer.value = pinnedPeer.value === peerId ? null : peerId;
+}
+
 function tileStyle(peerId: string) {
   return spotlightLayout.value && pinnedPeer.value === peerId ? { gridColumn: "1 / -1", order: -1 } : undefined;
 }
 
 // Portrait phones stack two tiles instead of squeezing them side by side.
-const isWide = useMediaQuery("(min-width: 640px)");
+const isSmUp = useMediaQuery("(min-width: 640px)");
 const gridLayout = computed(() => {
   const count = call.peers.value.length;
   if (count <= 1) return { cols: 1, rows: 1 };
-  if (count === 2) return isWide.value ? { cols: 2, rows: 1 } : { cols: 1, rows: 2 };
+  if (count === 2) return isSmUp.value ? { cols: 2, rows: 1 } : { cols: 1, rows: 2 };
   if (count <= 4) return { cols: 2, rows: 2 };
-  const cols = isWide.value ? 3 : 2;
+  const cols = isSmUp.value ? 3 : 2;
   return { cols, rows: Math.ceil(count / cols) };
 });
 const gridStyle = computed(() => {
@@ -298,8 +369,8 @@ function registerPeerCanvasRef(peerId: string) {
 defineShortcuts({
   m: () => media.toggleAudio(),
   v: () => media.toggleVideo(),
-  c: () => { chatOpen.value = !chatOpen.value; },
-  f: () => toggleFullscreen(),
+  c: () => { if (!isLobby.value) chatOpen.value = !chatOpen.value; },
+  f: () => { if (!isLobby.value) toggleFullscreen(); },
 });
 
 // Starts (or restarts) the receiving/sending pipeline for an active call.
@@ -390,6 +461,10 @@ onMounted(async () => {
 
   requestWakeLock("screen").catch(() => {});
 
+  if (route.query.audio === "1" || route.query.audio === "true") {
+    media.setVideoMuted(true);
+  }
+
   // Start camera preview for lobby (or active call)
   if (!media.localStream.value) await media.startPreview();
   if (cleaned || !isCallActive()) return;
@@ -398,7 +473,9 @@ onMounted(async () => {
   // getUserMedia has the mic permission it needs.
   media.startAndroidCallMode(
     "Nafaq Call",
-    directCallee.value ? `Calling ${contactName(directCallee.value)}` : "Call in progress",
+    directCallee.value
+      ? (call.state.value === "connected" ? `In call with ${contactName(directCallee.value)}` : `Calling ${contactName(directCallee.value)}`)
+      : "Call in progress",
     !media.videoMuted.value,
   );
 
@@ -438,6 +515,13 @@ onBeforeRouteLeave(async () => {
 // ── Transition: lobby → active call when state becomes connected ─────
 watch(() => call.state.value, async (newState, oldState) => {
   if (newState === "connected" && oldState !== "connected") {
+    if (directCallee.value) {
+      media.startAndroidCallMode(
+        "Nafaq Call",
+        `In call with ${contactName(directCallee.value)}`,
+        !media.videoMuted.value,
+      );
+    }
     await startConnectedPipeline();
     return;
   }
@@ -632,7 +716,14 @@ async function flipCamera() {
 
             <!-- Camera preview with registration ticks -->
             <div class="nf-ticks relative aspect-video w-full overflow-hidden rounded-[5px] bg-neutral-950 ring-1 ring-[#2e2e2e] lg:col-start-1 lg:row-span-2 lg:row-start-2 lg:self-center">
-              <video ref="lobby-video" autoplay muted playsinline class="h-full w-full bg-neutral-950 object-contain" />
+              <video
+                ref="lobby-video"
+                autoplay
+                muted
+                playsinline
+                class="h-full w-full bg-neutral-950 object-contain"
+                :class="{ '-scale-x-100': media.facingMode.value !== 'environment' }"
+              />
               <div v-if="!media.localStream.value" class="absolute inset-0 flex flex-col items-center justify-center gap-[10px] bg-neutral-950">
                 <UIcon name="i-lucide-video" class="size-[20px] text-dimmed" />
                 <p class="text-xs text-muted">
@@ -719,6 +810,13 @@ async function flipCamera() {
                     </template>
                   </template>
                 </UToggle>
+                <CallDeviceDropdown
+                  v-if="!isMobile && media.microphones.value.length > 0"
+                  label="MICROPHONE"
+                  :devices="media.microphones.value"
+                  :selected-id="media.selectedMic.value"
+                  @select="media.switchMic($event)"
+                />
               </KeyWell>
               <span class="legend" :class="{ 'text-error': media.audioMuted.value }">{{ media.audioMuted.value ? "Muted" : "Mic" }}</span>
             </div>
@@ -742,6 +840,13 @@ async function flipCamera() {
                     <StatusLed v-if="!media.videoMuted.value" color="primary" size="sm" class="absolute top-[5px] left-[5px]" />
                   </template>
                 </UToggle>
+                <CallDeviceDropdown
+                  v-if="!isMobile && media.cameras.value.length > 0"
+                  label="CAMERA"
+                  :devices="media.cameras.value"
+                  :selected-id="media.selectedCamera.value"
+                  @select="media.switchCamera($event)"
+                />
                 <UButton
                   v-if="isMobile || media.cameras.value.length >= 2"
                   icon="i-lucide-switch-camera"
@@ -779,8 +884,9 @@ async function flipCamera() {
 
     <!-- ═══════════════════ ACTIVE CALL VIEW ═══════════════════ -->
     <template v-else>
-      <!-- Fullscreen target: top bar, tiles and controls together. -->
-      <div ref="fullscreen-target" class="flex-1 min-w-0 bg-black relative flex flex-col">
+      <!-- Fullscreen target: stage column and in-call chat together. -->
+      <div ref="fullscreen-target" class="dark relative flex min-h-0 min-w-0 flex-1 bg-black">
+        <div class="relative flex min-w-0 flex-1 flex-col bg-black">
         <!-- Last peer left prompt -->
         <div
           v-if="call.allPeersLeft.value"
@@ -809,6 +915,16 @@ async function flipCamera() {
           @click="transport.unlockPlayback()"
         />
 
+        <!-- Media warning/error during active call (e.g. camera unavailable) -->
+        <div
+          v-if="media.error.value && !call.allPeersLeft.value"
+          role="status"
+          class="absolute top-[74px] left-1/2 z-20 flex max-w-[90%] -translate-x-1/2 items-center gap-2 rounded-[4px] border border-warning/60 bg-black/90 px-3 py-1.5 font-mono text-[10px] font-bold tracking-[0.1em] text-warning"
+        >
+          <UIcon name="i-lucide-triangle-alert" class="size-3.5 shrink-0" />
+          <span class="truncate">{{ media.error.value }}</span>
+        </div>
+
         <!-- Top bar: segment timer, who, quality -->
         <div class="absolute top-0 right-0 left-0 z-20 flex items-start justify-between gap-2 bg-gradient-to-b from-black/80 to-transparent px-3 pt-2.5 pb-7 sm:px-4 sm:pt-3.5">
           <LcdReadout :bezel="false" class="flex min-w-0 items-center gap-2.5 bg-[#0a0a0a]/90 py-[7px] ps-[9px] pe-2.5">
@@ -830,8 +946,12 @@ async function flipCamera() {
             </span>
           </LcdReadout>
           <div class="flex shrink-0 items-center gap-1.5">
-            <!-- TODO(path): DIRECT / RELAYED badge here once the backend
-                 reports the connection path per peer. -->
+            <ConnectionPathBadge
+              v-if="primaryCallPath"
+              :transport="primaryCallPath.transport"
+              :rtt-ms="primaryCallPath.rttMs"
+              variant="pill"
+            />
             <CallConnectionQuality :quality="transport.connectionQuality.value" />
             <UButton
               :icon="isFullscreen ? 'i-lucide-minimize' : 'i-lucide-maximize'"
@@ -852,7 +972,10 @@ async function flipCamera() {
               :key="peer"
               :ref="registerPeerContainerRef(peer)"
               :data-peer-id="peer"
-              class="relative flex min-h-0 items-center justify-center overflow-hidden rounded-[4px] bg-black ring-1"
+              :role="isGroupCall ? 'button' : undefined"
+              :tabindex="isGroupCall ? 0 : undefined"
+              :aria-pressed="isGroupCall ? pinnedPeer === peer : undefined"
+              class="relative flex min-h-0 items-center justify-center overflow-hidden rounded-[4px] bg-black ring-1 focus-visible:outline-2 focus-visible:outline-primary"
               :class="[
                 isPeerTroubled(peer) ? 'ring-warning' : (pinnedPeer === peer && isGroupCall ? 'ring-[#4a4a4a]' : 'ring-[#2a2a2a]'),
                 { 'nf-speaking': transport.peerSpeakingMap.value[peer] && !isPeerTroubled(peer), 'cursor-pointer': isGroupCall },
@@ -860,6 +983,8 @@ async function flipCamera() {
               :style="tileStyle(peer)"
               :title="isGroupCall ? (pinnedPeer === peer ? 'Unpin' : 'Pin') : undefined"
               @click="onTileClick(peer, $event)"
+              @keydown.enter.prevent="onTileKeydown(peer, $event)"
+              @keydown.space.prevent="onTileKeydown(peer, $event)"
             >
               <canvas
                 :ref="registerPeerCanvasRef(peer)"
@@ -881,6 +1006,12 @@ async function flipCamera() {
                   :blink="isPeerSuspect(peer)"
                 />
                 <span class="truncate">{{ peerLabel(peer) }}</span>
+                <ConnectionPathBadge
+                  v-if="isGroupCall && callPeerPaths[peer]"
+                  :transport="callPeerPaths[peer]!.transport"
+                  :rtt-ms="callPeerPaths[peer]!.rttMs"
+                  variant="inline"
+                />
               </span>
               <!-- Remote mute / camera-off state (from the peer's control messages) -->
               <div
@@ -908,13 +1039,14 @@ async function flipCamera() {
                 <span v-if="pinnedPeer === peer && isGroupCall" class="nf-tag static text-toned">Pin</span>
                 <span v-if="transport.activeSpeaker.value === peer" class="nf-tag static text-primary shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--ui-primary)_55%,transparent)]">Speaker</span>
                 <button
-                  class="flex size-[28px] items-center justify-center rounded-[2px] bg-black/80 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.07)] transition-colors focus-visible:outline-2 focus-visible:outline-primary"
+                  class="flex size-[28px] items-center justify-center rounded-[2px] bg-black/80 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.07)] transition-colors focus-visible:outline-2 focus-visible:outline-primary disabled:cursor-default"
                   :class="isPeerStarred(peer) ? 'text-yellow-400' : 'text-dimmed hover:text-yellow-400'"
+                  :disabled="isPeerStarred(peer)"
                   :title="isPeerStarred(peer) ? 'Saved as contact' : 'Save as contact'"
                   :aria-label="isPeerStarred(peer) ? 'Saved as contact' : 'Save as contact'"
                   @click.stop="handleStar(peer)"
                 >
-                  <UIcon :name="isPeerStarred(peer) ? 'i-heroicons-star-solid' : 'i-heroicons-star'" class="size-4" />
+                  <UIcon name="i-lucide-star" class="size-4" :class="isPeerStarred(peer) ? '[&>path]:fill-current fill-current' : ''" />
                 </button>
               </div>
               <CallPeerReconnectingOverlay
@@ -953,7 +1085,14 @@ async function flipCamera() {
             <div v-if="!media.localStream.value" class="absolute inset-0 flex items-center justify-center bg-black">
               <UIcon name="i-lucide-video" class="size-5 text-dimmed" />
             </div>
-            <video ref="local-video" autoplay muted playsinline class="h-full w-full bg-black object-cover sm:object-contain" />
+            <video
+              ref="local-video"
+              autoplay
+              muted
+              playsinline
+              class="h-full w-full bg-black object-cover sm:object-contain"
+              :class="{ '-scale-x-100': media.facingMode.value !== 'environment' }"
+            />
             <CallSelfVideoOverlay :audio-muted="media.audioMuted.value" :video-muted="media.videoMuted.value" />
             <span class="nf-tag bottom-1 left-1 px-[5px] py-[3px] text-[8.5px] text-primary">You</span>
             <button
@@ -976,8 +1115,11 @@ async function flipCamera() {
             :can-share-connection="!!callTicket"
             :microphones="media.microphones.value"
             :cameras="media.cameras.value"
+            :speakers="media.speakers.value"
             :selected-mic="media.selectedMic.value"
             :selected-camera="media.selectedCamera.value"
+            :selected-speaker="media.selectedSpeaker.value"
+            :can-pick-speaker="media.canPickSpeaker"
             :unread-count="unreadCount"
             :is-mobile="isMobile"
             :is-android="media.isAndroidPlatform.value"
@@ -992,6 +1134,7 @@ async function flipCamera() {
             @end-call="handleEndCall"
             @switch-mic="media.switchMic($event)"
             @switch-camera="media.switchCamera($event)"
+            @switch-speaker="media.switchSpeaker($event)"
             @flip-camera="flipCamera"
             @set-audio-route="setAudioRoute"
           />
@@ -1008,6 +1151,7 @@ async function flipCamera() {
         @send="handleSendChat"
         @close="chatOpen = false"
       />
+      </div>
 
       <ConnectionShareModal
         v-model:open="shareModalOpen"

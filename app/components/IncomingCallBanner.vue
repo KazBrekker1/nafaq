@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Slide in/out is driven by the <Transition> around this component in app.vue.
 defineProps<{ callerName: string }>();
-const emit = defineEmits<{ accept: []; decline: [] }>();
+const emit = defineEmits<{ accept: []; acceptAudio: []; decline: [] }>();
 
 const { playIncomingRing } = useNotificationSounds();
 
@@ -16,10 +16,11 @@ onUnmounted(() => {
 });
 
 // Stop ringing on the tap itself rather than after the leave transition.
-function respond(action: "accept" | "decline") {
+function respond(action: "accept" | "acceptAudio" | "decline") {
   stopRing?.();
   stopRing = null;
   if (action === "accept") emit("accept");
+  else if (action === "acceptAudio") emit("acceptAudio");
   else emit("decline");
 }
 </script>
@@ -56,12 +57,24 @@ function respond(action: "accept" | "decline") {
       />
 
       <UButton
-        label="Accept"
+        label="Audio"
         icon="i-lucide-phone"
+        color="neutral"
+        class="shrink-0"
+        :ui="{ label: 'hidden sm:inline' }"
+        aria-label="Accept audio only"
+        title="Accept audio only"
+        @click="respond('acceptAudio')"
+      />
+
+      <UButton
+        label="Video"
+        icon="i-lucide-video"
         color="success"
         variant="solid"
         class="shrink-0"
-        aria-label="Accept call"
+        :ui="{ label: 'hidden min-[420px]:inline' }"
+        aria-label="Accept video call"
         @click="respond('accept')"
       />
     </div>

@@ -1,6 +1,6 @@
 {
   "productName": "Nafaq",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "identifier": "com.nafaq.app",
   "build": {
     "beforeBuildCommand": "bun generate",

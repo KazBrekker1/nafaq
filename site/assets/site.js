@@ -39,17 +39,21 @@
       hint: "On the release page, pick nafaq-v<version>-universal-release.apk."
     },
     ios: {
-      label: "See all platforms",
-      hint: "There is no iOS app. Nafaq runs on macOS, Windows, Linux and Android."
+      label: "Open Web App (PWA)",
+      hint: "Runs on iPhone and iPad in Safari. Tap Share → Add to Home Screen to install."
     }
   }[os];
 
   var label = document.querySelector("[data-dl-label]");
   var hint = document.querySelector("[data-dl-hint]");
   var link = document.querySelector("[data-dl-link]");
+  var pwaLink = document.querySelector("[data-pwa-link]");
   if (label) label.textContent = copy.label;
   if (hint) hint.textContent = copy.hint;
-  if (link && os === "ios") link.setAttribute("href", "#download");
+  if (os === "ios") {
+    if (link) link.setAttribute("href", "./app/");
+    if (pwaLink) pwaLink.hidden = true;
+  }
 
   var rows = document.querySelectorAll('[data-os="' + os + '"]');
   for (var i = 0; i < rows.length; i++) {

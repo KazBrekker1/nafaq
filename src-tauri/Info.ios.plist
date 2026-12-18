@@ -6,6 +6,8 @@
     <string>Nafaq needs access to your camera to send video during calls.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Nafaq needs access to your microphone to send audio during calls.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Nafaq uses the local network to connect directly to nearby peers for faster calls and file transfers.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <!-- The WebView talks to the app's own media socket on 127.0.0.1. -->

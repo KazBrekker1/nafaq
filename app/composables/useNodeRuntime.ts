@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { ref } from "vue";
 
 export type RelayStatus = "starting" | "connecting" | "online" | "degraded" | "offline";
 export type PeerConnectionStatus = "idle" | "connecting" | "connected" | "suspect" | "reconnecting" | "disconnected" | "failed";
@@ -247,12 +248,16 @@ async function afterIdentityChange(newNodeId: string) {
   relayStatus.value = "connecting";
   peerConnectionStatuses.value = {};
   if (newNodeId) nodeId.value = newNodeId;
+  let refreshed = false;
   try {
     await refreshSnapshot();
+    refreshed = true;
   } catch (error) {
     console.warn("[node] snapshot after identity change failed:", error);
   }
-  identityStatus.value = "ready";
+  if (refreshed && identityStatus.value === "loading") {
+    identityStatus.value = "ready";
+  }
   await Promise.allSettled([...identityChangeHandlers].map(handler => handler()));
 }
 

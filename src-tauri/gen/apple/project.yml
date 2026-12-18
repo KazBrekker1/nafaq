@@ -57,8 +57,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: 0.15.0
-        CFBundleVersion: "0.15.0"
+        CFBundleShortVersionString: 0.16.0
+        CFBundleVersion: "0.16.0"
     entitlements:
       path: nafaq_iOS/nafaq_iOS.entitlements
     scheme:

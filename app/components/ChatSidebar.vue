@@ -13,12 +13,20 @@ const emit = defineEmits<{ send: [text: string]; close: [] }>();
 
 const input = ref("");
 const messagesEl = useTemplateRef<HTMLElement>("messages");
+const isMobile = typeof navigator !== "undefined" && /android|iphone|ipad|ipod/i.test(navigator.userAgent);
 
 function submit() {
   const text = input.value.trim();
   if (!text) return;
   emit("send", text);
   input.value = "";
+}
+
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === "Enter" && !e.shiftKey && !isMobile && !e.isComposing) {
+    e.preventDefault();
+    submit();
+  }
 }
 
 // Also watches the element so opening the sidebar lands on the latest
@@ -84,7 +92,7 @@ const panelStyle = computed(() => {
             ? 'rounded-tr-none bg-primary text-inverted'
             : 'rounded-tl-none border border-seam-soft bg-(--nf-bubble-in) text-default'"
         >
-          {{ msg.text }}
+          <LinkifiedText :text="msg.text" :inverted="msg.sender === 'you'" />
         </div>
       </div>
       <p v-if="messages.length === 0" class="pt-6 text-center font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-dimmed">
@@ -92,13 +100,16 @@ const panelStyle = computed(() => {
       </p>
     </div>
 
-    <form class="flex shrink-0 items-center gap-2 border-t border-seam bg-panel px-3 py-2.5" @submit.prevent="submit">
-      <UInput
+    <form class="flex shrink-0 items-end gap-2 border-t border-seam bg-panel px-3 py-2.5" @submit.prevent="submit">
+      <UTextarea
         v-model="input"
+        :rows="1"
+        autoresize
+        :maxrows="4"
         placeholder="Message…"
         aria-label="Message"
-        enterkeyhint="send"
         class="min-w-0 flex-1"
+        @keydown="onKeydown"
       />
       <UButton
         type="submit"

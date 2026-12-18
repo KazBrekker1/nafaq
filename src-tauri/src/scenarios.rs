@@ -98,6 +98,8 @@ async fn dm_survives_peer_restart_with_persistent_identity() {
                 content: "before_restart".to_string(),
                 timestamp: 1,
                 id: None,
+                reply_to_id: None,
+                reply_preview: None,
             },
         )
         .await
@@ -165,6 +167,8 @@ async fn dm_survives_peer_restart_with_persistent_identity() {
                 content: "after_restart".to_string(),
                 timestamp: 2,
                 id: None,
+                reply_to_id: None,
+                reply_preview: None,
             },
         )
         .await
@@ -224,6 +228,8 @@ async fn bidirectional_dms_survive_b_restart() {
                 content: "a_before".into(),
                 timestamp: 1,
                 id: None,
+                reply_to_id: None,
+                reply_preview: None,
             },
         )
         .await
@@ -246,6 +252,8 @@ async fn bidirectional_dms_survive_b_restart() {
                 content: "b_before".into(),
                 timestamp: 2,
                 id: None,
+                reply_to_id: None,
+                reply_preview: None,
             },
         )
         .await
@@ -284,6 +292,8 @@ async fn bidirectional_dms_survive_b_restart() {
                 content: "a_after".into(),
                 timestamp: 3,
                 id: None,
+                reply_to_id: None,
+                reply_preview: None,
             },
         )
         .await
@@ -307,6 +317,8 @@ async fn bidirectional_dms_survive_b_restart() {
                 content: "b_after".into(),
                 timestamp: 4,
                 id: None,
+                reply_to_id: None,
+                reply_preview: None,
             },
         )
         .await
@@ -359,6 +371,8 @@ async fn dm_survives_local_restart() {
                 content: "before".into(),
                 timestamp: 1,
                 id: None,
+                reply_to_id: None,
+                reply_preview: None,
             },
         )
         .await
@@ -400,6 +414,8 @@ async fn dm_survives_local_restart() {
                 content: "after".into(),
                 timestamp: 2,
                 id: None,
+                reply_to_id: None,
+                reply_preview: None,
             },
         )
         .await
@@ -459,6 +475,8 @@ async fn simultaneous_first_dms_are_delivered_from_blank_state() {
                         content: "a_first".into(),
                         timestamp: 1,
                         id: None,
+                        reply_to_id: None,
+                        reply_preview: None,
                     },
                 )
                 .await
@@ -471,6 +489,8 @@ async fn simultaneous_first_dms_are_delivered_from_blank_state() {
                         content: "b_first".into(),
                         timestamp: 2,
                         id: None,
+                        reply_to_id: None,
+                        reply_preview: None,
                     },
                 )
                 .await
@@ -537,6 +557,8 @@ async fn multiple_sequential_dms_preserve_order_over_existing_dm_connection() {
                 content: "warmup".into(),
                 timestamp: 1,
                 id: None,
+                reply_to_id: None,
+                reply_preview: None,
             },
         )
         .await
@@ -563,6 +585,8 @@ async fn multiple_sequential_dms_preserve_order_over_existing_dm_connection() {
                     content: content.into(),
                     timestamp,
                     id: None,
+                    reply_to_id: None,
+                    reply_preview: None,
                 },
             )
             .await
@@ -587,6 +611,8 @@ async fn multiple_sequential_dms_preserve_order_over_existing_dm_connection() {
                 content: "ack".into(),
                 timestamp: 5,
                 id: None,
+                reply_to_id: None,
+                reply_preview: None,
             },
         )
         .await
@@ -645,6 +671,8 @@ async fn simultaneous_first_dm_burst_continues_after_duplicate_resolution() {
                         content: "a_first_burst".into(),
                         timestamp: 1,
                         id: None,
+                        reply_to_id: None,
+                        reply_preview: None,
                     },
                 )
                 .await
@@ -657,6 +685,8 @@ async fn simultaneous_first_dm_burst_continues_after_duplicate_resolution() {
                         content: "b_first_burst".into(),
                         timestamp: 2,
                         id: None,
+                        reply_to_id: None,
+                        reply_preview: None,
                     },
                 )
                 .await
@@ -697,6 +727,8 @@ async fn simultaneous_first_dm_burst_continues_after_duplicate_resolution() {
                         content: "a_follow_up".into(),
                         timestamp: 3,
                         id: None,
+                        reply_to_id: None,
+                        reply_preview: None,
                     },
                 )
                 .await
@@ -709,6 +741,8 @@ async fn simultaneous_first_dm_burst_continues_after_duplicate_resolution() {
                         content: "b_follow_up".into(),
                         timestamp: 4,
                         id: None,
+                        reply_to_id: None,
+                        reply_preview: None,
                     },
                 )
                 .await
@@ -799,6 +833,8 @@ async fn peer_restart_emits_presence_cycle_and_dms_resume() {
                 content: "a_after_presence_cycle".into(),
                 timestamp: 1,
                 id: None,
+                reply_to_id: None,
+                reply_preview: None,
             },
         )
         .await
@@ -823,6 +859,8 @@ async fn peer_restart_emits_presence_cycle_and_dms_resume() {
                 content: "b_after_presence_cycle".into(),
                 timestamp: 2,
                 id: None,
+                reply_to_id: None,
+                reply_preview: None,
             },
         )
         .await
@@ -883,6 +921,8 @@ async fn failed_dm_while_peer_offline_recovers_after_rejoin() {
                 content: "sent_while_offline".into(),
                 timestamp: 1,
                 id: None,
+                reply_to_id: None,
+                reply_preview: None,
             },
         )
         .await;
@@ -914,6 +954,8 @@ async fn failed_dm_while_peer_offline_recovers_after_rejoin() {
                 content: "sent_after_rejoin".into(),
                 timestamp: 2,
                 id: None,
+                reply_to_id: None,
+                reply_preview: None,
             },
         )
         .await
@@ -962,6 +1004,8 @@ async fn untracking_contact_during_active_dm_keeps_dm_usable() {
                 content: "before_untrack".into(),
                 timestamp: 1,
                 id: None,
+                reply_to_id: None,
+                reply_preview: None,
             },
         )
         .await
@@ -1000,6 +1044,8 @@ async fn untracking_contact_during_active_dm_keeps_dm_usable() {
                 content: "after_untrack".into(),
                 timestamp: 2,
                 id: None,
+                reply_to_id: None,
+                reply_preview: None,
             },
         )
         .await
@@ -1023,6 +1069,8 @@ async fn untracking_contact_during_active_dm_keeps_dm_usable() {
                 content: "reply_after_untrack".into(),
                 timestamp: 3,
                 id: None,
+                reply_to_id: None,
+                reply_preview: None,
             },
         )
         .await

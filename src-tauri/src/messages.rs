@@ -1,5 +1,10 @@
 use serde::{Deserialize, Serialize};
 
+pub use nafaq_protocol::{
+    ControlAction, DmMessage, VideoLayerRequest, MAX_CHAT_FRAME_BYTES, MAX_CONTROL_FRAME_BYTES,
+    MAX_DM_FRAME_BYTES, STREAM_CHAT, STREAM_CONTROL, STREAM_DM,
+};
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Contact {
     pub node_id: String,
@@ -26,58 +31,6 @@ pub enum ContactSource {
     Manual,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum DmMessage {
-    Text {
-        content: String,
-        timestamp: u64,
-        /// Client-generated message id, used for delivery ACKs and dedup.
-        /// Optional + defaulted so frames from an older peer (which never
-        /// sent this field) still deserialize cleanly.
-        #[serde(default)]
-        id: Option<String>,
-    },
-    /// Sender → receiver: a file is available over `iroh-blobs` under the
-    /// BLAKE3 `hash` (hex). The receiver fetches it only after the user
-    /// accepts, then confirms with `FileAck`.
-    FileOffer {
-        id: String,
-        name: String,
-        size: u64,
-        hash: String,
-    },
-    /// Receiver → sender: the offered file `id` was fetched and saved.
-    FileAck {
-        id: String,
-    },
-    CallInvite {
-        ticket: String,
-    },
-    CallDecline,
-    /// Caller gives up on a pending invite (explicit cancel or ring timeout)
-    /// before the callee answered. New variant — see wire-compat note below.
-    CallCancel,
-    /// Delivery acknowledgement for a `Text` message carrying an `id`. New
-    /// variant — see wire-compat note below.
-    Ack {
-        id: String,
-    },
-    Heartbeat,
-    /// Receiver → sender: the offered file `id` was declined (by the user,
-    /// or because the fetch/save failed).
-    FileReject {
-        id: String,
-        reason: String,
-    },
-    /// Sender → trusted contact: "reach me on this relay from now on".
-    /// Sent on every DM connect and when we switch relays; ignored from
-    /// non-contacts.
-    RelayUpdate {
-        relay_url: String,
-    },
-}
-
 // Wire-compat note (additive enum variants over serde_json):
 // DmMessage frames are encoded with `serde_json::to_vec` and decoded with
 // `serde_json::from_slice::<DmMessage>` (see `write_framed`/`read_framed`
@@ -102,9 +55,6 @@ pub enum DmMessage {
 /// Stream type identifiers for binary frame protocol. 0x01 was a legacy
 /// uni-stream audio channel (audio travels as datagrams); don't reuse it.
 pub const STREAM_VIDEO: u8 = 0x02;
-pub const STREAM_CHAT: u8 = 0x03;
-pub const STREAM_CONTROL: u8 = 0x04;
-pub const STREAM_DM: u8 = 0x05;
 /// GOP video stream (peers that advertised `Capabilities { gop_video }`):
 /// `[STREAM_VIDEO_GOP]` then `[frame_len u32 BE][seq u32 BE][timestamp_ms
 /// u64 BE][annex-b]` per frame. 0.14.x peers only read `STREAM_VIDEO`.
@@ -127,51 +77,6 @@ pub struct VideoPacket {
     pub peer_id: String,
     pub timestamp_ms: u64,
     pub payload: Vec<u8>,
-}
-
-/// Control actions sent between peers
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case")]
-pub enum ControlAction {
-    Heartbeat,
-    Mute { muted: bool },
-    VideoOff { off: bool },
-    PeerAnnounce { peer_id: String, ticket: String },
-    VideoQualityRequest { layer: VideoLayerRequest },
-    KeyframeRequest { layer: VideoLayerRequest },
-    SetDisplayName { name: String },
-    /// Legacy: no longer honored (a remote peer must not steer our encoder).
-    /// Kept so frames from older peers still deserialize.
-    PerPeerQualityBps { bitrate_bps: u32 },
-    /// First frame on every `nafaq/call/3` control stream: proves the sender
-    /// holds the call's room secret (`call_auth::compute_auth_mac`).
-    CallAuth { mac: String },
-    /// Sent once per call connection after setup. Additive: 0.14.x peers drop
-    /// the unknown variant and keep reading the control stream.
-    Capabilities {
-        #[serde(default)]
-        gop_video: bool,
-        #[serde(default)]
-        simulcast: bool,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VideoLayerRequest {
-    High,
-    Low,
-    None,
-}
-
-impl VideoLayerRequest {
-    pub fn to_u8(self) -> u8 {
-        match self {
-            Self::High => 0,
-            Self::Low => 1,
-            Self::None => 2,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,6 +225,15 @@ pub enum Event {
     SendQualityChanged {
         level: u8,
     },
+    /// A persistent group DM room was created or its membership/metadata updated.
+    GroupRoomUpdated {
+        room: crate::storage::GroupRoomSummary,
+    },
+    /// A new message arrived in a persistent group DM room.
+    GroupMessageReceived {
+        room_id: String,
+        message: crate::storage::GroupMessage,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -365,20 +279,6 @@ pub async fn write_framed(
     send.write_all(data).await?;
     Ok(())
 }
-
-/// Frame size cap for chat streams: chat messages are raw UTF-8 and the
-/// sender rejects anything over 64 KiB (`commands::MAX_CHAT_LEN`).
-pub const MAX_CHAT_FRAME_BYTES: usize = 64 * 1024;
-/// Frame size cap for control streams: small JSON `ControlAction`s (the
-/// largest is a `PeerAnnounce` carrying a ticket of at most a few KiB).
-pub const MAX_CONTROL_FRAME_BYTES: usize = 64 * 1024;
-/// Frame size cap for DM streams. The largest legitimate frames:
-/// - a 64 KiB `Text` whose JSON escaping expands control chars 6x
-///   (`\u0001`) = 384 KiB, plus envelope;
-/// - a 64 KiB `FileChunk` as base64 = ~88 KiB.
-///
-/// 512 KiB covers both with headroom (was a blanket 10 MiB).
-pub const MAX_DM_FRAME_BYTES: usize = 512 * 1024;
 
 /// Frames are read in slices of this size, so a peer declaring a large
 /// length only costs memory for bytes it actually sends.
@@ -534,6 +434,8 @@ mod tests {
             content: "hi".into(),
             timestamp: 42,
             id: Some("client-id-1".into()),
+            reply_to_id: None,
+            reply_preview: None,
         };
         let json = serde_json::to_string(&msg).unwrap();
         let parsed: DmMessage = serde_json::from_str(&json).unwrap();
@@ -653,6 +555,90 @@ mod tests {
         assert!(matches!(
             serde_json::from_str::<DmMessage>(&json).unwrap(),
             DmMessage::FileReject { id, reason } if id == "t-1" && reason == "sender is not a contact"
+        ));
+    }
+
+    #[test]
+    fn test_dm_new_variants_and_reply_fields_roundtrip() {
+        let reply = DmMessage::Text {
+            content: "agreed".into(),
+            timestamp: 100,
+            id: Some("r-1".into()),
+            reply_to_id: Some("orig-1".into()),
+            reply_preview: Some("hello".into()),
+        };
+        let json = serde_json::to_string(&reply).unwrap();
+        assert!(matches!(
+            serde_json::from_str::<DmMessage>(&json).unwrap(),
+            DmMessage::Text {
+                reply_to_id: Some(ref rid),
+                reply_preview: Some(ref prev),
+                ..
+            } if rid == "orig-1" && prev == "hello"
+        ));
+
+        let voice = DmMessage::VoiceNote {
+            id: "v-1".into(),
+            hash: "ab".repeat(32),
+            mime: "audio/webm".into(),
+            size: 1024,
+            duration_ms: 3500,
+            timestamp: 200,
+            data_base64: None,
+        };
+        let vjson = serde_json::to_string(&voice).unwrap();
+        assert!(vjson.contains(r#""type":"voice_note""#));
+        assert!(!vjson.contains("data_base64"));
+        assert!(matches!(
+            serde_json::from_str::<DmMessage>(&vjson).unwrap(),
+            DmMessage::VoiceNote { duration_ms: 3500, data_base64: None, .. }
+        ));
+
+        // Inline browser/PWA voice note without hash/size still deserializes.
+        let inline_json = r#"{"type":"voice_note","id":"voice-1","mime":"audio/webm","duration_ms":2100,"data_base64":"AQID","timestamp":201}"#;
+        assert!(matches!(
+            serde_json::from_str::<DmMessage>(inline_json).unwrap(),
+            DmMessage::VoiceNote {
+                id,
+                data_base64: Some(b64),
+                duration_ms: 2100,
+                ..
+            } if id == "voice-1" && b64 == "AQID"
+        ));
+
+        let invite = DmMessage::GroupInvite {
+            room_id: "room-1".into(),
+            room_name: "Crew".into(),
+            members: vec!["a".into(), "b".into()],
+            timestamp: 300,
+        };
+        let ijson = serde_json::to_string(&invite).unwrap();
+        assert!(matches!(
+            serde_json::from_str::<DmMessage>(&ijson).unwrap(),
+            DmMessage::GroupInvite { ref room_id, .. } if room_id == "room-1"
+        ));
+
+        let gtext = DmMessage::GroupText {
+            id: "gt-1".into(),
+            room_id: "room-1".into(),
+            content: "hi all".into(),
+            reply_to_id: None,
+            timestamp: 301,
+        };
+        let gtjson = serde_json::to_string(&gtext).unwrap();
+        assert!(matches!(
+            serde_json::from_str::<DmMessage>(&gtjson).unwrap(),
+            DmMessage::GroupText { ref content, .. } if content == "hi all"
+        ));
+
+        let gleave = DmMessage::GroupLeave {
+            room_id: "room-1".into(),
+            timestamp: 302,
+        };
+        let gljson = serde_json::to_string(&gleave).unwrap();
+        assert!(matches!(
+            serde_json::from_str::<DmMessage>(&gljson).unwrap(),
+            DmMessage::GroupLeave { ref room_id, .. } if room_id == "room-1"
         ));
     }
 }

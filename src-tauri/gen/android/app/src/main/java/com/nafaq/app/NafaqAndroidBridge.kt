@@ -45,6 +45,11 @@ class NafaqAndroidBridge(private val activity: Activity, private val webView: We
   private val lock = Any()
 
   private var active = false
+  private var callServiceStarted = false
+  private var pendingCallTitle: String? = null
+  private var pendingCallBody: String? = null
+  private var pendingCallHasCamera = false
+  private var pendingNotificationTap: String? = null
   private var focusRequest: AudioFocusRequest? = null
   private var scoStarted = false
 
@@ -56,7 +61,12 @@ class NafaqAndroidBridge(private val activity: Activity, private val webView: We
   @JavascriptInterface
   fun startCallMode(title: String?, body: String?, hasCamera: Boolean) {
     synchronized(lock) {
-      (activity as? MainActivity)?.requestCallPermissionsOnce()
+      (activity as? MainActivity)?.requestBluetoothPermissionOnce()
+      val resolvedTitle = title ?: "Nafaq"
+      val resolvedBody = body ?: "Call in progress"
+      pendingCallTitle = resolvedTitle
+      pendingCallBody = resolvedBody
+      pendingCallHasCamera = hasCamera
       if (!active) {
         requestAudioFocus()
         audio.mode = AudioManager.MODE_IN_COMMUNICATION // enables hardware AEC/NS
@@ -64,13 +74,47 @@ class NafaqAndroidBridge(private val activity: Activity, private val webView: We
         activity.runOnUiThread { activity.volumeControlStream = AudioManager.STREAM_VOICE_CALL }
         applyDefaultRoute(hasCamera)
       }
-      startService(title ?: "Nafaq", body ?: "Call in progress", hasCamera)
+      callServiceStarted = startService(resolvedTitle, resolvedBody, hasCamera)
+    }
+  }
+
+  /**
+   * Starts [CallForegroundService] if a call is active and the initial start was skipped
+   * because RECORD_AUDIO had not yet been granted (e.g. first call before WebView's
+   * getUserMedia prompt completes).
+   */
+  @JavascriptInterface
+  fun ensureCallServiceRunning(): Boolean = synchronized(lock) {
+    if (!active) return false
+    if (callServiceStarted) return true
+    val title = pendingCallTitle ?: "Nafaq"
+    val body = pendingCallBody ?: "Call in progress"
+    callServiceStarted = startService(title, body, pendingCallHasCamera)
+    callServiceStarted
+  }
+
+  /** Called by [MainActivity] when call-related runtime permissions change. */
+  fun onPermissionsUpdated() {
+    synchronized(lock) {
+      if (!active) return
+      if (!callServiceStarted) {
+        val title = pendingCallTitle ?: "Nafaq"
+        val body = pendingCallBody ?: "Call in progress"
+        callServiceStarted = startService(title, body, pendingCallHasCamera)
+      }
+      if (hasBluetoothAudio() && getAudioRoute() != "bluetooth") {
+        routeBluetooth()
+      }
     }
   }
 
   @JavascriptInterface
   fun stopCallMode() {
     synchronized(lock) {
+      callServiceStarted = false
+      pendingCallTitle = null
+      pendingCallBody = null
+      pendingCallHasCamera = false
       try {
         context.stopService(Intent(context, CallForegroundService::class.java))
       } catch (e: Exception) {
@@ -139,6 +183,7 @@ class NafaqAndroidBridge(private val activity: Activity, private val webView: We
   private fun applyDefaultRoute(hasCamera: Boolean) {
     when {
       hasBluetoothAudio() && routeBluetooth() -> Unit
+      hasWiredHeadset() && routeWiredHeadset() -> Unit
       hasCamera -> routeSpeaker()
       else -> routeEarpiece()
     }
@@ -159,6 +204,8 @@ class NafaqAndroidBridge(private val activity: Activity, private val webView: We
 
   private fun routeEarpiece(): Boolean {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      // If a wired/USB headset is connected, route to it instead of forcing the built-in earpiece.
+      if (hasWiredHeadset() && routeWiredHeadset()) return true
       val dev = audio.availableCommunicationDevices.firstOrNull {
         it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
       }
@@ -173,6 +220,47 @@ class NafaqAndroidBridge(private val activity: Activity, private val webView: We
     @Suppress("DEPRECATION")
     audio.isSpeakerphoneOn = false
     return true
+  }
+
+  private fun routeWiredHeadset(): Boolean {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      val dev = wiredHeadsetDevice()
+      if (dev != null) return audio.setCommunicationDevice(dev)
+      if (audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { isWiredHeadset(it) }) {
+        audio.clearCommunicationDevice()
+        return true
+      }
+      return false
+    }
+    @Suppress("DEPRECATION")
+    if (!audio.isWiredHeadsetOn) return false
+    stopSco()
+    @Suppress("DEPRECATION")
+    audio.isSpeakerphoneOn = false
+    return true
+  }
+
+  private fun hasWiredHeadset(): Boolean {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      if (wiredHeadsetDevice() != null) return true
+      return audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { isWiredHeadset(it) }
+    }
+    @Suppress("DEPRECATION")
+    return audio.isWiredHeadsetOn
+  }
+
+  /** API 31+: a wired/USB headset usable as the communication device, or null. */
+  private fun wiredHeadsetDevice(): AudioDeviceInfo? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+    return audio.availableCommunicationDevices.firstOrNull { isWiredHeadset(it) }
+  }
+
+  private fun isWiredHeadset(dev: AudioDeviceInfo): Boolean = when (dev.type) {
+    AudioDeviceInfo.TYPE_WIRED_HEADSET,
+    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+    AudioDeviceInfo.TYPE_USB_HEADSET,
+    AudioDeviceInfo.TYPE_USB_DEVICE -> true
+    else -> false
   }
 
   private fun routeBluetooth(): Boolean {
@@ -356,7 +444,8 @@ class NafaqAndroidBridge(private val activity: Activity, private val webView: We
   }
 
   private fun downloadApk(url: String, cbId: String): File {
-    val outFile = File(context.cacheDir, UPDATE_APK_NAME)
+    val updatesDir = File(context.cacheDir, UPDATE_DIR_NAME).apply { mkdirs() }
+    val outFile = File(updatesDir, UPDATE_APK_NAME)
     val prefs = context.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE)
 
     // A finished download of this same release is still here (the user backed out of the
@@ -375,7 +464,7 @@ class NafaqAndroidBridge(private val activity: Activity, private val webView: We
       val total = connection.contentLengthLong // -1 when the server doesn't say
       // Write to .part and rename at the end, so an interrupted download can never be
       // mistaken for a complete APK.
-      val partFile = File(context.cacheDir, "$UPDATE_APK_NAME.part")
+      val partFile = File(updatesDir, "$UPDATE_APK_NAME.part")
       var downloaded = 0L
       var lastSent = 0L
       emitApkProgress(cbId, 0, total)
@@ -413,7 +502,7 @@ class NafaqAndroidBridge(private val activity: Activity, private val webView: We
   }
 
   private fun launchInstaller(apkFile: File) {
-    // The app's FileProvider (AndroidManifest.xml) already shares the cache dir.
+    // The app's FileProvider (AndroidManifest.xml) shares cache/updates/.
     val apkUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
     val intent = Intent(Intent.ACTION_VIEW).apply {
       setDataAndType(apkUri, "application/vnd.android.package-archive")
@@ -443,10 +532,17 @@ class NafaqAndroidBridge(private val activity: Activity, private val webView: We
 
   // ---- background node service + battery optimisation ----
 
+  /** Prompt for POST_NOTIFICATIONS on Android 13+ when notifications are enabled. */
+  @JavascriptInterface
+  fun requestNotificationPermission() {
+    (activity as? MainActivity)?.requestNotificationPermission()
+  }
+
   /** Keep the process (and relay connection) alive while the app is backgrounded. */
   @JavascriptInterface
   fun startBackgroundService(): Boolean {
-    (activity as? MainActivity)?.requestCallPermissionsOnce()
+    (activity as? MainActivity)?.requestNotificationPermission()
+    BackgroundNodeService.isRunning = true
     return try {
       ContextCompat.startForegroundService(
         context,
@@ -454,21 +550,25 @@ class NafaqAndroidBridge(private val activity: Activity, private val webView: We
       )
       true
     } catch (e: Exception) {
+      BackgroundNodeService.isRunning = false
       Log.w(TAG, "could not start background service", e)
       false
     }
   }
 
   @JavascriptInterface
-  fun stopBackgroundService(): Boolean = try {
-    context.startService(
-      Intent(context, BackgroundNodeService::class.java).apply { action = BackgroundNodeService.ACTION_STOP }
-    )
-    true
-  } catch (e: Exception) {
-    // Not allowed to start a service from the background: a plain stop still works.
-    context.stopService(Intent(context, BackgroundNodeService::class.java))
-    true
+  fun stopBackgroundService(): Boolean {
+    BackgroundNodeService.isRunning = false
+    return try {
+      context.startService(
+        Intent(context, BackgroundNodeService::class.java).apply { action = BackgroundNodeService.ACTION_STOP }
+      )
+      true
+    } catch (e: Exception) {
+      // Not allowed to start a service from the background: a plain stop still works.
+      context.stopService(Intent(context, BackgroundNodeService::class.java))
+      true
+    }
   }
 
   @JavascriptInterface
@@ -513,7 +613,7 @@ class NafaqAndroidBridge(private val activity: Activity, private val webView: We
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setDefaults(NotificationCompat.DEFAULT_ALL) // pre-O; O+ uses the channel's ringtone
       .setAutoCancel(true)
-      .setContentIntent(openAppIntent(ID_INCOMING_CALL, peerId))
+      .setContentIntent(openAppIntent(ID_INCOMING_CALL, peerId, KIND_CALL))
       .build()
     notify(null, ID_INCOMING_CALL, notification)
   }
@@ -535,9 +635,53 @@ class NafaqAndroidBridge(private val activity: Activity, private val webView: We
       .setStyle(NotificationCompat.BigTextStyle().bigText(preview ?: ""))
       .setCategory(NotificationCompat.CATEGORY_MESSAGE)
       .setAutoCancel(true)
-      .setContentIntent(openAppIntent(id, peerId))
+      .setContentIntent(openAppIntent(id, peerId, KIND_DM))
       .build()
     notify(TAG_MESSAGE, id, notification)
+  }
+
+  /**
+   * Returns any pending notification tap as a JSON string `{"peerId":"...","kind":"dm"|"call"}`
+   * and clears it, or null if none is pending. Used by the frontend on cold launch.
+   */
+  @JavascriptInterface
+  fun consumePendingNotificationTap(): String? = synchronized(lock) {
+    val tap = pendingNotificationTap
+    pendingNotificationTap = null
+    tap
+  }
+
+  /**
+   * Called by [MainActivity] when launched or resumed from a notification tap.
+   * Stores the tap for cold-launch pickup via [consumePendingNotificationTap] and dispatches
+   * immediately to `window.__NAFAQ_ANDROID_NAV__?.onNotificationTap(peerId, kind)` if the
+   * frontend is already loaded.
+   */
+  fun onNotificationTap(peerId: String, kind: String) {
+    val payload = JSONObject()
+      .put("peerId", peerId)
+      .put("kind", kind)
+      .toString()
+    synchronized(lock) {
+      pendingNotificationTap = payload
+    }
+    val script =
+      "(function(){var h=window.__NAFAQ_ANDROID_NAV__;if(h&&typeof h.onNotificationTap==='function'){h.onNotificationTap(${JSONObject.quote(peerId)},${JSONObject.quote(kind)});return true;}return false;})()"
+    webView.post {
+      try {
+        webView.evaluateJavascript(script) { result ->
+          if (result == "true") {
+            synchronized(lock) {
+              if (pendingNotificationTap == payload) {
+                pendingNotificationTap = null
+              }
+            }
+          }
+        }
+      } catch (e: Exception) {
+        Log.w(TAG, "evaluateJavascript notification tap failed", e)
+      }
+    }
   }
 
   /** Clear one contact's message notification (e.g. when their chat is opened). */
@@ -570,10 +714,11 @@ class NafaqAndroidBridge(private val activity: Activity, private val webView: We
   private fun messageNotificationId(peerId: String?): Int =
     MESSAGE_ID_BASE + ((peerId ?: "").hashCode() and 0x7FFFFF)
 
-  private fun openAppIntent(requestCode: Int, peerId: String?): PendingIntent {
+  private fun openAppIntent(requestCode: Int, peerId: String?, kind: String): PendingIntent {
     val open = Intent(context, MainActivity::class.java).apply {
       flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
       if (peerId != null) putExtra(EXTRA_PEER_ID, peerId)
+      putExtra(EXTRA_KIND, kind)
     }
     return PendingIntent.getActivity(
       context, requestCode, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -609,13 +754,13 @@ class NafaqAndroidBridge(private val activity: Activity, private val webView: We
 
   // ---- service ----
 
-  private fun startService(title: String, body: String, hasCamera: Boolean) {
+  private fun startService(title: String, body: String, hasCamera: Boolean): Boolean {
     if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
       != PackageManager.PERMISSION_GRANTED
     ) {
       // A microphone foreground service cannot start without it (SecurityException on 14+).
       Log.w(TAG, "RECORD_AUDIO not granted; skipping foreground service")
-      return
+      return false
     }
     val intent = Intent(context, CallForegroundService::class.java).apply {
       action = CallForegroundService.ACTION_START
@@ -623,10 +768,12 @@ class NafaqAndroidBridge(private val activity: Activity, private val webView: We
       putExtra(CallForegroundService.EXTRA_BODY, body)
       putExtra(CallForegroundService.EXTRA_HAS_CAMERA, hasCamera)
     }
-    try {
+    return try {
       ContextCompat.startForegroundService(context, intent)
+      true
     } catch (e: Exception) {
       Log.w(TAG, "could not start call service", e)
+      false
     }
   }
 
@@ -637,6 +784,7 @@ class NafaqAndroidBridge(private val activity: Activity, private val webView: We
     private const val ERR_INSTALL_PERMISSION = "[install-permission]"
     private const val UPDATE_HOST = "github.com"
     private const val UPDATE_PATH_PREFIX = "/KazBrekker1/nafaq/releases/download/"
+    private const val UPDATE_DIR_NAME = "updates"
     private const val UPDATE_APK_NAME = "nafaq-update.apk"
     private const val UPDATE_PREFS = "nafaq_update"
     private const val KEY_UPDATE_APK_URL = "apk_url"
@@ -646,7 +794,10 @@ class NafaqAndroidBridge(private val activity: Activity, private val webView: We
     private const val ID_INCOMING_CALL = 4203
     private const val MESSAGE_ID_BASE = 10_000
     private const val TAG_MESSAGE = "nafaq_message"
-    private const val EXTRA_PEER_ID = "peerId"
+    const val EXTRA_PEER_ID = "peerId"
+    const val EXTRA_KIND = "kind"
+    const val KIND_CALL = "call"
+    const val KIND_DM = "dm"
     private const val PROGRESS_INTERVAL_MS = 120L
   }
 }

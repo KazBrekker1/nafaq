@@ -14,11 +14,12 @@
   <a href="https://github.com/KazBrekker1/nafaq/releases"><img src="https://img.shields.io/github/downloads/KazBrekker1/nafaq/total?color=8B5CF6" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-8B5CF6" alt="License: AGPL-3.0"></a>
   <a href="https://github.com/KazBrekker1/nafaq/actions/workflows/ci.yml"><img src="https://github.com/KazBrekker1/nafaq/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Android-8B5CF6" alt="Platforms: macOS, Windows, Linux, Android">
+  <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Android%20%7C%20Web%20PWA-8B5CF6" alt="Platforms: macOS, Windows, Linux, Android, Web PWA">
 </p>
 
 <p align="center">
   <a href="https://kazbrekker1.github.io/nafaq/">Website</a> ·
+  <a href="https://kazbrekker1.github.io/nafaq/app/">Web App (PWA)</a> ·
   <a href="#download">Download</a> ·
   <a href="#how-to-use-it">How to use it</a> ·
   <a href="#how-it-works">How it works</a> ·
@@ -31,7 +32,7 @@
 
 Nafaq (Arabic نفق, "tunnel") is a free, open-source app for **private video calls, voice calls, messaging and file sharing directly between devices**. Your identity is a key generated on your own device, so there is no sign-up, no phone number and no email. Calls and messages travel over an end-to-end encrypted [Iroh](https://iroh.computer) QUIC connection, straight from your device to theirs whenever the network allows. Your contacts and conversations live only on your device.
 
-It runs on **macOS, Windows, Linux and Android**, built with Rust and [Tauri](https://tauri.app).
+It runs on **macOS, Windows, Linux, Android, and as a Browser / iOS Safari PWA** (powered by Rust, [Tauri](https://tauri.app), and [Iroh WebAssembly](crates/nafaq-wasm)).
 
 <table>
   <tr>
@@ -48,9 +49,11 @@ It runs on **macOS, Windows, Linux and Android**, built with Rust and [Tauri](ht
 
 ## Features
 
-- **Video and voice calls**, one-to-one or small groups. The person you're watching comes through in HD (up to 720p) and everyone else as thumbnails. Quality adapts per person, so one weak connection doesn't drag down the whole call. Data saver mode, echo cancellation and active speaker highlighting included.
-- **Direct messages** that wait and deliver when the other person comes online, with delivery status.
-- **File transfer** of any size, peer to peer, with progress and accept/decline.
+- **Video and audio-only voice calls**, one-to-one or small groups. Start a voice call without waking your camera, or jump straight into video. The person you're watching comes through in HD (up to 720p) and everyone else as thumbnails. Quality adapts per person, so one weak connection doesn't drag down the whole call. Data saver mode, echo cancellation, audio output selection, keyboard shortcuts (`M` mute, `V` video, `C` chat, `F` fullscreen), and active speaker highlighting included.
+- **Direct messages and persistent Group DMs** that wait and deliver when peers come online, with delivery status, **reply/quote**, **single-message delete**, **in-chat search**, clickable links, and **local call history** (missed/answered/ended call events in the timeline).
+- **Voice notes**: record and send push-to-talk audio messages with inline playback.
+- **File transfer** of any size, peer to peer, with progress, accept/decline, **cancel/resend**, and **offline offer queueing** when your contact is away.
+- **Browser & iOS Safari PWA**: run Nafaq directly at [`kazbrekker1.github.io/nafaq/app/`](https://kazbrekker1.github.io/nafaq/app/) with an in-browser Iroh 1.6 WebAssembly node and IndexedDB persistence for direct messaging, voice notes, and group chats — interoperates directly with desktop and Android peers, and installs to your iPhone/iPad home screen via **Share → Add to Home Screen** (live A/V calls require the native apps).
 - **Contacts by QR code or ticket.** Scan or paste, no directory or lookup service.
 - **Online presence** for your contacts, shared only with them.
 - **Message requests**: people who aren't in your contacts land in Requests until you accept. Block anyone.
@@ -69,6 +72,7 @@ Get the latest version from the [**Releases page**](https://github.com/KazBrekke
 | Windows 10/11 | `Nafaq_<version>_x64-setup.exe` (or the `.msi`) |
 | Linux | `.AppImage` (any distro), `.deb` (Debian/Ubuntu) or `.rpm` (Fedora) |
 | Android 7+ | `nafaq-v<version>-universal-release.apk` |
+| Web / iPhone / iPad (PWA) | Open [`https://kazbrekker1.github.io/nafaq/app/`](https://kazbrekker1.github.io/nafaq/app/) in Safari/Chrome → **Add to Home Screen** (messaging, voice notes & group chats; live A/V calls require native apps) |
 
 The apps aren't signed by Apple or Microsoft yet, so the first launch shows a warning:
 
@@ -82,9 +86,10 @@ After that, Nafaq updates itself and the updates are verified with the project's
 
 1. **Pick a name.** Open Nafaq and set your display name in **Settings**. Your **Node ID** (the public half of your device key) is your address.
 2. **Add a contact.** In **Contacts → Add**, scan the other person's QR code or paste their Node ID. Show them your QR code (or copy your ID) so they add you too.
-3. **Chat and share files.** Open a conversation and type, or attach a file. Messages sent while they're offline are queued and delivered when they come back.
-4. **Call.** Press **Call** on a contact and they get a ringing invite. Or press **Start** on Home and share the call ticket or QR code with anyone, including people who aren't your contacts. They paste or scan it under **Join**.
-5. **Back up your identity.** **Settings → Export backup** creates a passphrase-protected backup you can import on another device.
+3. **Chat, voice notes, groups and files.** Open a conversation and type, record a voice note, or attach a file. Reply to messages, search chat history, or create a persistent **Group DM** with multiple contacts. Messages and file offers sent while someone is offline are queued and delivered when they come back.
+4. **Call.** Press **Voice Call** or **Video Call** on a contact and they get a ringing invite. Or press **Start** on Home and share the call ticket or QR code with anyone, including people who aren't your contacts. They paste or scan it under **Join**.
+5. **Use on iPhone / iPad or any browser.** Open [`https://kazbrekker1.github.io/nafaq/app/`](https://kazbrekker1.github.io/nafaq/app/) — your identity key and messages are stored locally in IndexedDB, and you can import/export the same encrypted identity backup as desktop and Android.
+6. **Back up your identity.** **Settings → Export backup** creates a passphrase-protected backup you can import on another device.
 
 Both people need Nafaq running to talk, though not open on screen: on desktop it stays in the tray when you close the window, and on Android you can turn on background mode in **Settings**. There's no push server, so nothing wakes Nafaq once it's fully quit.
 
@@ -146,7 +151,7 @@ Group calls are a mesh, so every participant sends to every other one. You see t
 <details>
 <summary><strong>Is there an iPhone version?</strong></summary>
 
-Not as a download yet. iPhone apps need Apple signing to install, which the releases don't have. Nafaq is available for macOS, Windows, Linux and Android.
+Yes — via the **Web App (PWA)** at [`https://kazbrekker1.github.io/nafaq/app/`](https://kazbrekker1.github.io/nafaq/app/). Open it in Safari on iPhone or iPad and tap **Share → Add to Home Screen** to install it as a standalone app without the App Store. It runs a real Iroh 1.6 WebAssembly node in the browser, stores your key and messages locally in IndexedDB, and supports direct messages, voice notes, and group chats directly with desktop and Android Nafaq installs over the end-to-end encrypted relay path (live A/V calls require the native apps).
 </details>
 
 <details>
@@ -177,13 +182,17 @@ bun run tauri:dev            # desktop, hot reload
 bun run tauri:build          # desktop installers
 bun run tauri:android:dev    # Android, device connected
 bun run tauri:android:build  # Android APK/AAB
+bun run wasm:build           # Browser/PWA Iroh WebAssembly bindings
+bun run generate             # Static PWA bundle (.output/public)
 ```
 
 Tests:
 
 ```bash
-bun run test                     # frontend (Vitest)
-cd src-tauri && cargo test       # backend, including networked scenarios
+bun run test                                  # frontend (Vitest)
+cd src-tauri && cargo test                    # backend, including networked scenarios
+cd crates/nafaq-protocol && cargo test        # shared wire protocol unit tests
+cd crates/nafaq-wasm && cargo test            # Wasm protocol unit tests
 ```
 
 | Part | Technology |

@@ -97,11 +97,24 @@ impl SecretBackend for PrivateFileBackend {
             std::fs::create_dir_all(parent)?;
         }
         let tmp = self.path.with_extension("key.tmp");
-        std::fs::write(&tmp, hex_secret.as_bytes())?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+            use std::io::Write;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            // Enforce 0600 even if a stale tmp file already existed.
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            file.write_all(hex_secret.as_bytes())?;
+            file.sync_all()?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&tmp, hex_secret.as_bytes())?;
         }
         std::fs::rename(&tmp, &self.path)?;
         #[cfg(unix)]

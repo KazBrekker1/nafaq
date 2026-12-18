@@ -6,11 +6,12 @@ import { relayHost } from "~/utils/format";
 // who, Call / Message, the full node ID to compare, and Rename / Block /
 // Remove. The page owns the actions (the same ones its rows use) so the
 // rename modal and the two-step remove stay in one place.
-const { contact, online, confirmingRemove = false } = defineProps<{
+const { contact, online, confirmingRemove = false, hideHeader = false } = defineProps<{
   contact: Contact;
   online: boolean;
   /** Remove is armed: the next press removes. */
   confirmingRemove?: boolean;
+  hideHeader?: boolean;
 }>();
 const emit = defineEmits<{ rename: []; toggleBlocked: []; remove: [] }>();
 
@@ -20,7 +21,7 @@ const relayUpdated = useTimeAgo(() => contact.relay_updated_at ?? 0);
 
 <template>
   <div class="flex min-h-0 flex-1 flex-col">
-    <PaneHeader>
+    <PaneHeader v-if="!hideHeader">
       <template #title>
         <span class="label text-dimmed" aria-hidden="true">Contacts</span>
         <span class="font-mono text-[10px] font-bold text-dimmed" aria-hidden="true">/</span>
@@ -29,7 +30,7 @@ const relayUpdated = useTimeAgo(() => contact.relay_updated_at ?? 0);
     </PaneHeader>
 
     <div class="min-h-0 flex-1 overflow-y-auto">
-      <div class="max-w-[640px] px-9 py-[30px]">
+      <div class="max-w-[640px]" :class="hideHeader ? 'px-5 py-5' : 'px-9 py-[30px]'">
         <div class="flex items-center gap-[18px]">
           <MonoAvatar
             :name="contact.display_name"
@@ -54,11 +55,18 @@ const relayUpdated = useTimeAgo(() => contact.relay_updated_at ?? 0);
         </div>
 
         <!-- Presence is a hint, not a gate: a DM dials on demand. -->
-        <div class="mt-6 flex gap-2.5">
+        <div class="mt-6 flex flex-wrap gap-2.5">
           <UButton
             variant="solid"
             icon="i-lucide-phone"
-            label="Call"
+            label="Voice"
+            :disabled="contact.blocked"
+            :to="`/dm/${contact.node_id}?call=1&audio=1`"
+          />
+          <UButton
+            color="neutral"
+            icon="i-lucide-video"
+            label="Video"
             :disabled="contact.blocked"
             :to="`/dm/${contact.node_id}?call=1`"
           />

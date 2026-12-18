@@ -6,6 +6,7 @@ import { formatRelativeTime, truncateNodeId } from "~/utils/format";
 const { contacts, remove, rename, setBlocked } = useContacts();
 const { isOnline } = usePresence();
 const { nodeId } = useCall();
+const { getShareAddress } = useRelayConfig();
 const { requests, busy: requestBusy, acceptRequest, blockAndDelete } = useMessageRequests();
 const toast = useToast();
 const { isWide } = useLayoutBreakpoints();
@@ -14,8 +15,14 @@ const now = useNow({ scheduler: (cb) => useIntervalFn(cb, 60_000) });
 // ── Own identity strip ─────────────────────────────────────
 const qrModalOpen = ref(false);
 const { copy: copyToClipboard, copied: nodeIdCopied } = useClipboard();
-function copyNodeId() {
-  if (nodeId.value) copyToClipboard(nodeId.value);
+async function copyNodeId() {
+  if (!nodeId.value) return;
+  try {
+    const share = await getShareAddress();
+    await copyToClipboard(share.address || nodeId.value);
+  } catch {
+    await copyToClipboard(nodeId.value);
+  }
 }
 
 function shortId(id: string) {
@@ -23,18 +30,29 @@ function shortId(id: string) {
 }
 
 const addModalOpen = ref(false);
+const searchQuery = ref("");
 
-const activeContacts = computed(() => contacts.value.filter(c => !c.blocked));
-const blockedContacts = computed(() => contacts.value.filter(c => c.blocked));
+function matchesSearch(c: Contact): boolean {
+  const q = searchQuery.value.trim().toLowerCase();
+  if (!q) return true;
+  return c.display_name.toLowerCase().includes(q) || c.node_id.toLowerCase().includes(q);
+}
 
-// ── Selection (lg+): a row opens the contact in the detail pane ──
-// Local state: the pane is a desktop view of the list, not a route. A
-// removed contact simply falls back to the empty pane.
+const activeContacts = computed(() => contacts.value.filter(c => !c.blocked && matchesSearch(c)));
+const blockedContacts = computed(() => contacts.value.filter(c => c.blocked && matchesSearch(c)));
+
+// ── Selection: desktop (lg+) shows detail pane; mobile (<lg) opens slideover ──
 const selectedId = ref<string | null>(null);
+const mobileDetailOpen = ref(false);
 const selectedContact = computed(() => contacts.value.find(c => c.node_id === selectedId.value));
 
+watch(selectedContact, (c) => {
+  if (!c) mobileDetailOpen.value = false;
+});
+
 function select(nodeId: string) {
-  if (isWide.value) selectedId.value = nodeId;
+  selectedId.value = nodeId;
+  if (!isWide.value) mobileDetailOpen.value = true;
 }
 
 function rowClass(nodeId: string) {
@@ -148,6 +166,29 @@ function menuItems(contact: Contact): DropdownMenuItem[] {
           <UButton size="sm" variant="solid" icon="i-lucide-plus" label="Add" class="md:hidden" @click="() => { addModalOpen = true }" />
         </div>
 
+        <!-- Search -->
+        <div v-if="contacts.length > 0" class="border-b border-seam-soft px-4 py-2.5">
+          <UInput
+            v-model="searchQuery"
+            icon="i-lucide-search"
+            placeholder="Search contacts…"
+            aria-label="Search contacts"
+            size="sm"
+            class="w-full"
+          >
+            <template v-if="searchQuery" #trailing>
+              <UButton
+                icon="i-lucide-x"
+                size="xs"
+                variant="link"
+                color="neutral"
+                aria-label="Clear search"
+                @click="searchQuery = ''"
+              />
+            </template>
+          </UInput>
+        </div>
+
         <!-- ── 01 REQUESTS ── -->
         <PanelSection
           v-if="requests.length > 0"
@@ -200,8 +241,8 @@ function menuItems(contact: Contact): DropdownMenuItem[] {
         <PanelSection :index="2" label="Trusted" :count="activeContacts.length" class="pt-5" header-class="px-4 mb-2">
           <UEmpty
             v-if="activeContacts.length === 0"
-            title="No contacts yet"
-            description="Tap Add to save a contact."
+            :title="searchQuery.trim() ? 'No matching contacts' : 'No contacts yet'"
+            :description="searchQuery.trim() ? 'Try another name or node ID.' : 'Tap Add to save a contact.'"
             class="mx-4 rounded-md border border-dashed border-seam py-8"
           >
             <template #leading>
@@ -216,10 +257,9 @@ function menuItems(contact: Contact): DropdownMenuItem[] {
               class="relative flex min-h-[68px] items-center gap-3 px-4 py-3 transition-colors"
               :class="rowClass(contact.node_id)"
             >
-              <!-- lg: the whole row is the select button (stretched over the row). -->
-              <component
-                :is="isWide ? 'button' : 'div'"
-                :type="isWide ? 'button' : undefined"
+              <!-- Row select button: on lg+ selects detail pane, on <lg opens detail slideover. -->
+              <button
+                type="button"
                 class="flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-none lg:after:absolute lg:after:inset-0 lg:focus-visible:after:outline-2 lg:focus-visible:after:-outline-offset-2 lg:focus-visible:after:outline-primary"
                 :aria-current="isWide && contact.node_id === selectedId ? 'true' : undefined"
                 @click="select(contact.node_id)"
@@ -239,7 +279,7 @@ function menuItems(contact: Contact): DropdownMenuItem[] {
                     <span :class="isOnline(contact.node_id) ? 'text-success' : ''">{{ isOnline(contact.node_id) ? "● ON" : "OFF" }}</span>
                   </p>
                 </div>
-              </component>
+              </button>
 
               <!-- Presence (the LED) is a soft hint, not a hard gate: opening a DM
                    dials on demand and succeeds even when presence lags, so the
@@ -258,8 +298,8 @@ function menuItems(contact: Contact): DropdownMenuItem[] {
                   color="neutral"
                   icon="i-lucide-phone"
                   class="w-[36px]"
-                  :aria-label="`Call ${contact.display_name}`"
-                  :to="`/dm/${contact.node_id}?call=1`"
+                  :aria-label="`Voice call ${contact.display_name}`"
+                  :to="`/dm/${contact.node_id}?call=1&audio=1`"
                 />
                 <UDropdownMenu :items="menuItems(contact)" :content="{ align: 'end' }">
                   <UButton size="sm" color="neutral" icon="i-lucide-ellipsis" class="w-[36px]" :aria-label="`More actions for ${contact.display_name}`" />
@@ -296,9 +336,8 @@ function menuItems(contact: Contact): DropdownMenuItem[] {
               class="relative flex items-center gap-3 px-4 py-3 transition-colors"
               :class="rowClass(contact.node_id)"
             >
-              <component
-                :is="isWide ? 'button' : 'div'"
-                :type="isWide ? 'button' : undefined"
+              <button
+                type="button"
                 class="flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-none lg:after:absolute lg:after:inset-0 lg:focus-visible:after:outline-2 lg:focus-visible:after:-outline-offset-2 lg:focus-visible:after:outline-primary"
                 :aria-current="isWide && contact.node_id === selectedId ? 'true' : undefined"
                 @click="select(contact.node_id)"
@@ -308,17 +347,19 @@ function menuItems(contact: Contact): DropdownMenuItem[] {
                   <p class="truncate text-[14px] font-bold text-highlighted">{{ contact.display_name }}</p>
                   <p class="truncate font-mono text-[10px] tracking-[0.06em] text-dimmed">{{ shortId(contact.node_id) }}</p>
                 </div>
-              </component>
+              </button>
               <UButton size="sm" color="neutral" label="Unblock" class="relative" @click="toggleBlocked(contact)" />
-              <UButton
-                size="sm"
-                color="error"
-                :variant="confirmingRemove === contact.node_id ? 'solid' : 'subtle'"
-                :icon="confirmingRemove === contact.node_id ? 'i-lucide-trash-2' : 'i-lucide-x'"
-                class="relative"
-                :aria-label="confirmingRemove === contact.node_id ? 'Confirm remove' : 'Remove'"
-                @click="onRemove(contact.node_id)"
-              />
+              <UTooltip :text="confirmingRemove === contact.node_id ? 'Tap again to remove' : 'Remove'">
+                <UButton
+                  size="sm"
+                  color="error"
+                  :variant="confirmingRemove === contact.node_id ? 'solid' : 'subtle'"
+                  :icon="confirmingRemove === contact.node_id ? 'i-lucide-trash-2' : 'i-lucide-x'"
+                  class="relative lg:hidden"
+                  :aria-label="confirmingRemove === contact.node_id ? `Confirm remove ${contact.display_name}` : `Remove ${contact.display_name}`"
+                  @click="onRemove(contact.node_id)"
+                />
+              </UTooltip>
             </li>
           </ul>
         </PanelSection>
@@ -347,6 +388,27 @@ function menuItems(contact: Contact): DropdownMenuItem[] {
 
     <AddContactModal v-model:open="addModalOpen" />
     <NodeIdQrModal v-model:open="qrModalOpen" />
+
+    <!-- Mobile (<lg) contact detail slideover -->
+    <USlideover
+      v-if="!isWide"
+      v-model:open="mobileDetailOpen"
+      :title="selectedContact?.display_name ?? 'Contact'"
+      side="right"
+    >
+      <template #body>
+        <ContactDetailPane
+          v-if="selectedContact"
+          :contact="selectedContact"
+          :online="isOnline(selectedContact.node_id)"
+          :confirming-remove="confirmingRemove === selectedContact.node_id"
+          hide-header
+          @rename="startRename(selectedContact)"
+          @toggle-blocked="toggleBlocked(selectedContact)"
+          @remove="onRemove(selectedContact.node_id)"
+        />
+      </template>
+    </USlideover>
 
     <UModal v-model:open="renameOpen" title="Rename contact" :ui="{ content: 'md:max-w-[400px]' }">
       <template #body>

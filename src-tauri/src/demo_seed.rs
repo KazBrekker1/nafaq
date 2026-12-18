@@ -18,7 +18,6 @@ use iroh::SecretKey;
 
 use crate::identity::secret_key_to_hex;
 use crate::messages::{Contact, ContactSource};
-use crate::node;
 use crate::storage::{Storage, StoredDmMessage};
 use crate::test_support::TestNode;
 
@@ -63,6 +62,9 @@ fn text(peer: &str, n: usize, msg: &Msg, now: u64, is_request: bool) -> StoredDm
         timestamp: now - msg.ago_min * MIN,
         is_read: msg.out || msg.ago_min > 90,
         is_request,
+        reply_to_id: None,
+        reply_preview: None,
+        voice_duration_ms: None,
     }
 }
 
@@ -82,6 +84,9 @@ fn file(peer: &str, id: &str, out: bool, name: &str, size: u64, ago_min: u64, no
         timestamp: now - ago_min * MIN,
         is_read: false,
         is_request: false,
+        reply_to_id: None,
+        reply_preview: None,
+        voice_duration_ms: None,
     }
 }
 
@@ -132,9 +137,6 @@ async fn demo_world() {
         bot.presence.track_contact(&app_id).await.unwrap();
         let id = bot.node_id_str();
         db.upsert_contact(&contact(&id, name, now)).unwrap();
-        if let Ok(ticket) = node::generate_ticket_when_online(&bot.endpoint).await {
-            db.save_peer_ticket(&id, &ticket).unwrap();
-        }
         online.push((name, id, bot));
     }
     let id_of = |name: &str| online.iter().find(|(n, ..)| *n == name).unwrap().1.clone();

@@ -26,6 +26,7 @@ vi.mock("./useContacts", () => ({
 }));
 vi.mock("./useNodeRuntime", () => ({
   useNodeRuntime: () => ({ nodeId: ref("me"), ticket: ref(null), relayStatus: ref("online"), init: async () => {} }),
+  onIdentityChanged: () => () => {},
 }));
 
 const bridge = { notifyIncomingCall: vi.fn(), cancelIncomingCallNotification: vi.fn() };
@@ -92,7 +93,9 @@ describe("useCall Android incoming-call notification", () => {
     mocks.settings.value.notificationsEnabled = true;
     mocks.blocked.add("layla");
     invite();
-    await call.declineInvite();
+    expect(call.state.value).toBe("idle");
+    expect(call.incomingInvite.value).toBeNull();
+    mocks.blocked.delete("layla");
     delete win.__NAFAQ_ANDROID__;
     expect(() => invite()).not.toThrow();
     await expect(call.declineInvite()).resolves.toBeUndefined();

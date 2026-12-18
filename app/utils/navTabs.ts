@@ -26,6 +26,6 @@ export function navTabFor(path: string): NavTab | undefined {
 // The section a route belongs to: an open DM is part of Messages. /call
 // belongs to none, so no rail key is lit during a call.
 export function navSectionFor(path: string): NavTab | undefined {
-  if (path.startsWith("/dm/")) return MESSAGES;
+  if (path.startsWith("/dm/") || path.startsWith("/group/")) return MESSAGES;
   return navTabFor(path);
 }

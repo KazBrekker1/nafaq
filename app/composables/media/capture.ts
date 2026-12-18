@@ -179,6 +179,9 @@ let loggedTickError = false;
 // Whether Rust's OpenH264 encoder is sized/rated for real capture (RGBA
 // path) or is just the placeholder created while WebCodecs encodes.
 let rustVideoEncoderSized = false;
+const RUST_ENCODER_RETRY_COOLDOWN_MS = 5_000;
+let rustVideoEncoderInFlight: Promise<void> | null = null;
+let rustVideoEncoderCooldownUntil = 0;
 
 // Ticks at the fastest needed layer; each layer is gated by its own rate.
 // Stopped while no layer is needed.
@@ -461,7 +464,8 @@ function activeHighProfile(): VideoProfile {
 // only built a placeholder if WebCodecs was expected to encode).
 async function ensureRustVideoEncoder() {
   if (rustVideoEncoderSized) return;
-  rustVideoEncoderSized = true;
+  if (rustVideoEncoderInFlight) return rustVideoEncoderInFlight;
+  if (performance.now() < rustVideoEncoderCooldownUntil) return;
   const cap = activeHighProfile();
   const { width, height } = lastSourceWidth > 0
     ? fitCaptureDimensions(lastSourceWidth, lastSourceHeight, cap)
@@ -470,15 +474,22 @@ async function ensureRustVideoEncoder() {
   high.height = height;
   targetFps = cap.fps;
   updateCaptureTimer();
-  await invoke("reinit_video_encoder_with_config", {
+  rustVideoEncoderInFlight = invoke("reinit_video_encoder_with_config", {
     width: high.width,
     height: high.height,
     bitrateBps: Math.min(baseProfile.bitrateBps, RGBA_HIGH_CAP.bitrateBps),
     fps: Math.min(baseProfile.fps, RGBA_HIGH_CAP.fps),
+  }).then(() => {
+    rustVideoEncoderSized = true;
+    rustVideoEncoderCooldownUntil = 0;
   }).catch((e) => {
     rustVideoEncoderSized = false;
+    rustVideoEncoderCooldownUntil = performance.now() + RUST_ENCODER_RETRY_COOLDOWN_MS;
     console.warn("[transport] reinit_video_encoder_with_config failed:", e);
+  }).finally(() => {
+    rustVideoEncoderInFlight = null;
   });
+  await rustVideoEncoderInFlight;
 }
 
 // ── Capture loop ────────────────────────────────────────────────────
@@ -846,4 +857,6 @@ export function resetCaptureState() {
   webEncoderFailed = false;
   hasPeersOverride = null;
   rustVideoEncoderSized = false;
+  rustVideoEncoderInFlight = null;
+  rustVideoEncoderCooldownUntil = 0;
 }

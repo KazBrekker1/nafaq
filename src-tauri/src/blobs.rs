@@ -12,16 +12,70 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::StreamExt;
+use iroh::endpoint::Connection;
+use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayUrl};
 use iroh_blobs::api::remote::GetProgressItem;
 use iroh_blobs::api::Store;
 use iroh_blobs::{BlobsProtocol, Hash};
 
+use crate::storage::{ContactTrust, Storage};
+
 /// Largest file a user may send or accept.
 pub const MAX_FILE_SIZE: u64 = 500 * 1024 * 1024;
 /// Largest file the webview may stage as base64 (`send_staged_file`).
 pub const MAX_STAGED_FILE_SIZE: u64 = 50 * 1024 * 1024;
+/// Largest voice note audio payload (5 MiB).
+pub const MAX_VOICE_NOTE_SIZE: u64 = 5 * 1024 * 1024;
 const BLOB_DIAL_TIMEOUT: Duration = Duration::from_secs(20);
+/// Per-chunk idle timeout: fail cleanly if a peer stops streaming data.
+pub const BLOB_CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Wraps `iroh_blobs::BlobsProtocol` with contact/trust authorization so
+/// blocked peers and unknown peers without an active outgoing offer cannot
+/// pull arbitrary hashes from our local blob store.
+#[derive(Clone, Debug)]
+pub struct AuthorizedBlobsProtocol {
+    inner: BlobsProtocol,
+    storage: Storage,
+}
+
+impl AuthorizedBlobsProtocol {
+    pub fn new(inner: BlobsProtocol, storage: Storage) -> Self {
+        Self { inner, storage }
+    }
+
+    fn is_peer_authorized(&self, peer_id: &str) -> bool {
+        match self.storage.get_contact_trust(peer_id) {
+            Ok(Some(ContactTrust::Blocked)) => false,
+            Ok(Some(ContactTrust::Trusted)) => true,
+            Ok(None) => self
+                .storage
+                .has_outgoing_blob_for_peer(peer_id)
+                .unwrap_or(false),
+            Err(e) => {
+                tracing::warn!("blob auth lookup failed for {peer_id}: {e}");
+                false
+            }
+        }
+    }
+}
+
+impl ProtocolHandler for AuthorizedBlobsProtocol {
+    async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
+        let peer_id = connection.remote_id().to_string();
+        if !self.is_peer_authorized(&peer_id) {
+            tracing::info!("Rejecting blob connection from unauthorized peer {peer_id}");
+            connection.close(0u32.into(), b"unauthorized");
+            return Ok(());
+        }
+        self.inner.accept(connection).await
+    }
+
+    async fn shutdown(&self) {
+        self.inner.shutdown().await;
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct BlobsService {
@@ -52,6 +106,34 @@ impl BlobsService {
     /// Protocol handler to register on the router under `iroh_blobs::ALPN`.
     pub fn protocol(&self) -> BlobsProtocol {
         BlobsProtocol::new(&self.store, None)
+    }
+
+    /// Authorized protocol handler that rejects blocked peers and non-contacts
+    /// without an active outgoing file/voice offer.
+    pub fn authorized_protocol(&self, storage: Storage) -> AuthorizedBlobsProtocol {
+        AuthorizedBlobsProtocol::new(self.protocol(), storage)
+    }
+
+    /// Best-effort GC: deletes any tags pinning `hash` so the blob store can
+    /// reclaim its storage.
+    pub async fn remove_blob(&self, hash: Hash) {
+        let Ok(stream) = self.store.tags().list().await else {
+            return;
+        };
+        let mut stream = std::pin::pin!(stream);
+        let mut to_delete = Vec::new();
+        while let Some(item) = stream.next().await {
+            if let Ok(info) = item {
+                if info.hash == hash {
+                    to_delete.push(info.name);
+                }
+            }
+        }
+        for name in to_delete {
+            if let Err(e) = self.store.tags().delete(&name).await {
+                tracing::debug!("blob tag delete failed for {hash}: {e}");
+            }
+        }
     }
 
     pub async fn shutdown(&self) {
@@ -119,9 +201,32 @@ impl BlobsService {
         max_size: u64,
         on_progress: &mut impl FnMut(u64),
     ) -> Result<u64> {
+        self.fetch_on_with_timeout(conn, hash, max_size, BLOB_CHUNK_IDLE_TIMEOUT, on_progress)
+            .await
+    }
+
+    async fn fetch_on_with_timeout(
+        &self,
+        conn: iroh::endpoint::Connection,
+        hash: Hash,
+        max_size: u64,
+        chunk_idle_timeout: Duration,
+        on_progress: &mut impl FnMut(u64),
+    ) -> Result<u64> {
         let mut stream = std::pin::pin!(self.store.remote().fetch(conn, hash).stream());
         let mut received = 0;
-        while let Some(item) = stream.next().await {
+        loop {
+            let next_item = tokio::time::timeout(chunk_idle_timeout, stream.next())
+                .await
+                .map_err(|_| {
+                    anyhow!(
+                        "transfer stalled (no data received for {}s)",
+                        chunk_idle_timeout.as_secs()
+                    )
+                })?;
+            let Some(item) = next_item else {
+                break;
+            };
             match item {
                 GetProgressItem::Progress(bytes) => {
                     received = bytes;
@@ -148,6 +253,27 @@ impl BlobsService {
     /// could appear and be overwritten), the content is written to a hidden
     /// temp file next to it and renamed over the reservation.
     pub async fn export_unique(&self, hash: Hash, dir: &Path, name: &str) -> Result<PathBuf> {
+        struct ExportCleanupGuard {
+            temp: PathBuf,
+            target: PathBuf,
+            armed: bool,
+        }
+
+        impl ExportCleanupGuard {
+            fn disarm(&mut self) {
+                self.armed = false;
+            }
+        }
+
+        impl Drop for ExportCleanupGuard {
+            fn drop(&mut self) {
+                if self.armed {
+                    let _ = std::fs::remove_file(&self.temp);
+                    let _ = std::fs::remove_file(&self.target);
+                }
+            }
+        }
+
         tokio::fs::create_dir_all(dir).await?;
         let dir = tokio::fs::canonicalize(dir).await?;
         let target = {
@@ -156,20 +282,17 @@ impl BlobsService {
             tokio::task::spawn_blocking(move || reserve_unique_path(&dir, &name)).await??
         };
         let temp = dir.join(format!(".nafaq-part-{}", uuid::Uuid::new_v4()));
-        let export = async {
-            self.store
-                .export(hash, &temp)
-                .await
-                .map_err(|e| anyhow!("failed to write file: {e}"))?;
-            tokio::fs::rename(&temp, &target).await?;
-            anyhow::Ok(())
-        }
-        .await;
-        if let Err(e) = export {
-            let _ = tokio::fs::remove_file(&temp).await;
-            let _ = tokio::fs::remove_file(&target).await;
-            return Err(e);
-        }
+        let mut guard = ExportCleanupGuard {
+            temp: temp.clone(),
+            target: target.clone(),
+            armed: true,
+        };
+        self.store
+            .export(hash, &temp)
+            .await
+            .map_err(|e| anyhow!("failed to write file: {e}"))?;
+        tokio::fs::rename(&temp, &target).await?;
+        guard.disarm();
         Ok(target)
     }
 }
@@ -206,6 +329,12 @@ pub fn reserve_unique_path(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
 }
 
 pub fn parse_hash(hash: &str) -> Result<Hash> {
+    // Guard against an upstream panic in `iroh_blobs::Hash::from_str`:
+    // `data_encoding::Encoding::decode_mut` panics when the decoded length
+    // does not equal 32 (anything other than 64-byte hex or 52-byte base32).
+    if !matches!(hash.len(), 52 | 64) || !hash.is_ascii() {
+        bail!("invalid file hash");
+    }
     hash.parse::<Hash>().map_err(|_| anyhow!("invalid file hash"))
 }
 
@@ -324,6 +453,16 @@ mod tests {
         assert!(!is_valid_transfer_id(&"a".repeat(65)));
     }
 
+    #[test]
+    fn parse_hash_rejects_malformed_inputs_without_panicking() {
+        for bad in ["", "not-a-valid-hash", "ab", &"z".repeat(64), &"z".repeat(52), &"a".repeat(100)] {
+            assert!(parse_hash(bad).is_err(), "expected error for {bad:?}");
+        }
+        let valid_hex = "ab".repeat(32);
+        let h = parse_hash(&valid_hex).unwrap();
+        assert_eq!(h.to_hex(), valid_hex);
+    }
+
     #[tokio::test]
     async fn blob_round_trip_between_two_endpoints() {
         let sender_blobs = BlobsService::open_mem();
@@ -355,6 +494,11 @@ mod tests {
         // Dial the sender directly over loopback (no relay in tests).
         let mut addr = sender_ep.addr();
         addr.addrs.retain(|a| matches!(a, iroh::TransportAddr::Ip(_)));
+        for sock in sender_ep.bound_sockets() {
+            if sock.is_ipv4() {
+                addr = addr.with_ip_addr(std::net::SocketAddr::from(([127, 0, 0, 1], sock.port())));
+            }
+        }
         let conn = receiver_ep.connect(addr, iroh_blobs::ALPN).await.unwrap();
         let mut last = 0;
         let received = receiver_blobs
@@ -384,6 +528,11 @@ mod tests {
         let other = BlobsService::open_mem();
         let mut addr = sender_ep.addr();
         addr.addrs.retain(|a| matches!(a, iroh::TransportAddr::Ip(_)));
+        for sock in sender_ep.bound_sockets() {
+            if sock.is_ipv4() {
+                addr = addr.with_ip_addr(std::net::SocketAddr::from(([127, 0, 0, 1], sock.port())));
+            }
+        }
         let conn = receiver_ep.connect(addr, iroh_blobs::ALPN).await.unwrap();
         assert!(other.fetch_on(conn, hash, 1024, &mut |_| {}).await.is_err());
 
@@ -391,5 +540,63 @@ mod tests {
         receiver_ep.close().await;
         let _ = std::fs::remove_dir_all(source_dir);
         let _ = std::fs::remove_dir_all(out_dir);
+    }
+
+    #[tokio::test]
+    async fn authorized_blobs_protocol_enforces_contact_trust_and_active_offers() {
+        let storage = Storage::open_in_memory().unwrap();
+        let blobs = BlobsService::open_mem();
+        let proto = blobs.authorized_protocol(storage.clone());
+
+        let unknown = "a".repeat(64);
+        let trusted = "b".repeat(64);
+        let blocked = "c".repeat(64);
+
+        assert!(!proto.is_peer_authorized(&unknown));
+
+        storage
+            .upsert_contact(&crate::messages::Contact {
+                node_id: trusted.clone(),
+                display_name: "Trusted".into(),
+                added_at: 1,
+                last_seen: 1,
+                source: crate::messages::ContactSource::Manual,
+                blocked: false,
+                relay_url: None,
+                relay_updated_at: None,
+            })
+            .unwrap();
+        storage.set_contact_blocked(&blocked, true).unwrap();
+
+        assert!(proto.is_peer_authorized(&trusted));
+        assert!(!proto.is_peer_authorized(&blocked));
+
+        // Unknown peer with an active outgoing offer is temporarily authorized.
+        let (hash, size) = blobs.import_bytes(b"hello".to_vec()).await.unwrap();
+        storage
+            .insert_dm_message(&crate::storage::StoredDmMessage {
+                id: "f-1".into(),
+                peer_id: unknown.clone(),
+                direction: "out".into(),
+                kind: "file".into(),
+                content: String::new(),
+                file_name: Some("hi.txt".into()),
+                file_size: Some(size),
+                file_hash: Some(hash.to_hex()),
+                local_path: None,
+                status: "offered".into(),
+                fail_reason: None,
+                timestamp: 100,
+                is_read: true,
+                is_request: false,
+                reply_to_id: None,
+                reply_preview: None,
+                voice_duration_ms: None,
+            })
+            .unwrap();
+        assert!(proto.is_peer_authorized(&unknown));
+
+        // remove_blob removes tags cleanly without error.
+        blobs.remove_blob(hash).await;
     }
 }

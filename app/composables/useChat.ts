@@ -58,7 +58,7 @@ export function useChat() {
   async function sendMessageToAll(text: string) {
     if (!text.trim()) return;
     try {
-      const failedPeerIds = await invoke<string[]>("send_chat_all", { message: text });
+      const failedPeerIds = (await invoke<string[] | null>("send_chat_all", { message: text })) ?? [];
       messages.value.push({
         id: crypto.randomUUID(),
         sender: "you",

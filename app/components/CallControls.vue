@@ -7,7 +7,7 @@ import type { DropdownMenuItem } from "@nuxt/ui";
 
 const {
   unreadCount = 0, isMobile = false, isAndroid = false, audioRoute = null, hasBluetooth = false, canInvite = false,
-  micLevel = 0, cameras, canShareConnection, audioMuted,
+  micLevel = 0, cameras, speakers = [], selectedSpeaker = "", canPickSpeaker = false, canShareConnection, audioMuted,
 } = defineProps<{
   audioMuted: boolean;
   videoMuted: boolean;
@@ -15,8 +15,11 @@ const {
   canShareConnection: boolean;
   microphones: MediaDevice[];
   cameras: MediaDevice[];
+  speakers?: MediaDevice[];
   selectedMic: string;
   selectedCamera: string;
+  selectedSpeaker?: string;
+  canPickSpeaker?: boolean;
   unreadCount?: number;
   /** Phone/tablet: the camera picker becomes a flip button. */
   isMobile?: boolean;
@@ -38,11 +41,10 @@ const emit = defineEmits<{
   endCall: [];
   switchMic: [deviceId: string];
   switchCamera: [deviceId: string];
+  switchSpeaker: [deviceId: string];
   flipCamera: [];
   setAudioRoute: [route: string];
 }>();
-
-const canFlip = computed(() => isMobile || cameras.length >= 2);
 
 const ROUTE_META: Record<string, { label: string; icon: string }> = {
   speaker: { label: "Speaker", icon: "i-lucide-volume-2" },
@@ -172,17 +174,17 @@ const TOOLTIP_UI = { content: "dark" };
         </UTooltip>
 
         <CallDeviceDropdown
-          :class="canFlip ? 'hidden sm:flex' : ''"
+          v-if="!isMobile"
           label="CAMERA"
           :devices="cameras"
           :selected-id="selectedCamera"
           @select="emit('switchCamera', $event)"
         />
         <UButton
-          v-if="canFlip"
+          v-else
           icon="i-lucide-switch-camera"
           color="neutral"
-          :class="[KEY, 'sm:hidden']"
+          :class="KEY"
           :ui="ICON_UI"
           aria-label="Flip camera"
           @click="emit('flipCamera')"
@@ -190,7 +192,7 @@ const TOOLTIP_UI = { content: "dark" };
       </KeyWell>
       <span class="legend" :class="{ 'text-error': videoMuted }">
         <template v-if="videoMuted">Cam off</template>
-        <template v-else-if="canFlip"><span class="sm:hidden">Cam · Flip</span><span class="hidden sm:inline">Cam</span></template>
+        <template v-else-if="isMobile">Cam · Flip</template>
         <template v-else>Cam</template>
       </span>
     </div>
@@ -206,6 +208,40 @@ const TOOLTIP_UI = { content: "dark" };
           :aria-label="`Audio output: ${routeLabel}`"
         />
       </UDropdownMenu>
+      <span class="legend">Out</span>
+    </div>
+
+    <!-- Speaker picker (desktop, when setSinkId is supported) -->
+    <div v-else-if="canPickSpeaker && speakers.length > 0" :class="[CELL, 'hidden sm:flex']">
+      <UPopover :content="{ side: 'top', sideOffset: 10 }" :ui="{ content: 'dark min-w-[15rem] max-w-[20rem]' }">
+        <UButton
+          icon="i-lucide-volume-2"
+          color="neutral"
+          :class="KEY"
+          :ui="ICON_UI"
+          aria-label="Select speaker"
+        />
+        <template #content="{ close }">
+          <div class="p-[6px]">
+            <div class="flex items-center gap-2 px-[10px] pt-[8px] pb-[10px]">
+              <span class="nf-num" aria-hidden="true">01</span>
+              <span class="label text-[9px]">SPEAKER</span>
+            </div>
+            <button
+              v-for="device in speakers"
+              :key="device.deviceId"
+              type="button"
+              class="flex min-h-[40px] w-full items-center gap-[10px] rounded-[4px] px-[10px] py-[8px] text-left text-[13.5px] transition-colors focus-visible:outline-2 focus-visible:outline-primary"
+              :class="device.deviceId === selectedSpeaker ? 'bg-well text-highlighted shadow-(--nf-recess)' : 'text-muted hover:bg-white/5 hover:text-default'"
+              :aria-current="device.deviceId === selectedSpeaker ? 'true' : undefined"
+              @click="emit('switchSpeaker', device.deviceId); close?.()"
+            >
+              <StatusLed :color="device.deviceId === selectedSpeaker ? 'primary' : 'off'" />
+              <span class="truncate">{{ device.label }}</span>
+            </button>
+          </div>
+        </template>
+      </UPopover>
       <span class="legend">Out</span>
     </div>
 

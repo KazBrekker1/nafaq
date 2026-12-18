@@ -35,8 +35,9 @@ mod scenarios;
 #[cfg(test)]
 mod test_support;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use codec::{AudioCodecState, VideoCodecState};
@@ -74,6 +75,8 @@ fn ui_event_name(event: &Event) -> &'static str {
         Event::PresenceChanged { .. } => "presence-changed",
         Event::ContactRelayUpdated { .. } => "contact-relay-updated",
         Event::SendQualityChanged { .. } => "send-quality-changed",
+        Event::GroupRoomUpdated { .. } => "group-room-updated",
+        Event::GroupMessageReceived { .. } => "group-message-received",
     }
 }
 
@@ -223,7 +226,13 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                         Event::RelayStatusChanged { status, relay_url, .. } => {
                             tray::update_status(&forward_handle, status, relay_url)
                         }
-                        _ => notifications::on_event(&forward_handle, &event),
+                        _ => {
+                            let notif_handle = forward_handle.clone();
+                            let notif_event = event.clone();
+                            tauri::async_runtime::spawn_blocking(move || {
+                                notifications::on_event(&notif_handle, &notif_event);
+                            });
+                        }
                     }
                     let _ = forward_handle.emit(ui_event_name(&event), &event);
                 }
@@ -237,6 +246,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let startup_key = identity_state.secret_key.clone();
     let node_starting = Arc::new(AtomicBool::new(startup_key.is_some()));
+    let identity_lock = Arc::new(tokio::sync::Mutex::new(()));
+    let identity_epoch = Arc::new(AtomicU64::new(0));
     let settings = commands::stored_settings(&handle);
     let run_in_background = commands::bool_setting(&settings, commands::RUN_IN_BACKGROUND);
     let notifications_enabled = commands::bool_setting(&settings, commands::NOTIFICATIONS_ENABLED);
@@ -251,8 +262,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         runtime: shared_runtime.clone(),
         runtime_deps: runtime_deps.clone(),
         app_data_dir,
-        identity_lock: tokio::sync::Mutex::new(()),
+        identity_lock: identity_lock.clone(),
+        identity_epoch: identity_epoch.clone(),
         node_starting: node_starting.clone(),
+        active_downloads: Arc::new(StdMutex::new(HashMap::new())),
         run_in_background: AtomicBool::new(run_in_background),
         notifications_enabled: AtomicBool::new(notifications_enabled),
         #[cfg(desktop)]
@@ -267,14 +280,27 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Start networking in the background: the window shows immediately, and
     // commands report "not running" until the node is up.
     if let Some(key) = startup_key {
+        let startup_epoch = identity_epoch.load(Ordering::Acquire);
         tauri::async_runtime::spawn(async move {
             match NodeRuntime::start(&runtime_deps, key).await {
                 Ok(node) => {
+                    let _guard = identity_lock.lock().await;
+                    if identity_epoch.load(Ordering::Acquire) != startup_epoch {
+                        drop(_guard);
+                        tracing::info!("Startup NodeRuntime superseded by identity change; shutting down stale runtime");
+                        node.shutdown().await;
+                        return;
+                    }
                     *shared_runtime.write().await = Some(node);
                     node_starting.store(false, Ordering::Release);
                 }
                 Err(e) => {
+                    let _guard = identity_lock.lock().await;
+                    if identity_epoch.load(Ordering::Acquire) != startup_epoch {
+                        return;
+                    }
                     node_starting.store(false, Ordering::Release);
+                    drop(_guard);
                     tracing::error!("Failed to initialize networking after retries: {e}");
                     let message = format!(
                         "nafaq couldn't start its networking:\n\n{e}\n\nCheck for port conflicts, VPN/firewall rules, or sandbox network restrictions, then relaunch."
@@ -297,6 +323,7 @@ fn shutdown(app: &tauri::AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
+    state.abort_active_downloads();
     let runtime = state.runtime.clone();
     tauri::async_runtime::block_on(async move {
         let node = runtime.write().await.take();
@@ -406,18 +433,35 @@ pub fn run() {
             commands::set_contact_blocked,
             commands::remove_contact,
             commands::get_presence_snapshot,
+            commands::get_peer_connection_path,
+            commands::get_call_connection_paths,
             commands::connect_dm,
             commands::send_dm,
             commands::send_dm_text,
             commands::retry_dm_message,
             commands::get_conversations,
             commands::get_dm_messages,
+            commands::delete_dm_message,
+            commands::search_dm_messages,
             commands::mark_dm_read,
             commands::delete_conversation,
             commands::pick_and_send_file,
             commands::send_staged_file,
             commands::accept_file_offer,
+            commands::cancel_file_download,
             commands::reject_file_offer,
+            commands::cancel_file_offer,
+            commands::retry_file_offer,
+            commands::send_voice_note,
+            commands::read_voice_note,
+            commands::list_call_history,
+            commands::record_call_event,
+            commands::create_group_room,
+            commands::list_group_rooms,
+            commands::list_group_messages,
+            commands::send_group_message,
+            commands::add_group_member,
+            commands::leave_group_room,
             commands::get_relay_config,
             commands::probe_relay,
             commands::save_relay_preset,

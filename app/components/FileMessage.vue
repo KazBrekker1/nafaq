@@ -1,11 +1,18 @@
 <script setup lang="ts">
-import { platform } from "@tauri-apps/plugin-os";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import type { DmMessage } from "~/composables/useDM";
 import { formatSize } from "~/utils/format";
 import type { NafaqMarkState } from "~/utils/nafaqMark";
+import { isDesktopRuntime } from "~/utils/platform";
 
 const { message } = defineProps<{ message: DmMessage }>();
-const emit = defineEmits<{ accept: []; decline: [] }>();
+const emit = defineEmits<{
+  accept: [];
+  decline: [];
+  cancelDownload: [];
+  cancelOffer: [];
+  retryOffer: [];
+}>();
 
 const toast = useToast();
 const incoming = computed(() => message.direction === "in");
@@ -19,18 +26,8 @@ const progressPct = computed(() => {
 });
 
 // Opening/revealing needs a real filesystem path and an opener the OS lets
-// hand files to other apps: desktop only. Android/iOS keep files in private
-// storage the opener can't share.
-function isDesktop(): boolean {
-  try {
-    const os = platform();
-    return os !== "android" && os !== "ios";
-  } catch {
-    // Outside Tauri (plain browser dev): fall back to the user agent.
-    return !/android|iphone|ipad|ipod/i.test(navigator.userAgent);
-  }
-}
-const canOpen = isDesktop();
+// hand files to other apps: native desktop only (not mobile or PWA).
+const canOpen = isDesktopRuntime();
 
 // Files we write carry no "downloaded from the internet" mark, so opening an
 // executable a peer sent would run it without any OS prompt. Show those in
@@ -44,6 +41,23 @@ const EXECUTABLE_EXTENSIONS = new Set([
 const isExecutable = computed(() => {
   const ext = name.value.split(".").pop()?.toLowerCase() ?? "";
   return name.value.includes(".") && EXECUTABLE_EXTENSIONS.has(ext);
+});
+
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif"]);
+const isImage = computed(() => {
+  const ext = name.value.split(".").pop()?.toLowerCase() ?? "";
+  return name.value.includes(".") && IMAGE_EXTENSIONS.has(ext);
+});
+
+const imagePreviewFailed = ref(false);
+const imagePreviewSrc = computed(() => {
+  if (!isImage.value || !message.localPath || imagePreviewFailed.value) return null;
+  if (message.status !== "completed" && incoming.value) return null;
+  try {
+    return convertFileSrc(message.localPath);
+  } catch {
+    return null;
+  }
 });
 
 // Received files land in Downloads; the opener capability is scoped there.
@@ -72,6 +86,7 @@ const header = computed((): { label: string; mark: NafaqMarkState } => {
     case "receiving": return { label: incoming.value ? "Receiving" : "Sending", mark: incoming.value ? "transfer" : "loading" };
     case "completed": return { label: incoming.value ? "Received" : "Sent", mark: "success" };
     case "rejected": return { label: "Declined", mark: "error" };
+    case "cancelled": return { label: "Cancelled", mark: "idle" };
     case "failed": return { label: "Failed", mark: "error" };
     default: return { label: "File", mark: "idle" };
   }
@@ -105,6 +120,17 @@ const extension = computed(() => {
       <span class="label text-[9px]">{{ header.label }}</span>
     </div>
 
+    <!-- Inline image preview for completed local images -->
+    <div v-if="imagePreviewSrc" class="border-b border-seam-soft bg-black">
+      <img
+        :src="imagePreviewSrc"
+        :alt="name"
+        class="max-h-[220px] w-full object-contain cursor-pointer"
+        @error="imagePreviewFailed = true"
+        @click="showOpen && openFile()"
+      />
+    </div>
+
     <!-- File glyph + name + size -->
     <div class="flex items-center gap-3 px-2.5 py-2.5">
       <span
@@ -122,15 +148,24 @@ const extension = computed(() => {
       <UButton size="sm" variant="solid" icon="i-lucide-download" label="Accept" block @click="emit('accept')" />
       <UButton size="sm" color="neutral" label="Decline" block @click="emit('decline')" />
     </div>
-    <p
+    <div
       v-else-if="message.status === 'offered' || message.status === 'sending'"
-      class="px-2.5 pb-3 font-mono text-[9px] font-bold tracking-[0.14em] text-dimmed"
+      class="flex items-center justify-between gap-2 px-2.5 pb-2.5"
     >
-      WAITING FOR RECIPIENT…
-    </p>
+      <p class="font-mono text-[9px] font-bold tracking-[0.14em] text-dimmed">
+        WAITING FOR RECIPIENT…
+      </p>
+      <UButton
+        v-if="!incoming"
+        size="xs"
+        color="neutral"
+        label="Cancel"
+        @click="emit('cancelOffer')"
+      />
+    </div>
 
     <!-- Receiving -->
-    <div v-else-if="message.status === 'receiving'" class="px-2.5 pb-2.5">
+    <div v-else-if="message.status === 'receiving'" class="space-y-2 px-2.5 pb-2.5">
       <LcdReadout :bezel="false" class="px-2.5 py-2">
         <SegmentMeter
           :value="incoming ? progressPct / 100 : null"
@@ -144,6 +179,42 @@ const extension = computed(() => {
           <span v-else class="text-lcd-dim">RECIPIENT IS DOWNLOADING…</span>
         </div>
       </LcdReadout>
+      <UButton
+        v-if="incoming"
+        size="xs"
+        color="neutral"
+        icon="i-lucide-x"
+        label="Cancel download"
+        block
+        @click="emit('cancelDownload')"
+      />
+    </div>
+
+    <!-- Cancelled -->
+    <div v-else-if="message.status === 'cancelled'" class="px-2.5 pb-2.5">
+      <p class="font-mono text-[10px] font-bold tracking-[0.14em] text-dimmed">
+        CANCELLED
+      </p>
+      <UButton
+        v-if="!incoming"
+        class="mt-2"
+        size="sm"
+        color="neutral"
+        icon="i-lucide-refresh-cw"
+        label="Resend"
+        block
+        @click="emit('retryOffer')"
+      />
+      <UButton
+        v-else
+        class="mt-2"
+        size="sm"
+        color="neutral"
+        icon="i-lucide-download"
+        label="Download again"
+        block
+        @click="emit('accept')"
+      />
     </div>
 
     <!-- Failed / rejected -->
@@ -161,6 +232,16 @@ const extension = computed(() => {
         label="Try again"
         block
         @click="emit('accept')"
+      />
+      <UButton
+        v-else-if="!incoming"
+        class="mt-2"
+        size="sm"
+        color="neutral"
+        icon="i-lucide-refresh-cw"
+        label="Resend"
+        block
+        @click="emit('retryOffer')"
       />
     </div>
 

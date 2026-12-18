@@ -1,10 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { isMobileDevice } from "~/utils/platform";
 
 // State and helpers shared by the media transport modules (audio playback,
 // video receive, receive bridge, capture). useMediaTransport orchestrates them.
 
-export const isMobile = /android|iphone|ipad|ipod/i.test(navigator.userAgent);
+export const isMobile = isMobileDevice();
 
 const KEYFRAME_REQUEST_DEBOUNCE_MS = 300;
 const AUDIO_CONTEXT_RESUME_TIMEOUT_MS = 1500;

@@ -10,6 +10,7 @@
     "core:window:default",
     "core:app:default",
     "dialog:allow-open",
-    "os:default"
+    "os:default",
+    "opener:default"
   ]
 }

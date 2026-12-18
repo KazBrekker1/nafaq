@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -78,9 +79,14 @@ pub struct AppState {
     pub runtime_deps: RuntimeDeps,
     pub app_data_dir: PathBuf,
     /// Serializes identity changes (import/reset) and node restarts.
-    pub identity_lock: tokio::sync::Mutex<()>,
+    pub identity_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Monotonic counter incremented on every identity import/reset so an
+    /// in-flight startup `NodeRuntime` never overwrites a newer identity.
+    pub identity_epoch: Arc<AtomicU64>,
     /// True while a node runtime is being started (boot or restart).
     pub node_starting: Arc<AtomicBool>,
+    /// Active incoming file downloads keyed by `(peer_id, file_id)`, for cancellation.
+    pub active_downloads: Arc<StdMutex<HashMap<(String, String), tokio::task::AbortHandle>>>,
     /// Mirrors of the `runInBackground` / `notificationsEnabled` settings, so
     /// window-close and notification paths never touch disk.
     pub run_in_background: AtomicBool,
@@ -101,6 +107,17 @@ impl AppState {
 
     pub fn node_is_starting(&self) -> bool {
         self.node_starting.load(Ordering::Acquire)
+    }
+
+    /// Aborts and removes all active incoming file downloads.
+    pub fn abort_active_downloads(&self) {
+        let mut map = self
+            .active_downloads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for (_, handle) in map.drain() {
+            handle.abort();
+        }
     }
 
     /// Handles of the running node, cloned out so no lock is held across the

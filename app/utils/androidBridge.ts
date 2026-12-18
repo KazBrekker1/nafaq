@@ -1,6 +1,5 @@
-import { platform } from "@tauri-apps/plugin-os";
+import { isDesktopOs, type Os } from "./platform";
 
-export type Os = ReturnType<typeof platform>;
 export type AndroidAudioRoute = "speaker" | "earpiece" | "bluetooth";
 
 /** Native bridge injected by MainActivity into the Android WebView (NafaqAndroidBridge.kt). */
@@ -20,6 +19,32 @@ export interface NafaqAndroidBridge {
   notifyMessage: (senderName: string, preview: string, peerId: string) => void;
   cancelMessageNotification: (peerId: string) => void;
   clearMessageNotifications: () => void;
+  consumePendingNotificationTap?: () => string | null;
+  ensureCallServiceRunning?: () => boolean;
+  installApk?: (url: string, callbackId: string) => void;
+  requestNotificationPermission?: () => void;
+}
+
+export interface NafaqAndroidNav {
+  onNotificationTap: (peerId: string, kind: "dm" | "call") => void;
+}
+
+export interface PendingNotificationTap {
+  peerId: string;
+  kind: "dm" | "call";
+}
+
+export function parsePendingNotificationTap(raw: string | null | undefined): PendingNotificationTap | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<PendingNotificationTap>;
+    if (typeof parsed.peerId === "string" && parsed.peerId && (parsed.kind === "dm" || parsed.kind === "call")) {
+      return { peerId: parsed.peerId, kind: parsed.kind };
+    }
+  } catch {
+    // ignore malformed bridge payload
+  }
+  return null;
 }
 
 /** The bridge on Android; null everywhere else. */
@@ -35,19 +60,6 @@ export function androidBridge(): NafaqAndroidBridge | null {
  */
 export function androidAlertBridge(notificationsEnabled: boolean): NafaqAndroidBridge | null {
   return notificationsEnabled && document.hidden ? androidBridge() : null;
-}
-
-/** The OS, or null outside Tauri. */
-export function currentOs(): Os | null {
-  try {
-    return platform();
-  } catch {
-    return null;
-  }
-}
-
-export function isDesktopOs(os: Os | null): boolean {
-  return os === "macos" || os === "windows" || os === "linux";
 }
 
 /**

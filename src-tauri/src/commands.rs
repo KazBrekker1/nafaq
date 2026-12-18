@@ -18,7 +18,9 @@ use crate::node;
 use crate::relay_config::{self, ActiveRelay, ParsedContactAddress, RelayProbeResult, RelaySetup};
 use crate::runtime::{NodeHandles, NodeRuntime};
 use crate::state::{AppState, IdentityPhase, IdentityRuntimeState};
-use crate::storage::{ConversationSummary, Storage, StoredDmMessage};
+use crate::storage::{
+    CallHistoryEntry, ConversationSummary, GroupMessage, GroupRoomSummary, Storage, StoredDmMessage,
+};
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
@@ -146,7 +148,9 @@ async fn restart_node(
     legacy_status: IdentityStatus,
 ) -> Result<String, String> {
     use std::sync::atomic::Ordering;
+    state.identity_epoch.fetch_add(1, Ordering::AcqRel);
     state.node_starting.store(true, Ordering::Release);
+    state.abort_active_downloads();
     let previous = state.runtime.write().await.take();
     if let Some(previous) = previous {
         previous.shutdown().await;
@@ -492,13 +496,21 @@ pub fn dev_autojoin_ticket() -> Option<String> {
 /// startup and writes the call ticket to that file for the joiner.
 #[tauri::command]
 pub fn dev_autohost_publish(ticket: Option<String>) -> Result<bool, String> {
-    let Some(path) = std::env::var("NAFAQ_DEV_AUTOHOST").ok().filter(|p| !p.is_empty()) else {
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = ticket;
         return Ok(false);
-    };
-    if let Some(ticket) = ticket {
-        std::fs::write(&path, ticket).map_err(err_string)?;
     }
-    Ok(true)
+    #[cfg(debug_assertions)]
+    {
+        let Some(path) = std::env::var("NAFAQ_DEV_AUTOHOST").ok().filter(|p| !p.is_empty()) else {
+            return Ok(false);
+        };
+        if let Some(ticket) = ticket {
+            std::fs::write(&path, ticket).map_err(err_string)?;
+        }
+        Ok(true)
+    }
 }
 
 /// Layout tour for visual checks (`NAFAQ_DEV_TOUR=<file>`): the frontend
@@ -529,16 +541,24 @@ pub fn dev_tour_resize(window: tauri::Window, width: f64, height: f64) -> Result
 
 #[tauri::command]
 pub fn dev_tour_ready(step: String) -> Result<(), String> {
-    let Some(path) = dev_tour_file() else {
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = step;
         return Ok(());
-    };
-    use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(err_string)?;
-    writeln!(file, "{step}").map_err(err_string)
+    }
+    #[cfg(debug_assertions)]
+    {
+        let Some(path) = dev_tour_file() else {
+            return Ok(());
+        };
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(err_string)?;
+        writeln!(file, "{step}").map_err(err_string)
+    }
 }
 
 /// Pauses presence gossip while a mobile app is backgrounded.
@@ -615,8 +635,11 @@ pub async fn join_call(ticket: String, state: State<'_, AppState>) -> Result<Str
         Err(e) => {
             tracing::warn!("Joining call failed after {:.1}s: {e}", started.elapsed().as_secs_f32());
             // Don't leave the gate open (or pointing at the wrong room) on
-            // a failed join.
-            if conn.peer_count().await == 0 {
+            // a failed join, and never reopen a session that `leave_call_session`
+            // cleared while we were dialing.
+            if conn.peer_count().await == 0
+                && conn.active_call_secret() == Some(call_ticket.room_secret)
+            {
                 conn.set_active_call(previous);
             }
             Err(e.to_string())
@@ -849,7 +872,13 @@ pub async fn get_quality_profile(state: State<'_, AppState>) -> Result<QualityPr
 #[tauri::command]
 pub async fn get_presence_snapshot(state: State<'_, AppState>) -> Result<HashMap<String, bool>, String> {
     match state.node_now().await {
-        Some(node) => Ok(node.presence.snapshot().await),
+        Some(node) => {
+            let mut snapshot = node.presence.snapshot().await;
+            for peer_id in node.conn_manager.connected_dm_peer_ids().await {
+                snapshot.insert(peer_id, true);
+            }
+            Ok(snapshot)
+        }
         None => Ok(HashMap::new()),
     }
 }
@@ -895,6 +924,22 @@ pub async fn get_contacts(state: State<'_, AppState>) -> Result<Vec<Contact>, St
     list_contacts(&state)
 }
 
+async fn normalize_optional_relay(relay_url: Option<&str>) -> Result<Option<iroh::RelayUrl>, String> {
+    match relay_url.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(url) => {
+            let parsed = relay_config::validate_public_relay_url(url)
+                .await
+                .map_err(err_string)?;
+            if relay_config::is_default_relay(&parsed) {
+                Ok(None)
+            } else {
+                Ok(Some(parsed))
+            }
+        }
+        None => Ok(None),
+    }
+}
+
 #[tauri::command]
 pub async fn add_contact(mut contact: Contact, state: State<'_, AppState>) -> Result<Vec<Contact>, String> {
     contact.node_id = canonical_peer(&contact.node_id)?;
@@ -903,16 +948,13 @@ pub async fn add_contact(mut contact: Contact, state: State<'_, AppState>) -> Re
     }
     // Adding someone as a contact trusts them.
     contact.blocked = false;
-    // A relay from their address/QR is checked and normalized; `None` keeps
-    // whatever relay we already know for them.
-    let relay = match contact.relay_url.as_deref() {
-        Some(url) => Some(relay_config::validate_public_relay_url(url).await.map_err(err_string)?),
-        None => None,
-    };
+    // A relay from their address/QR is checked and normalized (default relay -> None);
+    // `None` keeps whatever relay we already know for them.
+    let relay = normalize_optional_relay(contact.relay_url.as_deref()).await?;
     contact.relay_url = relay.as_ref().map(relay_config::display_url);
     contact.relay_updated_at = relay.as_ref().map(|_| Storage::now_ms());
     state.storage.upsert_contact(&contact).map_err(err_string)?;
-    if let Ok(node) = state.node().await {
+    if let Some(node) = state.node_now().await {
         if let (Some(url), Ok(key)) = (relay, contact.node_id.parse::<iroh::PublicKey>()) {
             node.presence.set_peer_relay(key, url);
         }
@@ -930,25 +972,13 @@ pub async fn set_contact_relay(
     state: State<'_, AppState>,
 ) -> Result<Vec<Contact>, String> {
     let node_id = canonical_peer(&node_id)?;
-    let validated = match relay_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(url) => {
-            let parsed = relay_config::validate_public_relay_url(url)
-                .await
-                .map_err(err_string)?;
-            if relay_config::is_default_relay(&parsed) {
-                None
-            } else {
-                Some(parsed)
-            }
-        }
-        None => None,
-    };
+    let validated = normalize_optional_relay(relay_url.as_deref()).await?;
     let stored = validated.as_ref().map(relay_config::display_url);
     state
         .storage
         .update_contact_relay(&node_id, stored.as_deref(), Storage::now_ms())
         .map_err(err_string)?;
-    if let Ok(node) = state.node().await {
+    if let Some(node) = state.node_now().await {
         if let Ok(key) = node_id.parse::<iroh::PublicKey>() {
             node.presence
                 .set_peer_relay(key, validated.unwrap_or_else(|| node::RELAY_URL_PARSED.clone()));
@@ -988,7 +1018,7 @@ pub async fn set_contact_blocked(
         .storage
         .set_contact_blocked(&node_id, blocked)
         .map_err(err_string)?;
-    if let Ok(node) = state.node().await {
+    if let Some(node) = state.node_now().await {
         if blocked {
             node.presence.untrack_contact(&node_id).await;
             node.conn_manager.drop_dm_peer(&node_id, b"blocked").await;
@@ -1003,7 +1033,7 @@ pub async fn set_contact_blocked(
 pub async fn remove_contact(node_id: String, state: State<'_, AppState>) -> Result<Vec<Contact>, String> {
     let node_id = canonical_peer(&node_id)?;
     state.storage.remove_contact(&node_id).map_err(err_string)?;
-    if let Ok(node) = state.node().await {
+    if let Some(node) = state.node_now().await {
         node.presence.untrack_contact(&node_id).await;
     }
     list_contacts(&state)
@@ -1032,12 +1062,24 @@ pub async fn send_dm(peer_id: String, message: serde_json::Value, state: State<'
     let node = state.node().await?;
     let conn = &node.conn_manager;
     match &dm_msg {
-        DmMessage::Text { content, id, .. } => {
+        DmMessage::Text {
+            content,
+            id,
+            reply_to_id,
+            reply_preview,
+            ..
+        } => {
             if content.len() > MAX_CHAT_LEN {
                 return Err("DM text too long".into());
             }
             let row = conn
-                .persist_outgoing_text(&peer_id, content, id.clone())
+                .persist_outgoing_text(
+                    &peer_id,
+                    content,
+                    id.clone(),
+                    reply_to_id.clone(),
+                    reply_preview.clone(),
+                )
                 .map_err(err_string)?;
             conn.deliver_stored_text(&row).await.map_err(err_string)
         }
@@ -1057,7 +1099,13 @@ pub async fn send_dm(peer_id: String, message: serde_json::Value, state: State<'
 /// Persists a text DM and returns it immediately (status `sending`);
 /// delivery happens in the background and reports via `dm-status-changed`.
 #[tauri::command]
-pub async fn send_dm_text(peer_id: String, content: String, state: State<'_, AppState>) -> Result<StoredDmMessage, String> {
+pub async fn send_dm_text(
+    peer_id: String,
+    content: String,
+    reply_to_id: Option<String>,
+    reply_preview: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<StoredDmMessage, String> {
     let peer_id = canonical_peer(&peer_id)?;
     if content.is_empty() || content.len() > MAX_CHAT_LEN {
         return Err("Invalid message length".into());
@@ -1065,7 +1113,7 @@ pub async fn send_dm_text(peer_id: String, content: String, state: State<'_, App
     let node = state.node().await?;
     let row = node
         .conn_manager
-        .persist_outgoing_text(&peer_id, &content, None)
+        .persist_outgoing_text(&peer_id, &content, None, reply_to_id, reply_preview)
         .map_err(err_string)?;
     spawn_delivery(node, row.clone());
     Ok(row)
@@ -1073,8 +1121,8 @@ pub async fn send_dm_text(peer_id: String, content: String, state: State<'_, App
 
 fn spawn_delivery(node: NodeHandles, row: StoredDmMessage) {
     tokio::spawn(async move {
-        if let Err(e) = node.conn_manager.deliver_stored_text(&row).await {
-            tracing::info!("DM {} queued for {}: {e}", row.id, row.peer_id);
+        if let Err(e) = node.conn_manager.deliver_stored_row(&row).await {
+            tracing::info!("DM {} ({}) queued for {}: {e}", row.id, row.kind, row.peer_id);
         }
     });
 }
@@ -1086,8 +1134,11 @@ pub async fn retry_dm_message(id: String, state: State<'_, AppState>) -> Result<
         .get_dm_message(&id)
         .map_err(err_string)?
         .ok_or("Unknown message")?;
-    if row.direction != "out" || row.kind != "text" || !matches!(row.status.as_str(), "queued" | "failed") {
-        return Err("Only queued or failed outgoing texts can be retried".into());
+    if row.direction != "out"
+        || !matches!(row.kind.as_str(), "text" | "file" | "voice")
+        || !matches!(row.status.as_str(), "queued" | "failed")
+    {
+        return Err("Only queued or failed outgoing messages can be retried".into());
     }
     spawn_delivery(state.node().await?, row.clone());
     Ok(row)
@@ -1102,11 +1153,60 @@ pub async fn get_conversations(state: State<'_, AppState>) -> Result<Vec<Convers
 pub async fn get_dm_messages(
     peer_id: String,
     limit: Option<u32>,
+    before_timestamp: Option<i64>,
+    before_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<StoredDmMessage>, String> {
     let peer_id = canonical_peer(&peer_id)?;
     let limit = limit.unwrap_or(DEFAULT_DM_PAGE).clamp(1, MAX_DM_PAGE) as usize;
-    state.storage.list_dm_messages(&peer_id, limit).map_err(err_string)
+    state
+        .storage
+        .list_dm_messages(&peer_id, limit, before_timestamp, before_id.as_deref())
+        .map_err(err_string)
+}
+
+#[tauri::command]
+pub async fn delete_dm_message(
+    peer_id: String,
+    message_id: String,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let peer_id = canonical_peer(&peer_id)?;
+    let deleted = state
+        .storage
+        .delete_dm_message(&peer_id, &message_id)
+        .map_err(err_string)?;
+    let Some(row) = deleted else {
+        return Ok(false);
+    };
+    gc_deleted_media_refs(
+        &state,
+        vec![(row.file_hash, row.local_path, row.kind)],
+    )
+    .await;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn search_dm_messages(
+    query: String,
+    peer_id: Option<String>,
+    limit: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<Vec<StoredDmMessage>, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return Ok(Vec::new());
+    }
+    let peer_id = match peer_id {
+        Some(p) => Some(canonical_peer(&p)?),
+        None => None,
+    };
+    let limit = limit.unwrap_or(50).clamp(1, 200) as usize;
+    state
+        .storage
+        .search_dm_messages(trimmed, peer_id.as_deref(), limit)
+        .map_err(err_string)
 }
 
 #[tauri::command]
@@ -1118,12 +1218,51 @@ pub async fn mark_dm_read(peer_id: String, state: State<'_, AppState>) -> Result
 #[tauri::command]
 pub async fn delete_conversation(peer_id: String, state: State<'_, AppState>) -> Result<usize, String> {
     let peer_id = canonical_peer(&peer_id)?;
-    state.storage.delete_conversation(&peer_id).map_err(err_string)
+    let media_refs = state
+        .storage
+        .list_peer_media_refs(&peer_id)
+        .unwrap_or_default();
+    let deleted = state
+        .storage
+        .delete_conversation(&peer_id)
+        .map_err(err_string)?;
+    gc_deleted_media_refs(&state, media_refs).await;
+    Ok(deleted)
+}
+
+/// Best-effort GC for blobs and local voice note files after messages are deleted.
+async fn gc_deleted_media_refs(
+    state: &AppState,
+    refs: Vec<(Option<String>, Option<String>, String)>,
+) {
+    let canonical_voice_dir = tokio::fs::canonicalize(state.app_data_dir.join("voice_notes"))
+        .await
+        .ok();
+    let node = state.node_now().await;
+    for (file_hash, local_path, kind) in refs {
+        if let (Some(node), Some(hash_str)) = (&node, file_hash.as_deref()) {
+            if !state.storage.is_blob_hash_referenced(hash_str).unwrap_or(true) {
+                if let Ok(hash) = blobs::parse_hash(hash_str) {
+                    node.blobs.remove_blob(hash).await;
+                }
+            }
+        }
+        if kind == "voice" {
+            if let (Some(voice_dir), Some(path)) = (&canonical_voice_dir, local_path) {
+                if let Ok(canonical_p) = tokio::fs::canonicalize(&path).await {
+                    if canonical_p.starts_with(voice_dir) {
+                        let _ = tokio::fs::remove_file(&canonical_p).await;
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ── Files (iroh-blobs) ──────────────────────────────────────────────
 
-/// Persists an outgoing file offer and sends it over DM.
+/// Persists an outgoing file offer and sends it over DM (or queues it in the
+/// outbox if the peer is currently unreachable).
 pub(crate) async fn offer_file(
     conn: &ConnectionManager,
     peer_id: &str,
@@ -1138,30 +1277,102 @@ pub(crate) async fn offer_file(
         direction: "out".into(),
         kind: "file".into(),
         content: String::new(),
-        file_name: Some(name.clone()),
+        file_name: Some(name),
         file_size: Some(size),
         file_hash: Some(hash.to_hex()),
         local_path,
-        status: "offered".into(),
+        status: "sending".into(),
         fail_reason: None,
         timestamp: Storage::now_ms(),
         is_read: true,
         is_request: false,
+        reply_to_id: None,
+        reply_preview: None,
+        voice_duration_ms: None,
     };
     conn.storage().insert_dm_message(&row).map_err(err_string)?;
-    let offer = DmMessage::FileOffer {
-        id: row.id.clone(),
-        name,
-        size,
-        hash: hash.to_hex(),
-    };
-    if let Err(e) = conn.send_dm(peer_id, &offer).await {
-        let reason = e.to_string();
-        let _ = conn
-            .storage()
-            .transition_dm_status(&row.id, &["offered"], "failed", Some(&reason));
-        return Err(reason);
+    // Best-effort immediate delivery; if peer is offline, `deliver_stored_file_offer`
+    // transitions the row to `queued` so `flush_outbox` delivers it when online.
+    let _ = conn.deliver_stored_file_offer(&row).await;
+    Ok(conn
+        .storage()
+        .get_dm_message_for_peer(peer_id, &row.id)
+        .ok()
+        .flatten()
+        .unwrap_or(row))
+}
+
+#[tauri::command]
+pub async fn cancel_file_offer(
+    peer_id: String,
+    message_id: String,
+    state: State<'_, AppState>,
+) -> Result<StoredDmMessage, String> {
+    let peer_id = canonical_peer(&peer_id)?;
+    let mut row = state
+        .storage
+        .get_dm_message_for_peer(&peer_id, &message_id)
+        .map_err(err_string)?
+        .ok_or("Unknown file offer")?;
+    if row.direction != "out" || row.kind != "file" {
+        return Err("Not an outgoing file offer".into());
     }
+    if !state
+        .storage
+        .transition_dm_status_for_peer(
+            &peer_id,
+            &message_id,
+            &["queued", "sending", "offered", "failed"],
+            "cancelled",
+            Some("cancelled"),
+        )
+        .map_err(err_string)?
+    {
+        return Err(format!("File offer is already {}", row.status));
+    }
+    row.status = "cancelled".into();
+    row.fail_reason = Some("cancelled".into());
+    if let Some(node) = state.node_now().await {
+        node.conn_manager
+            .emit_dm_status(&peer_id, &message_id, "cancelled", Some("cancelled".into()));
+    }
+    Ok(row)
+}
+
+#[tauri::command]
+pub async fn retry_file_offer(
+    peer_id: String,
+    message_id: String,
+    state: State<'_, AppState>,
+) -> Result<StoredDmMessage, String> {
+    let peer_id = canonical_peer(&peer_id)?;
+    let node = state.node().await?;
+    let mut row = state
+        .storage
+        .get_dm_message_for_peer(&peer_id, &message_id)
+        .map_err(err_string)?
+        .ok_or("Unknown file offer")?;
+    if row.direction != "out" || row.kind != "file" {
+        return Err("Not an outgoing file offer".into());
+    }
+    if !state
+        .storage
+        .transition_dm_status_for_peer(
+            &peer_id,
+            &message_id,
+            &["queued", "failed", "rejected", "cancelled"],
+            "sending",
+            None,
+        )
+        .map_err(err_string)?
+    {
+        return Err(format!("File offer is already {}", row.status));
+    }
+    row.status = "sending".into();
+    row.fail_reason = None;
+    node.conn_manager
+        .emit_dm_status(&peer_id, &message_id, "sending", None);
+    spawn_delivery(node, row.clone());
     Ok(row)
 }
 
@@ -1195,6 +1406,26 @@ pub async fn pick_and_send_file(
         .map(Some)
 }
 
+async fn decode_bounded_base64(
+    encoded: String,
+    max_bytes: u64,
+    too_large_msg: String,
+    empty_or_invalid_size_msg: String,
+) -> Result<Vec<u8>, String> {
+    // base64 is 4/3 the size: reject before decoding anything huge.
+    if encoded.len() as u64 > max_bytes / 3 * 4 + 4 {
+        return Err(too_large_msg);
+    }
+    let bytes = tokio::task::spawn_blocking(move || B64.decode(encoded.as_bytes()))
+        .await
+        .map_err(err_string)?
+        .map_err(|_| "Invalid base64".to_string())?;
+    if bytes.is_empty() || bytes.len() as u64 > max_bytes {
+        return Err(empty_or_invalid_size_msg);
+    }
+    Ok(bytes)
+}
+
 /// Android SAF / WebView fallback: the webview hands over the bytes (base64,
 /// ≤ 50 MiB). Never a filesystem path.
 #[tauri::command]
@@ -1205,16 +1436,14 @@ pub async fn send_staged_file(
     state: State<'_, AppState>,
 ) -> Result<StoredDmMessage, String> {
     let peer_id = canonical_peer(&peer_id)?;
-    // base64 is 4/3 the size: reject before decoding anything huge.
-    if bytes_base64.len() as u64 > blobs::MAX_STAGED_FILE_SIZE / 3 * 4 + 4 {
-        return Err(format!("File too large (max {} bytes)", blobs::MAX_STAGED_FILE_SIZE));
-    }
-    let bytes = B64
-        .decode(bytes_base64.as_bytes())
-        .map_err(|_| "Invalid base64".to_string())?;
-    if bytes.is_empty() || bytes.len() as u64 > blobs::MAX_STAGED_FILE_SIZE {
-        return Err(format!("File too large (max {} bytes)", blobs::MAX_STAGED_FILE_SIZE));
-    }
+    let size_err = format!("File too large (max {} bytes)", blobs::MAX_STAGED_FILE_SIZE);
+    let bytes = decode_bounded_base64(
+        bytes_base64,
+        blobs::MAX_STAGED_FILE_SIZE,
+        size_err.clone(),
+        size_err,
+    )
+    .await?;
     let node = state.node().await?;
     let (hash, size) = node.blobs.import_bytes(bytes).await.map_err(err_string)?;
     offer_file(&node.conn_manager, &peer_id, blobs::sanitize_file_name(&name), hash, size, None).await
@@ -1222,10 +1451,10 @@ pub async fn send_staged_file(
 
 fn incoming_offer(storage: &Storage, peer_id: &str, file_id: &str) -> Result<StoredDmMessage, String> {
     let row = storage
-        .get_dm_message(file_id)
+        .get_dm_message_for_peer(peer_id, file_id)
         .map_err(err_string)?
         .ok_or("Unknown file")?;
-    if row.peer_id != peer_id || row.direction != "in" || row.kind != "file" {
+    if row.direction != "in" || row.kind != "file" {
         return Err("Unknown file".into());
     }
     if row.file_hash.is_none() || row.file_name.is_none() {
@@ -1256,7 +1485,7 @@ pub(crate) fn begin_file_accept(storage: &Storage, peer_id: &str, file_id: &str)
     let peer_key: iroh::PublicKey = peer_id.parse().map_err(|_| "Invalid peer id".to_string())?;
     let total = row.file_size.unwrap_or(0).min(blobs::MAX_FILE_SIZE);
     if !storage
-        .transition_dm_status(file_id, &["offered", "failed"], "receiving", None)
+        .transition_dm_status_for_peer(peer_id, file_id, &["offered", "failed"], "receiving", None)
         .map_err(err_string)?
     {
         return Err(format!("File is already {}", row.status));
@@ -1288,12 +1517,7 @@ pub(crate) async fn download_offered_file(
     let file_id = offer.row.id.clone();
     let total = offer.total;
     let fail = |reason: String| {
-        let _ = storage.transition_dm_status(&file_id, &["receiving"], "failed", Some(&reason));
-        bus.send(Event::DmFileTransferFailed {
-            peer_id: peer_id.clone(),
-            file_id: file_id.clone(),
-            reason: Some(reason.clone()),
-        });
+        conn.fail_incoming_transfer(&peer_id, &file_id, reason.clone());
         reason
     };
     let relay = crate::relay_config::resolve_peer_relay(storage, &peer_id);
@@ -1342,8 +1566,17 @@ pub(crate) async fn download_offered_file(
         Ok(path) => path,
         Err(e) => return Err(fail(format!("could not save file: {e}"))),
     };
+    // Best-effort GC: the received file is now exported to disk, so untag the
+    // blob copy in the store.
+    blobs.remove_blob(offer.hash).await;
     let local_path = path.to_string_lossy().to_string();
-    let _ = storage.update_dm_file_saved(&file_id, &local_path);
+    if !matches!(
+        storage.update_dm_file_saved_for_peer(&peer_id, &file_id, &local_path),
+        Ok(true)
+    ) {
+        let _ = tokio::fs::remove_file(&path).await;
+        return Err("transfer cancelled".to_string());
+    }
     bus.send(Event::DmFileSaved {
         peer_id: peer_id.clone(),
         file_id: file_id.clone(),
@@ -1356,6 +1589,20 @@ pub(crate) async fn download_offered_file(
         tracing::debug!("FileAck for {file_id} to {peer_id} not delivered: {e}");
     }
     Ok(path)
+}
+
+struct ActiveDownloadGuard {
+    downloads: std::sync::Arc<std::sync::Mutex<HashMap<(String, String), tokio::task::AbortHandle>>>,
+    key: (String, String),
+}
+
+impl Drop for ActiveDownloadGuard {
+    fn drop(&mut self) {
+        self.downloads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
+    }
 }
 
 /// Accepts an offered file: fetches it from the sender over iroh-blobs in the
@@ -1376,14 +1623,101 @@ pub async fn accept_file_offer(
         downloads_dir(&app, &state.app_data_dir),
         state.app_data_dir.join("downloads"),
     ];
-    tokio::spawn(async move {
-        if let Err(e) =
-            download_offered_file(&node.conn_manager, &node.blobs, &node.endpoint, offer, &dirs).await
-        {
-            tracing::warn!("file download {file_id} failed: {e}");
+    let downloads = state.active_downloads.clone();
+    let key = (peer_id, file_id);
+    {
+        let mut map = downloads.lock().unwrap_or_else(|e| e.into_inner());
+        let task_downloads = downloads.clone();
+        let guard_key = key.clone();
+        let handle = tokio::spawn(async move {
+            let _guard = ActiveDownloadGuard {
+                downloads: task_downloads,
+                key: guard_key.clone(),
+            };
+            if let Err(e) =
+                download_offered_file(&node.conn_manager, &node.blobs, &node.endpoint, offer, &dirs).await
+            {
+                tracing::warn!("file download {} failed: {e}", guard_key.1);
+            }
+        });
+        if let Some(prev) = map.insert(key, handle.abort_handle()) {
+            prev.abort();
         }
-    });
+    }
     Ok(row)
+}
+
+#[tauri::command]
+pub async fn cancel_file_download(
+    peer_id: Option<String>,
+    message_id: String,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let peer_id = match peer_id {
+        Some(raw) => Some(canonical_peer(&raw)?),
+        None => None,
+    };
+    let (aborted, target_peers) = {
+        let mut map = state
+            .active_downloads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(ref pid) = peer_id {
+            if let Some(handle) = map.remove(&(pid.clone(), message_id.clone())) {
+                handle.abort();
+                (true, vec![pid.clone()])
+            } else {
+                (false, vec![pid.clone()])
+            }
+        } else {
+            let matching_keys: Vec<(String, String)> = map
+                .keys()
+                .filter(|(_, id)| id == &message_id)
+                .cloned()
+                .collect();
+            let mut peers = Vec::with_capacity(matching_keys.len());
+            for key in matching_keys {
+                if let Some(handle) = map.remove(&key) {
+                    handle.abort();
+                    peers.push(key.0);
+                }
+            }
+            (!peers.is_empty(), peers)
+        }
+    };
+
+    let mut transitioned = false;
+    let peers_to_update = if !target_peers.is_empty() {
+        target_peers
+    } else if let Ok(Some(row)) = state.storage.get_dm_message(&message_id) {
+        vec![row.peer_id]
+    } else {
+        Vec::new()
+    };
+
+    let node = state.node_now().await;
+    for pid in peers_to_update {
+        if matches!(
+            state.storage.transition_dm_status_for_peer(
+                &pid,
+                &message_id,
+                &["receiving"],
+                "failed",
+                Some("cancelled"),
+            ),
+            Ok(true)
+        ) {
+            transitioned = true;
+            if let Some(ref node) = node {
+                node.conn_manager.event_bus().send(Event::DmFileTransferFailed {
+                    peer_id: pid,
+                    file_id: message_id.clone(),
+                    reason: Some("cancelled".to_string()),
+                });
+            }
+        }
+    }
+    Ok(transitioned || aborted)
 }
 
 #[tauri::command]
@@ -1402,14 +1736,20 @@ pub async fn reject_file_offer(
         .collect();
     if !state
         .storage
-        .transition_dm_status(&file_id, &["offered", "failed"], "rejected", Some(&reason))
+        .transition_dm_status_for_peer(
+            &peer_id,
+            &file_id,
+            &["offered", "failed"],
+            "rejected",
+            Some(&reason),
+        )
         .map_err(err_string)?
     {
         return Err(format!("File is already {}", row.status));
     }
     row.status = "rejected".into();
     row.fail_reason = Some(reason.clone());
-    if let Ok(node) = state.node().await {
+    if let Some(node) = state.node_now().await {
         let reject = DmMessage::FileReject {
             id: file_id.clone(),
             reason,
@@ -1421,17 +1761,425 @@ pub async fn reject_file_offer(
     Ok(row)
 }
 
+// ── Voice Notes ─────────────────────────────────────────────────────
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceNoteData {
+    pub data_base64: String,
+    pub mime: String,
+}
+
+#[tauri::command]
+pub async fn send_voice_note(
+    peer_id: String,
+    audio_base64: String,
+    mime: String,
+    duration_ms: u64,
+    state: State<'_, AppState>,
+) -> Result<StoredDmMessage, String> {
+    let peer_id = canonical_peer(&peer_id)?;
+    let clean_mime: String = mime.trim().chars().take(64).collect();
+    if !clean_mime.starts_with("audio/") {
+        return Err("Invalid audio MIME type".into());
+    }
+    let bytes = decode_bounded_base64(
+        audio_base64,
+        blobs::MAX_VOICE_NOTE_SIZE,
+        format!(
+            "Voice note too large (max {} bytes)",
+            blobs::MAX_VOICE_NOTE_SIZE
+        ),
+        "Invalid voice note size".into(),
+    )
+    .await?;
+    let node = state.node().await?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let voice_dir = state.app_data_dir.join("voice_notes");
+    tokio::fs::create_dir_all(&voice_dir)
+        .await
+        .map_err(err_string)?;
+    let ext = crate::connection::voice_extension_for_mime(&clean_mime);
+    let local_file = voice_dir.join(format!("{id}.{ext}"));
+    tokio::fs::write(&local_file, &bytes)
+        .await
+        .map_err(err_string)?;
+    let (hash, size) = node.blobs.import_bytes(bytes).await.map_err(err_string)?;
+    let row = StoredDmMessage {
+        id,
+        peer_id: peer_id.clone(),
+        direction: "out".into(),
+        kind: "voice".into(),
+        content: String::new(),
+        file_name: Some(clean_mime),
+        file_size: Some(size),
+        file_hash: Some(hash.to_hex()),
+        local_path: Some(local_file.to_string_lossy().to_string()),
+        status: "sending".into(),
+        fail_reason: None,
+        timestamp: Storage::now_ms(),
+        is_read: true,
+        is_request: false,
+        reply_to_id: None,
+        reply_preview: None,
+        voice_duration_ms: Some(duration_ms),
+    };
+    state.storage.insert_dm_message(&row).map_err(err_string)?;
+    spawn_delivery(node, row.clone());
+    Ok(row)
+}
+
+#[tauri::command]
+pub async fn read_voice_note(
+    path_or_id: String,
+    state: State<'_, AppState>,
+) -> Result<VoiceNoteData, String> {
+    let voice_dir = state.app_data_dir.join("voice_notes");
+    let (candidate_path, mime) = if let Ok(Some(row)) = state.storage.get_dm_message(&path_or_id) {
+        if row.kind != "voice" {
+            return Err("Not a voice note".into());
+        }
+        let path = row
+            .local_path
+            .ok_or_else(|| "Voice note not downloaded yet".to_string())?;
+        let mime = row
+            .file_name
+            .unwrap_or_else(|| "audio/webm".to_string());
+        (PathBuf::from(path), mime)
+    } else {
+        let p = PathBuf::from(&path_or_id);
+        let mime = crate::connection::voice_mime_for_extension(&p).to_string();
+        (p, mime)
+    };
+    let canonical_dir = tokio::fs::canonicalize(&voice_dir)
+        .await
+        .map_err(|_| "Voice notes directory unavailable".to_string())?;
+    let canonical_file = tokio::fs::canonicalize(&candidate_path)
+        .await
+        .map_err(|_| "Voice note file not found".to_string())?;
+    if !canonical_file.starts_with(&canonical_dir) {
+        return Err("Access denied".into());
+    }
+    let bytes = tokio::fs::read(&canonical_file).await.map_err(err_string)?;
+    if bytes.len() as u64 > blobs::MAX_VOICE_NOTE_SIZE {
+        return Err("Voice note too large".into());
+    }
+    Ok(VoiceNoteData {
+        data_base64: B64.encode(bytes),
+        mime,
+    })
+}
+
+// ── Call History ────────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn list_call_history(
+    peer_id: Option<String>,
+    limit: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<Vec<CallHistoryEntry>, String> {
+    let peer_id = match peer_id {
+        Some(p) => Some(canonical_peer(&p)?),
+        None => None,
+    };
+    let limit = limit.unwrap_or(100).clamp(1, 500) as usize;
+    state
+        .storage
+        .list_call_history(peer_id.as_deref(), limit)
+        .map_err(err_string)
+}
+
+#[tauri::command]
+pub async fn record_call_event(
+    peer_id: String,
+    direction: String,
+    status: String,
+    video: Option<bool>,
+    duration_secs: Option<u64>,
+    timestamp: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<CallHistoryEntry, String> {
+    let peer_id = canonical_peer(&peer_id)?;
+    if !matches!(direction.as_str(), "in" | "out") {
+        return Err("Invalid call direction".into());
+    }
+    if !matches!(status.as_str(), "answered" | "missed" | "declined" | "cancelled") {
+        return Err("Invalid call status".into());
+    }
+    let entry = CallHistoryEntry {
+        id: uuid::Uuid::new_v4().to_string(),
+        peer_id,
+        direction,
+        status,
+        video: video.unwrap_or(false),
+        duration_secs: duration_secs.unwrap_or(0),
+        timestamp: timestamp.unwrap_or_else(Storage::now_ms),
+    };
+    state
+        .storage
+        .insert_call_history(&entry)
+        .map_err(err_string)?;
+    Ok(entry)
+}
+
+// ── Group DMs ───────────────────────────────────────────────────────
+
+fn spawn_group_fanout(
+    conn: std::sync::Arc<ConnectionManager>,
+    recipients: Vec<String>,
+    frame: DmMessage,
+    label: &'static str,
+) {
+    tokio::spawn(async move {
+        let sends = recipients.into_iter().map(|peer_id| {
+            let conn = conn.clone();
+            let frame = frame.clone();
+            async move {
+                if let Err(e) = conn.send_dm(&peer_id, &frame).await {
+                    tracing::info!("{label} to {peer_id} failed: {e}");
+                }
+            }
+        });
+        futures_util::future::join_all(sends).await;
+    });
+}
+
+#[tauri::command]
+pub async fn create_group_room(
+    name: String,
+    member_peer_ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<GroupRoomSummary, String> {
+    let clean_name: String = name.trim().chars().take(MAX_DISPLAY_NAME_LEN).collect();
+    if clean_name.is_empty() {
+        return Err("Group name cannot be empty".into());
+    }
+    let node = state.node().await?;
+    let local_id = node.endpoint.id().to_string();
+    let mut members = Vec::with_capacity(member_peer_ids.len() + 1);
+    for raw in member_peer_ids {
+        let canon = canonical_peer(&raw)?;
+        if canon != local_id && !members.contains(&canon) {
+            members.push(canon);
+        }
+    }
+    if members.is_empty() {
+        return Err("Group requires at least one other member".into());
+    }
+    let room_id = uuid::Uuid::new_v4().to_string();
+    let now = Storage::now_ms();
+    state
+        .storage
+        .upsert_group_room(&room_id, &clean_name, &local_id, now, now)
+        .map_err(err_string)?;
+    let mut all_member_ids = vec![local_id.clone()];
+    all_member_ids.extend(members.iter().cloned());
+    for m in &all_member_ids {
+        let display_name = state
+            .storage
+            .get_contact(m)
+            .ok()
+            .flatten()
+            .map(|c| c.display_name);
+        state
+            .storage
+            .add_group_member(&room_id, m, display_name.as_deref(), now)
+            .map_err(err_string)?;
+    }
+    let summary = state
+        .storage
+        .get_group_room(&room_id)
+        .map_err(err_string)?
+        .ok_or("Failed to load created group room")?;
+    node.conn_manager.event_bus().send(Event::GroupRoomUpdated {
+        room: summary.clone(),
+    });
+    let invite = DmMessage::GroupInvite {
+        room_id,
+        room_name: clean_name,
+        members: all_member_ids,
+        timestamp: now as i64,
+    };
+    spawn_group_fanout(node.conn_manager.clone(), members, invite, "GroupInvite");
+    Ok(summary)
+}
+
+#[tauri::command]
+pub async fn list_group_rooms(state: State<'_, AppState>) -> Result<Vec<GroupRoomSummary>, String> {
+    state.storage.list_group_rooms().map_err(err_string)
+}
+
+#[tauri::command]
+pub async fn list_group_messages(
+    room_id: String,
+    limit: Option<u32>,
+    before_timestamp: Option<i64>,
+    state: State<'_, AppState>,
+) -> Result<Vec<GroupMessage>, String> {
+    if !blobs::is_valid_transfer_id(&room_id) {
+        return Err("Invalid room id".into());
+    }
+    let limit = limit.unwrap_or(DEFAULT_DM_PAGE).clamp(1, MAX_DM_PAGE) as usize;
+    state
+        .storage
+        .list_group_messages(&room_id, limit, before_timestamp)
+        .map_err(err_string)
+}
+
+#[tauri::command]
+pub async fn send_group_message(
+    room_id: String,
+    content: String,
+    reply_to_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<GroupMessage, String> {
+    if !blobs::is_valid_transfer_id(&room_id) {
+        return Err("Invalid room id".into());
+    }
+    if content.is_empty() || content.len() > MAX_CHAT_LEN {
+        return Err("Invalid message length".into());
+    }
+    let room = state
+        .storage
+        .get_group_room(&room_id)
+        .map_err(err_string)?
+        .ok_or("Unknown group room")?;
+    let node = state.node().await?;
+    let local_id = node.endpoint.id().to_string();
+    let now = Storage::now_ms();
+    let clean_reply = reply_to_id.filter(|r| blobs::is_valid_transfer_id(r));
+    let msg = GroupMessage {
+        id: uuid::Uuid::new_v4().to_string(),
+        room_id: room_id.clone(),
+        sender_id: local_id.clone(),
+        sender_name: None,
+        content: content.clone(),
+        reply_to_id: clean_reply.clone(),
+        timestamp: now,
+    };
+    state
+        .storage
+        .insert_group_message(&msg)
+        .map_err(err_string)?;
+    let frame = DmMessage::GroupText {
+        id: msg.id.clone(),
+        room_id,
+        content,
+        reply_to_id: clean_reply,
+        timestamp: now as i64,
+    };
+    let recipients: Vec<String> = room
+        .members
+        .into_iter()
+        .map(|m| m.peer_id)
+        .filter(|p| p != &local_id)
+        .collect();
+    spawn_group_fanout(node.conn_manager.clone(), recipients, frame, "GroupText");
+    Ok(msg)
+}
+
+#[tauri::command]
+pub async fn add_group_member(
+    room_id: String,
+    peer_id: String,
+    state: State<'_, AppState>,
+) -> Result<GroupRoomSummary, String> {
+    if !blobs::is_valid_transfer_id(&room_id) {
+        return Err("Invalid room id".into());
+    }
+    let peer_id = canonical_peer(&peer_id)?;
+    let room = state
+        .storage
+        .get_group_room(&room_id)
+        .map_err(err_string)?
+        .ok_or("Unknown group room")?;
+    let node = state.node().await?;
+    let local_id = node.endpoint.id().to_string();
+    let now = Storage::now_ms();
+    let display_name = state
+        .storage
+        .get_contact(&peer_id)
+        .ok()
+        .flatten()
+        .map(|c| c.display_name);
+    state
+        .storage
+        .add_group_member(&room_id, &peer_id, display_name.as_deref(), now)
+        .map_err(err_string)?;
+    let updated = state
+        .storage
+        .get_group_room(&room_id)
+        .map_err(err_string)?
+        .ok_or("Unknown group room")?;
+    node.conn_manager.event_bus().send(Event::GroupRoomUpdated {
+        room: updated.clone(),
+    });
+    let all_members: Vec<String> = updated.members.iter().map(|m| m.peer_id.clone()).collect();
+    let invite = DmMessage::GroupInvite {
+        room_id,
+        room_name: room.name,
+        members: all_members.clone(),
+        timestamp: now as i64,
+    };
+    let recipients: Vec<String> = all_members
+        .into_iter()
+        .filter(|p| p != &local_id)
+        .collect();
+    spawn_group_fanout(
+        node.conn_manager.clone(),
+        recipients,
+        invite,
+        "GroupInvite update",
+    );
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn leave_group_room(
+    room_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if !blobs::is_valid_transfer_id(&room_id) {
+        return Err("Invalid room id".into());
+    }
+    let members = state
+        .storage
+        .list_group_members(&room_id)
+        .map_err(err_string)?;
+    state
+        .storage
+        .delete_group_room(&room_id)
+        .map_err(err_string)?;
+    if let Some(node) = state.node_now().await {
+        let local_id = node.endpoint.id().to_string();
+        let leave = DmMessage::GroupLeave {
+            room_id,
+            timestamp: Storage::now_ms() as i64,
+        };
+        let recipients: Vec<String> = members
+            .into_iter()
+            .map(|m| m.peer_id)
+            .filter(|p| p != &local_id)
+            .collect();
+        spawn_group_fanout(node.conn_manager.clone(), recipients, leave, "GroupLeave");
+    }
+    Ok(())
+}
+
 // ── Settings ────────────────────────────────────────────────────────
 
 pub const RUN_IN_BACKGROUND: &str = "runInBackground";
 pub const LAUNCH_AT_LOGIN: &str = "launchAtLogin";
 pub const NOTIFICATIONS_ENABLED: &str = "notificationsEnabled";
+pub const SOUND_EFFECTS_ENABLED: &str = "soundEffectsEnabled";
+pub const THEME: &str = "theme";
 
 /// Boolean settings and their defaults when never set.
 const BOOL_SETTINGS: &[(&str, bool)] = &[
     (RUN_IN_BACKGROUND, cfg!(desktop)),
     (LAUNCH_AT_LOGIN, false),
     (NOTIFICATIONS_ENABLED, true),
+    (SOUND_EFFECTS_ENABLED, true),
 ];
 
 /// A boolean setting from the stored `app_settings` object, or its default.
@@ -1461,6 +2209,13 @@ pub async fn get_settings(app: tauri::AppHandle, state: State<'_, AppState>) -> 
             if !obj.get(key).is_some_and(serde_json::Value::is_boolean) {
                 obj.insert(key.to_string(), default.into());
             }
+        }
+        if !obj
+            .get(THEME)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|t| matches!(t, "system" | "light" | "dark"))
+        {
+            obj.insert(THEME.to_string(), serde_json::Value::String("system".into()));
         }
         #[cfg(desktop)]
         {
@@ -1493,6 +2248,8 @@ const ALLOWED_SETTINGS_KEYS: &[&str] = &[
     RUN_IN_BACKGROUND,
     LAUNCH_AT_LOGIN,
     NOTIFICATIONS_ENABLED,
+    SOUND_EFFECTS_ENABLED,
+    THEME,
 ];
 const MAX_SETTINGS_VALUE_LEN: usize = 1024;
 
@@ -1516,6 +2273,7 @@ pub async fn update_settings(
             let scalar = v.is_null() || v.is_boolean() || v.is_number() || v.is_string();
             if !scalar
                 || (is_bool_key && !v.is_boolean())
+                || (k == THEME && !v.as_str().is_some_and(|t| matches!(t, "system" | "light" | "dark")))
                 || v.as_str().is_some_and(|s| s.len() > MAX_SETTINGS_VALUE_LEN)
             {
                 return Err(format!("Invalid value for settings key {k}"));
@@ -1571,6 +2329,33 @@ pub async fn set_pinned_name(app: tauri::AppHandle, name: Option<String>, pinned
         store.set("display_name", serde_json::json!(n));
     }
     store.save().map_err(err_string)
+}
+
+#[tauri::command]
+pub async fn get_peer_connection_path(
+    peer_id: String,
+    state: State<'_, AppState>,
+) -> Result<crate::connection::PeerConnectionPath, String> {
+    let peer_id = canonical_peer(&peer_id)?;
+    match state.node_now().await {
+        Some(node) => Ok(node.conn_manager.peer_connection_path(&peer_id).await),
+        None => Ok(crate::connection::PeerConnectionPath {
+            peer_id,
+            transport: "none".to_string(),
+            rtt_ms: None,
+            scope: None,
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn get_call_connection_paths(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::connection::PeerConnectionPath>, String> {
+    match state.node_now().await {
+        Some(node) => Ok(node.conn_manager.call_peer_connection_paths().await),
+        None => Ok(Vec::new()),
+    }
 }
 
 #[cfg(test)]

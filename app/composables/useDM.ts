@@ -1,7 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { androidAlertBridge, androidBridge } from "~/utils/androidBridge";
+import { blobToBase64 } from "~/utils/format";
+import { isMobileDevice } from "~/utils/platform";
 import { useContacts } from "./useContacts";
 import { onIdentityChanged } from "./useNodeRuntime";
 import { useSettings } from "./useSettings";
@@ -13,24 +15,37 @@ import { useSettings } from "./useSettings";
 
 export type DmStatus =
   | "queued" | "sending" | "sent" | "delivered" | "failed"
-  | "offered" | "receiving" | "completed" | "rejected";
+  | "offered" | "receiving" | "completed" | "rejected" | "cancelled";
 
 // storage.rs StoredDmMessage (camelCase).
 export interface StoredDmMessage {
   id: string;
   peerId: string;
   direction: "in" | "out";
-  kind: "text" | "file";
+  kind: "text" | "file" | "voice";
   content: string;
   fileName?: string | null;
   fileSize?: number | null;
   fileHash?: string | null;
   localPath?: string | null;
+  replyToId?: string | null;
+  replyPreview?: string | null;
+  voiceDurationMs?: number | null;
   status: DmStatus;
   failReason?: string | null;
   timestamp: number;
   isRead: boolean;
   isRequest: boolean;
+}
+
+export interface CallHistoryEntry {
+  id: string;
+  peerId: string;
+  direction: "in" | "out";
+  status: "answered" | "missed" | "declined" | "cancelled";
+  video: boolean;
+  durationSecs: number;
+  timestamp: number;
 }
 
 // Plus live, never-persisted receive progress for file transfers.
@@ -64,7 +79,32 @@ const lastMessages = ref<Record<string, DmMessage | null>>({});
 const unreadCounts = ref<Record<string, number>>({});
 // Peers whose conversation started as a message request (from a non-contact).
 const requestPeers = ref<Record<string, boolean>>({});
-const totalUnread = computed(() => Object.values(unreadCounts.value).reduce((a, b) => a + b, 0));
+// Whether older pages may still exist in SQLite for a conversation.
+const hasMore = ref<Record<string, boolean>>({});
+const totalUnread = computed(() => {
+  const { isBlocked } = useContacts();
+  let sum = 0;
+  for (const [peerId, count] of Object.entries(unreadCounts.value)) {
+    if (!isBlocked(peerId)) sum += count;
+  }
+  return sum;
+});
+
+let blockedWatchStarted = false;
+let stopBlockedWatch: (() => void) | null = null;
+function ensureBlockedWatch() {
+  if (blockedWatchStarted) return;
+  blockedWatchStarted = true;
+  const contactsStore = useContacts();
+  if (!contactsStore.contacts) return;
+  stopBlockedWatch = watch(contactsStore.contacts, (list) => {
+    for (const c of list) {
+      if (c.blocked && (unreadCounts.value[c.node_id] ?? 0) > 0) {
+        unreadCounts.value[c.node_id] = 0;
+      }
+    }
+  }, { deep: false });
+}
 
 const conversationList = computed<ConversationListItem[]>(() => {
   const peers = new Set([...Object.keys(lastMessages.value), ...Object.keys(conversations.value)]);
@@ -162,6 +202,7 @@ const PREVIEW_MAX_CHARS = 100;
 
 function notificationPreview(row: StoredDmMessage): string {
   if (row.kind === "file") return `Sent a file: ${row.fileName || "file"}`;
+  if (row.kind === "voice") return "Sent a voice note";
   const chars = [...row.content.trim()];
   if (chars.length === 0) return "New message";
   return chars.length > PREVIEW_MAX_CHARS ? `${chars.slice(0, PREVIEW_MAX_CHARS).join("").trimEnd()}…` : chars.join("");
@@ -180,6 +221,7 @@ function resetStore() {
   lastMessages.value = {};
   unreadCounts.value = {};
   requestPeers.value = {};
+  hasMore.value = {};
   connectErrors.value = {};
   connectedPeers.clear();
   connectingPeers.clear();
@@ -195,8 +237,13 @@ function hydrate(): Promise<void> {
       for (const summary of summaries ?? []) {
         const { peerId } = summary;
         if (summary.lastMessage) setLastMessage(peerId, { ...summary.lastMessage });
-        // Events that raced the snapshot already counted themselves.
-        unreadCounts.value[peerId] = Math.max(unreadCounts.value[peerId] ?? 0, summary.unreadCount ?? 0);
+        // Skip restoring unread counts for the already-open conversation;
+        // otherwise events that raced the snapshot already counted themselves.
+        if (peerId === activeConversation) {
+          unreadCounts.value[peerId] = 0;
+        } else {
+          unreadCounts.value[peerId] = Math.max(unreadCounts.value[peerId] ?? 0, summary.unreadCount ?? 0);
+        }
         if (summary.isRequest) requestPeers.value[peerId] = true;
       }
     } catch (error) {
@@ -213,9 +260,33 @@ async function loadMessages(peerId: string): Promise<void> {
   try {
     const rows = await invoke<StoredDmMessage[]>("get_dm_messages", { peerId, limit: DM_PAGE_SIZE });
     for (const row of rows ?? []) upsertMessage(row);
+    hasMore.value[peerId] = (rows?.length ?? 0) >= DM_PAGE_SIZE;
     if (rows?.some(row => row.isRequest)) requestPeers.value[peerId] = true;
   } catch (error) {
     console.warn("[dm] get_dm_messages failed:", error);
+  }
+}
+
+async function loadOlderMessages(peerId: string): Promise<number> {
+  const list = conversations.value[peerId];
+  const oldest = list?.[0];
+  if (!oldest) return 0;
+  try {
+    const rows = await invoke<StoredDmMessage[]>("get_dm_messages", {
+      peerId,
+      limit: DM_PAGE_SIZE,
+      beforeTimestamp: oldest.timestamp,
+      beforeId: oldest.id,
+    });
+    let added = 0;
+    for (const row of rows ?? []) {
+      if (upsertMessage(row)) added += 1;
+    }
+    hasMore.value[peerId] = (rows?.length ?? 0) >= DM_PAGE_SIZE;
+    return added;
+  } catch (error) {
+    console.warn("[dm] get_dm_messages (older) failed:", error);
+    return 0;
   }
 }
 
@@ -353,28 +424,14 @@ function initDmListeners(): Promise<void> {
   return listenersPromise.then(hydrate, () => {});
 }
 
-onIdentityChanged(async () => {
+const offIdentityChanged = onIdentityChanged(async () => {
   resetStore();
   hydratePromise = null;
   await hydrate();
   if (activeConversation) await loadMessages(activeConversation);
 });
 
-// ── Platform ─────────────────────────────────────────────────────────
-
-let mobileCache: boolean | null = null;
-
-async function isMobilePlatform(): Promise<boolean> {
-  if (mobileCache !== null) return mobileCache;
-  try {
-    const { platform } = await import("@tauri-apps/plugin-os");
-    const os = platform();
-    mobileCache = os === "android" || os === "ios";
-  } catch {
-    mobileCache = typeof navigator !== "undefined" && /android|iphone|ipad/i.test(navigator.userAgent);
-  }
-  return mobileCache;
-}
+// ── File staging ─────────────────────────────────────────────────────
 
 // Mobile: the native picker hands out content:// URIs Rust can't open, so the
 // webview reads the bytes itself and stages them.
@@ -384,28 +441,27 @@ function pickFileInWebview(): Promise<File | null> {
     input.type = "file";
     input.style.display = "none";
     let settled = false;
+    let focusTimer: ReturnType<typeof setTimeout> | null = null;
+    const onFocus = () => {
+      if (focusTimer !== null) clearTimeout(focusTimer);
+      focusTimer = setTimeout(() => finish(input.files?.[0] ?? null), 500);
+    };
     const finish = (file: File | null) => {
       if (settled) return;
       settled = true;
+      if (focusTimer !== null) {
+        clearTimeout(focusTimer);
+        focusTimer = null;
+      }
+      window.removeEventListener("focus", onFocus);
       input.remove();
       resolve(file);
     };
     input.addEventListener("change", () => finish(input.files?.[0] ?? null));
     input.addEventListener("cancel", () => finish(null));
+    window.addEventListener("focus", onFocus);
     document.body.appendChild(input);
     input.click();
-  });
-}
-
-function readAsBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(reader.error ?? new Error("Could not read file"));
-    reader.onload = () => {
-      const url = String(reader.result ?? "");
-      resolve(url.slice(url.indexOf(",") + 1));
-    };
-    reader.readAsDataURL(file);
   });
 }
 
@@ -414,7 +470,7 @@ async function stageFile(peerId: string, file: File): Promise<StoredDmMessage> {
   if (file.size > MAX_STAGED_FILE_BYTES) {
     throw new Error(`File is too large (max ${MAX_STAGED_FILE_BYTES / 1024 / 1024} MB on this device)`);
   }
-  const bytesBase64 = await readAsBase64(file);
+  const bytesBase64 = await blobToBase64(file);
   return await invoke<StoredDmMessage>("send_staged_file", { peerId, name: file.name || "file", bytesBase64 });
 }
 
@@ -439,6 +495,7 @@ async function dial(peerId: string) {
 export function useDM() {
   // Auto-initialize so passive consumers (TabBar, messages page) see events.
   void initDmListeners();
+  ensureBlockedWatch();
 
   /** Marks `peerId` as the open conversation and dials it. */
   async function connect(peerId: string) {
@@ -463,10 +520,41 @@ export function useDM() {
   // Persisted first and returned straight away (status sending/queued);
   // delivery progress arrives as dm-status-changed. Throws if the backend
   // refused to store it (invalid length, node not running).
-  async function sendText(peerId: string, content: string): Promise<DmMessage> {
-    const row = await invoke<StoredDmMessage>("send_dm_text", { peerId, content });
+  async function sendText(
+    peerId: string,
+    content: string,
+    reply?: { replyToId: string; replyPreview: string },
+  ): Promise<DmMessage> {
+    const args = reply
+      ? { peerId, content, replyToId: reply.replyToId, replyPreview: reply.replyPreview }
+      : { peerId, content };
+    const row = await invoke<StoredDmMessage>("send_dm_text", args);
     upsertMessage(row);
-    return findMessage(peerId, row.id)!;
+    return findMessage(row.peerId, row.id)!;
+  }
+
+  async function deleteMessage(peerId: string, messageId: string): Promise<boolean> {
+    const deleted = await invoke<boolean>("delete_dm_message", { peerId, messageId });
+    if (deleted) {
+      const list = conversations.value[peerId];
+      if (list) {
+        const idx = list.findIndex(m => m.id === messageId);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+      if (lastMessages.value[peerId]?.id === messageId) {
+        const remaining = conversations.value[peerId];
+        lastMessages.value[peerId] = remaining && remaining.length > 0 ? remaining[remaining.length - 1]! : null;
+      }
+    }
+    return deleted;
+  }
+
+  async function searchMessages(query: string, peerId?: string, limit = 50): Promise<StoredDmMessage[]> {
+    const q = query.trim();
+    if (!q) return [];
+    const args: Record<string, unknown> = { query: q, limit };
+    if (peerId) args.peerId = peerId;
+    return (await invoke<StoredDmMessage[]>("search_dm_messages", args)) ?? [];
   }
 
   async function retryMessage(id: string): Promise<void> {
@@ -480,7 +568,7 @@ export function useDM() {
    */
   async function sendFile(peerId: string): Promise<DmMessage | null> {
     let row: StoredDmMessage | null;
-    if (await isMobilePlatform()) {
+    if (isMobileDevice()) {
       const file = await pickFileInWebview();
       if (!file) return null;
       row = await stageFile(peerId, file);
@@ -489,7 +577,14 @@ export function useDM() {
     }
     if (!row) return null;
     upsertMessage(row);
-    return findMessage(peerId, row.id) ?? null;
+    return findMessage(row.peerId, row.id) ?? null;
+  }
+
+  /** Stage and send an already-selected File (drag-and-drop or clipboard paste). */
+  async function sendFileObject(peerId: string, file: File): Promise<DmMessage | null> {
+    const row = await stageFile(peerId, file);
+    upsertMessage(row);
+    return findMessage(row.peerId, row.id) ?? null;
   }
 
   async function acceptFileOffer(peerId: string, fileId: string): Promise<void> {
@@ -500,6 +595,45 @@ export function useDM() {
   async function rejectFileOffer(peerId: string, fileId: string, reason?: string): Promise<void> {
     const row = await invoke<StoredDmMessage>("reject_file_offer", { peerId, fileId, reason });
     upsertMessage(row);
+  }
+
+  async function cancelFileDownload(peerId: string, messageId: string): Promise<boolean> {
+    const cancelled = await invoke<boolean>("cancel_file_download", { peerId, messageId });
+    if (cancelled) {
+      updateMessage(peerId, messageId, { status: "failed", failReason: "cancelled" });
+    }
+    return cancelled;
+  }
+
+  async function cancelFileOffer(peerId: string, messageId: string): Promise<void> {
+    const row = await invoke<StoredDmMessage>("cancel_file_offer", { peerId, messageId });
+    upsertMessage(row);
+  }
+
+  async function retryFileOffer(peerId: string, messageId: string): Promise<void> {
+    const row = await invoke<StoredDmMessage>("retry_file_offer", { peerId, messageId });
+    upsertMessage(row);
+  }
+
+  async function sendVoiceNote(peerId: string, audioBase64: string, mime: string, durationMs: number): Promise<DmMessage> {
+    const row = await invoke<StoredDmMessage>("send_voice_note", { peerId, audioBase64, mime, durationMs });
+    upsertMessage(row);
+    return findMessage(row.peerId, row.id)!;
+  }
+
+  async function readVoiceNote(pathOrId: string): Promise<{ dataBase64: string; mime: string }> {
+    return await invoke<{ dataBase64: string; mime: string }>("read_voice_note", { pathOrId });
+  }
+
+  async function listCallHistory(peerId?: string, limit = 100): Promise<CallHistoryEntry[]> {
+    try {
+      const args: Record<string, unknown> = { limit };
+      if (peerId) args.peerId = peerId;
+      return (await invoke<CallHistoryEntry[]>("list_call_history", args)) ?? [];
+    } catch (error) {
+      console.warn("[dm] list_call_history failed:", error);
+      return [];
+    }
   }
 
   function markRead(peerId: string) {
@@ -519,6 +653,8 @@ export function useDM() {
     delete lastMessages.value[peerId];
     delete unreadCounts.value[peerId];
     delete requestPeers.value[peerId];
+    delete hasMore.value[peerId];
+    delete connectErrors.value[peerId];
   }
 
   // Accepting a request (adding the sender as a contact) moves the
@@ -534,9 +670,12 @@ export function useDM() {
   }
 
   return {
-    conversations, lastMessages, unreadCounts, requestPeers, totalUnread, conversationList, connectErrors,
-    connect, reconnect, openConversation, clearActiveConversation, loadMessages,
-    sendText, retryMessage, sendFile, acceptFileOffer, rejectFileOffer,
+    conversations, lastMessages, unreadCounts, requestPeers, hasMore, totalUnread, conversationList, connectErrors,
+    connect, reconnect, openConversation, clearActiveConversation, loadMessages, loadOlderMessages,
+    sendText, deleteMessage, searchMessages, retryMessage,
+    sendFile, sendFileObject, acceptFileOffer, rejectFileOffer,
+    cancelFileDownload, cancelFileOffer, retryFileOffer,
+    sendVoiceNote, readVoiceNote, listCallHistory,
     markRead, deleteConversation, clearRequest,
   };
 }
@@ -544,6 +683,10 @@ export function useDM() {
 // HMR: drop listeners and cached state so a reloaded module starts clean.
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
+    offIdentityChanged();
+    stopBlockedWatch?.();
+    stopBlockedWatch = null;
+    blockedWatchStarted = false;
     destroyListeners();
     hydratePromise = null;
     resetStore();

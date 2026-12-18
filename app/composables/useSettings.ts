@@ -3,6 +3,8 @@ import { ref } from "vue";
 
 // The display name is not here: it lives in the pinned-name store
 // (get_pinned_name / set_pinned_name, loaded by useCall).
+export type ThemePreference = "system" | "light" | "dark";
+
 export interface AppSettings {
   preferredMic: string | null;
   preferredCamera: string | null;
@@ -13,6 +15,8 @@ export interface AppSettings {
   runInBackground: boolean;
   launchAtLogin: boolean;
   notificationsEnabled: boolean;
+  theme: ThemePreference;
+  soundEffectsEnabled: boolean;
 }
 
 const settings = ref<AppSettings>({
@@ -25,6 +29,8 @@ const settings = ref<AppSettings>({
   runInBackground: false,
   launchAtLogin: false,
   notificationsEnabled: true,
+  theme: "system",
+  soundEffectsEnabled: true,
 });
 
 let loadPromise: Promise<void> | null = null;
@@ -66,19 +72,27 @@ export function useSettings() {
   async function save(patch: Partial<AppSettings>): Promise<boolean> {
     const keys = Object.keys(patch) as Array<keyof AppSettings>;
     const previous = Object.fromEntries(keys.map(k => [k, settings.value[k]]));
+    const wasLoaded = loadDone;
     Object.assign(settings.value, patch);
-    if (!loadDone) keys.forEach(k => savedBeforeLoad.add(k));
+    if (!wasLoaded) keys.forEach(k => savedBeforeLoad.add(k));
     try {
       await invoke("update_settings", { settings: patch });
       return true;
     } catch (e) {
       console.warn("[settings] update_settings failed:", e);
+      let needsReload = false;
       for (const key of keys) {
         // Only undo our own write, not a newer save of the same key.
         if (settings.value[key] === patch[key]) {
           (settings.value as Record<string, unknown>)[key] = previous[key];
           savedBeforeLoad.delete(key);
+          if (!wasLoaded) needsReload = true;
         }
+      }
+      if (needsReload) {
+        loadDone = false;
+        loadPromise = null;
+        void load();
       }
       return false;
     }

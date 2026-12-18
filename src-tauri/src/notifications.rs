@@ -14,22 +14,40 @@ const BODY_MAX_CHARS: usize = 100;
 enum Kind<'a> {
     Call,
     Text(&'a str),
+    Voice,
     File(&'a str),
+    Group { room_id: &'a str, content: &'a str },
 }
 
 pub fn on_event(app: &AppHandle, event: &Event) {
     let (peer_id, kind) = match event {
         Event::CallInviteReceived { peer_id, .. } => (peer_id, Kind::Call),
+        // Skip OS notifications for unknown-peer message requests to prevent spam floods.
+        Event::DmReceived {
+            is_request: true, ..
+        } => return,
         Event::DmReceived {
             peer_id,
             message: DmMessage::Text { content, .. },
             ..
         } => (peer_id, Kind::Text(content)),
+        Event::DmReceived {
+            peer_id,
+            message: DmMessage::VoiceNote { .. },
+            ..
+        } => (peer_id, Kind::Voice),
         Event::DmFileOffered {
             peer_id, message, ..
         } => (
             peer_id,
             Kind::File(message.file_name.as_deref().unwrap_or("file")),
+        ),
+        Event::GroupMessageReceived { room_id, message } => (
+            &message.sender_id,
+            Kind::Group {
+                room_id,
+                content: &message.content,
+            },
         ),
         _ => return,
     };
@@ -72,7 +90,18 @@ pub fn on_event(app: &AppHandle, event: &Event) {
             )
         }
         Kind::Text(content) => (name, preview(content)),
+        Kind::Voice => (name, "Sent a voice message".to_string()),
         Kind::File(file_name) => (name, format!("Sent a file: {file_name}")),
+        Kind::Group { room_id, content } => {
+            let room_name = state
+                .storage
+                .get_group_room(room_id)
+                .ok()
+                .flatten()
+                .map(|r| r.name)
+                .unwrap_or_else(|| "Group".to_string());
+            (room_name, format!("{name}: {}", preview(content)))
+        }
     };
     if let Err(e) = app.notification().builder().title(title).body(body).show() {
         tracing::debug!("notification failed: {e}");

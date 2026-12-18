@@ -1,3 +1,5 @@
+import { useSettings } from "./useSettings";
+
 let audioCtx: AudioContext | null = null;
 // An open AudioContext holds an OS audio session (on Android/iOS that can
 // keep the media route claimed and the device awake), so the context is
@@ -6,9 +8,18 @@ let closeTimer: ReturnType<typeof setTimeout> | null = null;
 let lastToneEnd = 0; // in ctx.currentTime seconds
 const IDLE_CLOSE_MS = 1500;
 
-function getCtx(): AudioContext {
+function getCtx(): AudioContext | null {
+  if (typeof AudioContext === "undefined") return null;
   if (!audioCtx) {
-    audioCtx = new AudioContext({ sampleRate: 48000 });
+    try {
+      audioCtx = new AudioContext({ sampleRate: 48000 });
+    } catch {
+      try {
+        audioCtx = new AudioContext();
+      } catch {
+        return null;
+      }
+    }
     lastToneEnd = 0;
   }
   if (audioCtx.state !== "running") audioCtx.resume().catch(() => {});
@@ -37,6 +48,7 @@ function scheduleClose() {
 
 function playTone(frequency: number, durationMs: number, volume: number, startOffset = 0) {
   const ctx = getCtx();
+  if (!ctx) return;
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
   osc.type = "sine";
@@ -55,31 +67,52 @@ function playTone(frequency: number, durationMs: number, volume: number, startOf
 }
 
 export function useNotificationSounds() {
+  const { settings } = useSettings();
+
+  function enabled(): boolean {
+    return settings.value.soundEffectsEnabled !== false;
+  }
+
   function playPeerConnected() {
+    if (!enabled()) return;
     playTone(523, 120, 0.15, 0);      // C5
     playTone(659, 120, 0.15, 0.12);   // E5
   }
 
   function playPeerLeft() {
+    if (!enabled()) return;
     playTone(659, 120, 0.12, 0);      // E5
     playTone(440, 180, 0.12, 0.12);   // A4
   }
 
   function playMessageReceived() {
+    if (!enabled()) return;
     playTone(784, 80, 0.08);          // G5 short blip
   }
 
   function playIncomingRing(): () => void {
     let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     function ring() {
       if (stopped) return;
-      playTone(523, 150, 0.15, 0);       // C5
-      playTone(659, 150, 0.15, 0.18);    // E5
-      playTone(784, 200, 0.15, 0.36);    // G5
-      setTimeout(() => { if (!stopped) ring(); }, 2000);
+      if (enabled()) {
+        playTone(523, 150, 0.15, 0);       // C5
+        playTone(659, 150, 0.15, 0.18);    // E5
+        playTone(784, 200, 0.15, 0.36);    // G5
+      }
+      timer = setTimeout(() => {
+        timer = null;
+        if (!stopped) ring();
+      }, 2000);
     }
     ring();
-    return () => { stopped = true; };
+    return () => {
+      stopped = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
   }
 
   return { playPeerConnected, playPeerLeft, playMessageReceived, playIncomingRing };

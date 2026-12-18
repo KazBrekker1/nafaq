@@ -3605,7 +3605,7 @@ dependencies = [
 
 [[package]]
 name = "nafaq"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3624,6 +3624,7 @@ dependencies = [
  "iroh-relay",
  "iroh-tickets",
  "keyring",
+ "nafaq-protocol",
  "noq-proto",
  "openh264",
  "openh264-sys2",
@@ -3650,6 +3651,14 @@ dependencies = [
  "uuid",
  "x25519-dalek",
  "zeroize",
+]
+
+[[package]]
+name = "nafaq-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

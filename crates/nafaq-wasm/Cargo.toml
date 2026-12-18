@@ -1,0 +1,34 @@
+[package]
+name = "nafaq-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "Browser/PWA WebAssembly Iroh 1.6 node speaking Nafaq's exact ALPNs and DM/call wire format"
+license = "AGPL-3.0-only"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+nafaq-protocol = { path = "../nafaq-protocol" }
+iroh = { version = "1.6", default-features = false, features = ["tls-ring"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["console"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures-channel = "0.3"
+futures-util = "0.3"
+hex = "0.4"
+
+# Ensure all getrandom versions pulled into the wasm32 dependency graph use JS crypto.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
+getrandom_03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
+getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+gloo-timers = { version = "0.4", features = ["futures"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

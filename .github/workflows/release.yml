@@ -105,15 +105,19 @@ jobs:
           - platform: macos-latest
             args: --target aarch64-apple-darwin
             arch: arm64
+            rust_target: aarch64-apple-darwin
           - platform: macos-latest
             args: --target x86_64-apple-darwin
             arch: x64
+            rust_target: x86_64-apple-darwin
           - platform: ubuntu-22.04
             args: ""
             arch: x64
+            rust_target: ""
           - platform: windows-latest
             args: ""
             arch: x64
+            rust_target: ""
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -135,7 +139,7 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.rust_target }}
 
       - name: Rust cache
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
@@ -257,13 +261,47 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
           ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_STORE_PASSWORD }}
         run: |
+          set -euo pipefail
+          for var in ANDROID_KEY_BASE64 ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD ANDROID_STORE_PASSWORD; do
+            if [ -z "${!var:-}" ]; then
+              echo "ERROR: required Android signing secret $var is empty" >&2
+              exit 1
+            fi
+          done
           cd src-tauri/gen/android/app
-          echo "$ANDROID_KEY_BASE64" | base64 -d > "$RUNNER_TEMP/keystore.jks"
-          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\npassword=%s\n' \
-            "$RUNNER_TEMP/keystore.jks" \
-            "$ANDROID_STORE_PASSWORD" \
-            "$ANDROID_KEY_ALIAS" \
-            "$ANDROID_KEY_PASSWORD" > keystore.properties
+          printf '%s' "$ANDROID_KEY_BASE64" | base64 -d > "$RUNNER_TEMP/keystore.jks"
+          if [ ! -s "$RUNNER_TEMP/keystore.jks" ]; then
+            echo "ERROR: decoded Android keystore is empty" >&2
+            exit 1
+          fi
+          python3 - "$RUNNER_TEMP/keystore.jks" <<'PY' > keystore.properties
+          import os, sys
+
+          def escape_prop(val: str) -> str:
+              out = (
+                  val.replace("\\", "\\\\")
+                  .replace("\t", "\\t")
+                  .replace("\n", "\\n")
+                  .replace("\r", "\\r")
+                  .replace("\f", "\\f")
+                  .replace("=", "\\=")
+                  .replace(":", "\\:")
+                  .replace("#", "\\#")
+                  .replace("!", "\\!")
+              )
+              if out.startswith(" "):
+                  out = "\\" + out
+              return out
+
+          entries = [
+              ("storeFile", sys.argv[1]),
+              ("storePassword", os.environ["ANDROID_STORE_PASSWORD"]),
+              ("keyAlias", os.environ["ANDROID_KEY_ALIAS"]),
+              ("password", os.environ["ANDROID_KEY_PASSWORD"]),
+          ]
+          for k, v in entries:
+              print(f"{k}={escape_prop(v)}")
+          PY
 
       - name: Build Android APK (release)
         run: bun run tauri android build --target aarch64
@@ -279,17 +317,12 @@ jobs:
           set -euo pipefail
           APK=$(find src-tauri/gen/android -path "*outputs*" -name "*release*.apk" ! -name "*unsigned*" | head -1)
           if [ -z "$APK" ]; then
-            APK=$(find src-tauri/gen/android -path "*outputs*" -name "*release*.apk" | head -1)
+            echo "ERROR: no signed Android release APK found (refusing to fall back to unsigned APK)" >&2
+            exit 1
           fi
           AAB=$(find src-tauri/gen/android -path "*outputs*" -name "*.aab" | head -1)
 
-          if [ -z "$APK" ] && [ -z "$AAB" ]; then
-            echo "ERROR: no Android APK or AAB found to upload" >&2
-            exit 1
-          fi
-          if [ -n "$APK" ]; then
-            gh release upload "$TAG" "$APK" --clobber
-          fi
+          gh release upload "$TAG" "$APK" --clobber
           if [ -n "$AAB" ]; then
             gh release upload "$TAG" "$AAB" --clobber
           fi

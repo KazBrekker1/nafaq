@@ -19,6 +19,32 @@ const MAX_FILE_REJECT_REASON_CHARS: usize = 200;
 /// Per-contact bound on announcing a relay switch (includes dialing).
 const RELAY_UPDATE_TIMEOUT: Duration = Duration::from_secs(15);
 
+pub(crate) fn voice_extension_for_mime(mime: &str) -> &'static str {
+    let base = mime.split(';').next().unwrap_or(mime).trim().to_ascii_lowercase();
+    match base.as_str() {
+        "audio/ogg" | "audio/opus" => "ogg",
+        "audio/mp4" | "audio/m4a" | "audio/aac" => "m4a",
+        "audio/mpeg" | "audio/mp3" => "mp3",
+        "audio/wav" | "audio/x-wav" => "wav",
+        _ => "webm",
+    }
+}
+
+pub(crate) fn voice_mime_for_extension(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("ogg") | Some("opus") => "audio/ogg",
+        Some("m4a") | Some("mp4") | Some("aac") => "audio/mp4",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        _ => "audio/webm",
+    }
+}
+
 /// Where a peer stands with us, from the SQLite contacts table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeerTrust {
@@ -50,13 +76,35 @@ pub(super) async fn handle_call_signal(
             true
         }
         DmMessage::CallDecline => {
-            manager.handle_call_decline(peer_id).await;
+            let was_invited = manager.handle_call_decline(peer_id).await;
+            if was_invited && manager.peer_trust(peer_id) == PeerTrust::Trusted {
+                let _ = manager.storage.insert_call_history(&crate::storage::CallHistoryEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    peer_id: peer_id.to_string(),
+                    direction: "out".into(),
+                    status: "declined".into(),
+                    video: false,
+                    duration_secs: 0,
+                    timestamp: crate::storage::Storage::now_ms(),
+                });
+            }
             manager.event_tx.send(Event::CallDeclineReceived {
                 peer_id: peer_id.to_string(),
             });
             true
         }
         DmMessage::CallCancel => {
+            if manager.peer_trust(peer_id) == PeerTrust::Trusted {
+                let _ = manager.storage.insert_call_history(&crate::storage::CallHistoryEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    peer_id: peer_id.to_string(),
+                    direction: "in".into(),
+                    status: "missed".into(),
+                    video: false,
+                    duration_secs: 0,
+                    timestamp: crate::storage::Storage::now_ms(),
+                });
+            }
             manager.event_tx.send(Event::CallCancelReceived {
                 peer_id: peer_id.to_string(),
             });
@@ -106,8 +154,17 @@ pub(super) async fn handle_dm_frame_payload(manager: &ConnectionManager, data: &
             }
             return;
         }
-        DmMessage::CallInvite { .. } | DmMessage::FileOffer { .. } if trust != PeerTrust::Trusted => {
-            tracing::info!("Ignoring call invite / file offer from non-contact {peer_id}");
+        DmMessage::CallInvite { .. }
+        | DmMessage::CallDecline
+        | DmMessage::CallCancel
+        | DmMessage::FileOffer { .. }
+        | DmMessage::VoiceNote { .. }
+        | DmMessage::GroupInvite { .. }
+        | DmMessage::GroupText { .. }
+        | DmMessage::GroupLeave { .. }
+            if trust != PeerTrust::Trusted =>
+        {
+            tracing::info!("Ignoring call/file/voice/group frame from non-contact {peer_id}");
             return;
         }
         DmMessage::FileOffer {
@@ -119,6 +176,54 @@ pub(super) async fn handle_dm_frame_payload(manager: &ConnectionManager, data: &
             manager.handle_file_offer(peer_id, id, name, *size, hash).await;
             return;
         }
+        DmMessage::VoiceNote {
+            id,
+            hash,
+            mime,
+            size,
+            duration_ms,
+            data_base64,
+            ..
+        } => {
+            manager.handle_voice_note(
+                peer_id,
+                id,
+                hash,
+                mime,
+                *size,
+                *duration_ms,
+                data_base64.as_deref(),
+                dm_msg.clone(),
+            );
+            return;
+        }
+        DmMessage::GroupInvite {
+            room_id,
+            room_name,
+            members,
+            timestamp,
+        } => {
+            manager
+                .handle_group_invite(peer_id, room_id, room_name, members, *timestamp)
+                .await;
+            return;
+        }
+        DmMessage::GroupText {
+            id,
+            room_id,
+            content,
+            reply_to_id,
+            timestamp,
+        } => {
+            manager
+                .handle_group_text(peer_id, id, room_id, content, reply_to_id.clone(), *timestamp)
+                .await;
+            return;
+        }
+        DmMessage::GroupLeave { room_id, .. } => {
+            manager.handle_group_leave(peer_id, room_id).await;
+            return;
+        }
         _ => {}
     }
     if handle_call_signal(manager, &dm_msg, peer_id).await {
@@ -128,6 +233,8 @@ pub(super) async fn handle_dm_frame_payload(manager: &ConnectionManager, data: &
         content,
         timestamp: _,
         id,
+        reply_to_id,
+        reply_preview,
     } = &dm_msg
     else {
         return;
@@ -137,22 +244,26 @@ pub(super) async fn handle_dm_frame_payload(manager: &ConnectionManager, data: &
         return;
     }
 
-    // Texts carry an optional client id used for dedup + ack.
+    // Fast path: if already recorded in recent_dm_ids (meaning it was already
+    // persisted to SQLite), re-ack and skip re-inserting or re-emitting.
     if let Some(id) = id {
-        let is_duplicate = manager.record_and_check_duplicate_dm_id(peer_id, id).await;
-        // Ack every receipt, including duplicates — the sender's earlier Ack
-        // may have been lost, and re-acking is harmless (idempotent on the
-        // sender's side, keyed by id).
-        let ack = DmMessage::Ack { id: id.clone() };
-        if let Err(e) = manager.send_dm_frame_strict(peer_id, &ack).await {
-            tracing::debug!("Failed to ack DM {id} to {peer_id}: {e}");
-        }
-        if is_duplicate {
+        if manager.is_duplicate_dm_id(peer_id, id).await {
+            let ack = DmMessage::Ack { id: id.clone() };
+            if let Err(e) = manager.send_dm_frame_strict(peer_id, &ack).await {
+                tracing::debug!("Failed to re-ack duplicate DM {id} to {peer_id}: {e}");
+            }
             return;
         }
     }
 
     let is_request = trust == PeerTrust::Unknown;
+    let clean_reply_to = reply_to_id
+        .as_ref()
+        .filter(|r| crate::blobs::is_valid_transfer_id(r))
+        .cloned();
+    let clean_reply_preview = reply_preview
+        .as_ref()
+        .map(|p| p.chars().take(200).collect::<String>());
     let row = crate::storage::StoredDmMessage {
         id: id
             .clone()
@@ -171,14 +282,35 @@ pub(super) async fn handle_dm_frame_payload(manager: &ConnectionManager, data: &
         timestamp: crate::storage::Storage::now_ms(),
         is_read: false,
         is_request,
+        reply_to_id: clean_reply_to,
+        reply_preview: clean_reply_preview,
+        voice_duration_ms: None,
     };
-    match manager.storage.insert_dm_message(&row) {
+
+    // Persist to SQLite BEFORE recording in recent_dm_ids or sending Ack:
+    // if persistence fails, we must NOT acknowledge delivery.
+    let inserted = match manager.storage.insert_dm_message(&row) {
+        Ok(inserted) => inserted,
+        Err(e) => {
+            tracing::warn!("Failed to persist DM from {peer_id}: {e}");
+            return;
+        }
+    };
+
+    if let Some(id) = id {
+        manager.record_and_check_duplicate_dm_id(peer_id, id).await;
+        let ack = DmMessage::Ack { id: id.clone() };
+        if let Err(e) = manager.send_dm_frame_strict(peer_id, &ack).await {
+            tracing::debug!("Failed to ack DM {id} to {peer_id}: {e}");
+        }
+    }
+
+    if !inserted {
         // Already stored (redelivery after a restart wiped the in-memory
         // dedup set): don't surface it twice.
-        Ok(false) => return,
-        Ok(true) => {}
-        Err(e) => tracing::warn!("Failed to persist DM from {peer_id}: {e}"),
+        return;
     }
+
     manager.event_tx.send(Event::DmReceived {
         peer_id: peer_id.to_string(),
         message: dm_msg,
@@ -335,6 +467,13 @@ pub(super) struct RecentDmIds {
 }
 
 impl RecentDmIds {
+    /// Returns true if `id` was already seen from `peer_id` without inserting it.
+    pub(super) fn contains(&self, peer_id: &str, id: &str) -> bool {
+        self.peers
+            .get(peer_id)
+            .is_some_and(|ids| ids.set.contains(id))
+    }
+
     /// Returns true if `id` was already seen from `peer_id`, otherwise records it.
     pub(super) fn check_and_insert(&mut self, peer_id: &str, id: &str) -> bool {
         self.clock += 1;
@@ -383,6 +522,11 @@ impl ConnectionManager {
                 PeerTrust::Unknown
             }
         }
+    }
+
+    /// Checks if `id` was already seen for `peer_id` without inserting it.
+    pub(super) async fn is_duplicate_dm_id(&self, peer_id: &str, id: &str) -> bool {
+        self.recent_dm_ids.lock().await.contains(peer_id, id)
     }
 
     /// Records `id` as seen for `peer_id` and returns whether it was already
@@ -1141,7 +1285,7 @@ impl ConnectionManager {
 
     // ── Durable outbox ──────────────────────────────────────────────────
 
-    fn emit_dm_status(&self, peer_id: &str, id: &str, status: &str, reason: Option<String>) {
+    pub(crate) fn emit_dm_status(&self, peer_id: &str, id: &str, status: &str, reason: Option<String>) {
         self.event_tx.send(Event::DmStatusChanged {
             peer_id: peer_id.to_string(),
             id: id.to_string(),
@@ -1157,6 +1301,8 @@ impl ConnectionManager {
         peer_id: &str,
         content: &str,
         id: Option<String>,
+        reply_to_id: Option<String>,
+        reply_preview: Option<String>,
     ) -> Result<crate::storage::StoredDmMessage> {
         if content.len() > MAX_DM_TEXT_BYTES {
             anyhow::bail!("DM text too long");
@@ -1164,6 +1310,8 @@ impl ConnectionManager {
         let id = id
             .filter(|id| crate::blobs::is_valid_transfer_id(id))
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let reply_to_id = reply_to_id.filter(|r| crate::blobs::is_valid_transfer_id(r));
+        let reply_preview = reply_preview.map(|p| p.chars().take(200).collect::<String>());
         let row = crate::storage::StoredDmMessage {
             id,
             peer_id: peer_id.to_string(),
@@ -1179,15 +1327,78 @@ impl ConnectionManager {
             timestamp: crate::storage::Storage::now_ms(),
             is_read: true,
             is_request: false,
+            reply_to_id,
+            reply_preview,
+            voice_duration_ms: None,
         };
         if !self.storage.insert_dm_message(&row)? {
             // Same client id re-sent: hand back the stored row.
             return self
                 .storage
-                .get_dm_message(&row.id)?
+                .get_dm_message_for_peer(peer_id, &row.id)?
                 .ok_or_else(|| anyhow::anyhow!("message id collision"));
         }
         Ok(row)
+    }
+
+    async fn deliver_dm_row(
+        &self,
+        row: &crate::storage::StoredDmMessage,
+        message: &DmMessage,
+        retryable: &[&str],
+        success_from: &[&str],
+        success_status: &str,
+    ) -> Result<()> {
+        if self.peer_trust(&row.peer_id) == PeerTrust::Blocked {
+            let reason = "peer is blocked".to_string();
+            if self.storage.transition_dm_status_for_peer(
+                &row.peer_id,
+                &row.id,
+                retryable,
+                "failed",
+                Some(&reason),
+            )? {
+                self.emit_dm_status(&row.peer_id, &row.id, "failed", Some(reason.clone()));
+            }
+            anyhow::bail!(reason);
+        }
+        match self.send_dm(&row.peer_id, message).await {
+            Ok(()) => {
+                // Conditional: a fast Ack may already have advanced the status.
+                if self.storage.transition_dm_status_for_peer(
+                    &row.peer_id,
+                    &row.id,
+                    success_from,
+                    success_status,
+                    None,
+                )? {
+                    self.emit_dm_status(&row.peer_id, &row.id, success_status, None);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                let reason = e.to_string();
+                if self.storage.transition_dm_status_for_peer(
+                    &row.peer_id,
+                    &row.id,
+                    retryable,
+                    "queued",
+                    Some(&reason),
+                )? {
+                    self.emit_dm_status(&row.peer_id, &row.id, "queued", Some(reason));
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Dispatches delivery of a persisted outgoing DM row based on its kind.
+    pub async fn deliver_stored_row(&self, row: &crate::storage::StoredDmMessage) -> Result<()> {
+        match row.kind.as_str() {
+            "file" => self.deliver_stored_file_offer(row).await,
+            "voice" => self.deliver_stored_voice_note(row).await,
+            _ => self.deliver_stored_text(row).await,
+        }
     }
 
     /// Tries to deliver a persisted outgoing text. On success it becomes
@@ -1196,44 +1407,81 @@ impl ConnectionManager {
     /// `flush_outbox` when the peer comes back.
     pub async fn deliver_stored_text(&self, row: &crate::storage::StoredDmMessage) -> Result<()> {
         const RETRYABLE: &[&str] = &["sending", "queued", "failed"];
-        if self.peer_trust(&row.peer_id) == PeerTrust::Blocked {
-            let reason = "peer is blocked".to_string();
-            if self
-                .storage
-                .transition_dm_status(&row.id, RETRYABLE, "failed", Some(&reason))?
-            {
-                self.emit_dm_status(&row.peer_id, &row.id, "failed", Some(reason.clone()));
-            }
-            anyhow::bail!(reason);
-        }
         let message = DmMessage::Text {
             content: row.content.clone(),
             timestamp: row.timestamp,
             id: Some(row.id.clone()),
+            reply_to_id: row.reply_to_id.clone(),
+            reply_preview: row.reply_preview.clone(),
         };
-        match self.send_dm(&row.peer_id, &message).await {
-            Ok(()) => {
-                // Conditional: a fast Ack may already have made it `delivered`.
-                if self.storage.transition_dm_status(&row.id, RETRYABLE, "sent", None)? {
-                    self.emit_dm_status(&row.peer_id, &row.id, "sent", None);
-                }
-                Ok(())
-            }
-            Err(e) => {
-                let reason = e.to_string();
-                if self
-                    .storage
-                    .transition_dm_status(&row.id, RETRYABLE, "queued", Some(&reason))?
-                {
-                    self.emit_dm_status(&row.peer_id, &row.id, "queued", Some(reason));
-                }
-                Err(e)
-            }
-        }
+        self.deliver_dm_row(row, &message, RETRYABLE, RETRYABLE, "sent")
+            .await
     }
 
-    /// Re-sends `peer_id`'s queued/failed texts in order; stops at the first
-    /// failure (the peer went away again). At most one flush per peer runs.
+    /// Tries to deliver a persisted outgoing file offer. If the peer is
+    /// unreachable, marks it `queued` so `flush_outbox` retries it on reconnect.
+    pub async fn deliver_stored_file_offer(&self, row: &crate::storage::StoredDmMessage) -> Result<()> {
+        const RETRYABLE: &[&str] = &["sending", "queued", "failed", "offered"];
+        let Some(name) = row.file_name.clone() else {
+            anyhow::bail!("file offer missing name");
+        };
+        let Some(hash) = row.file_hash.clone() else {
+            anyhow::bail!("file offer missing hash");
+        };
+        let size = row.file_size.unwrap_or(0);
+        let offer = DmMessage::FileOffer {
+            id: row.id.clone(),
+            name,
+            size,
+            hash,
+        };
+        self.deliver_dm_row(row, &offer, RETRYABLE, &["sending", "queued", "failed"], "offered")
+            .await
+    }
+
+    /// Tries to deliver a persisted outgoing voice note.
+    pub async fn deliver_stored_voice_note(&self, row: &crate::storage::StoredDmMessage) -> Result<()> {
+        const RETRYABLE: &[&str] = &["sending", "queued", "failed"];
+        let Some(hash) = row.file_hash.clone() else {
+            anyhow::bail!("voice note missing hash");
+        };
+        let mime = row
+            .file_name
+            .clone()
+            .unwrap_or_else(|| "audio/webm".to_string());
+        let size = row.file_size.unwrap_or(0);
+        let duration_ms = row.voice_duration_ms.unwrap_or(0);
+        // Attach inline base64 for voice notes <= 350 KiB (~467 KiB base64, safely under
+        // even legacy 512 KiB DM frame limits) so browser/PWA peers without iroh-blobs
+        // can play native voice notes directly.
+        const MAX_INLINE_NATIVE_VOICE_BYTES: u64 = 350 * 1024;
+        let data_base64 = if size > 0 && size <= MAX_INLINE_NATIVE_VOICE_BYTES {
+            match row.local_path.as_deref() {
+                Some(path) => tokio::fs::read(path).await.ok().map(|bytes| {
+                    use base64::Engine as _;
+                    base64::engine::general_purpose::STANDARD.encode(bytes)
+                }),
+                None => None,
+            }
+        } else {
+            None
+        };
+        let msg = DmMessage::VoiceNote {
+            id: row.id.clone(),
+            hash,
+            mime,
+            size,
+            duration_ms,
+            timestamp: row.timestamp as i64,
+            data_base64,
+        };
+        self.deliver_dm_row(row, &msg, RETRYABLE, RETRYABLE, "sent")
+            .await
+    }
+
+    /// Re-sends `peer_id`'s queued/failed texts, file offers and voice notes in
+    /// order; stops at the first failure (the peer went away again). At most
+    /// one flush per peer runs.
     pub async fn flush_outbox(&self, peer_id: &str) {
         {
             let mut flushing = self
@@ -1246,7 +1494,7 @@ impl ConnectionManager {
         }
         let pending = self.storage.list_pending_outbox(Some(peer_id)).unwrap_or_default();
         for row in pending {
-            if self.deliver_stored_text(&row).await.is_err() {
+            if self.deliver_stored_row(&row).await.is_err() {
                 break;
             }
         }
@@ -1269,17 +1517,23 @@ impl ConnectionManager {
         tokio::spawn(async move { manager.flush_outbox(&peer_id).await });
     }
 
-    /// A peer acked our text `id`: mark it delivered.
+    /// A peer acked our text or voice note `id`: mark it delivered.
     pub(super) fn mark_outgoing_delivered(&self, peer_id: &str, id: &str) {
-        let Ok(Some(row)) = self.storage.get_dm_message(id) else {
+        let Ok(Some(row)) = self.storage.get_dm_message_for_peer(peer_id, id) else {
             return;
         };
-        if row.peer_id != peer_id || row.direction != "out" || row.kind != "text" {
+        if row.direction != "out" || !matches!(row.kind.as_str(), "text" | "voice") {
             return;
         }
         if self
             .storage
-            .transition_dm_status(id, &["sending", "sent", "queued", "failed"], "delivered", None)
+            .transition_dm_status_for_peer(
+                peer_id,
+                id,
+                &["sending", "sent", "queued", "failed"],
+                "delivered",
+                None,
+            )
             .unwrap_or(false)
         {
             self.emit_dm_status(peer_id, id, "delivered", None);
@@ -1326,6 +1580,9 @@ impl ConnectionManager {
             timestamp: crate::storage::Storage::now_ms(),
             is_read: false,
             is_request: false,
+            reply_to_id: None,
+            reply_preview: None,
+            voice_duration_ms: None,
         };
         match self.storage.insert_dm_message(&row) {
             Ok(true) => self.event_tx.send(Event::DmFileOffered {
@@ -1339,8 +1596,8 @@ impl ConnectionManager {
     }
 
     fn outgoing_file(&self, peer_id: &str, id: &str) -> Option<crate::storage::StoredDmMessage> {
-        let row = self.storage.get_dm_message(id).ok().flatten()?;
-        (row.peer_id == peer_id && row.direction == "out" && row.kind == "file").then_some(row)
+        let row = self.storage.get_dm_message_for_peer(peer_id, id).ok().flatten()?;
+        (row.direction == "out" && row.kind == "file").then_some(row)
     }
 
     /// The receiver saved our file.
@@ -1350,7 +1607,13 @@ impl ConnectionManager {
         }
         if self
             .storage
-            .transition_dm_status(id, &["offered", "sending", "receiving"], "completed", None)
+            .transition_dm_status_for_peer(
+                peer_id,
+                id,
+                &["offered", "sending", "receiving", "queued"],
+                "completed",
+                None,
+            )
             .unwrap_or(false)
         {
             self.event_tx.send(Event::DmFileCompleted {
@@ -1368,7 +1631,13 @@ impl ConnectionManager {
         let reason: String = reason.chars().take(MAX_FILE_REJECT_REASON_CHARS).collect();
         if self
             .storage
-            .transition_dm_status(id, &["offered", "sending", "receiving"], "rejected", Some(&reason))
+            .transition_dm_status_for_peer(
+                peer_id,
+                id,
+                &["offered", "sending", "receiving", "queued"],
+                "rejected",
+                Some(&reason),
+            )
             .unwrap_or(false)
         {
             self.event_tx.send(Event::DmFileTransferFailed {
@@ -1376,6 +1645,417 @@ impl ConnectionManager {
                 file_id: id.to_string(),
                 reason: Some(reason),
             });
+        }
+    }
+
+    // ── Voice Notes ────────────────────────────────────────────────────
+
+    pub(crate) fn fail_incoming_transfer(&self, peer_id: &str, file_id: &str, reason: String) {
+        if matches!(
+            self.storage.transition_dm_status_for_peer(
+                peer_id,
+                file_id,
+                &["receiving"],
+                "failed",
+                Some(&reason),
+            ),
+            Ok(true)
+        ) {
+            self.event_tx.send(Event::DmFileTransferFailed {
+                peer_id: peer_id.to_string(),
+                file_id: file_id.to_string(),
+                reason: Some(reason),
+            });
+        }
+    }
+
+    async fn complete_incoming_voice_note(
+        &self,
+        peer_id: &str,
+        file_id: &str,
+        path: std::path::PathBuf,
+    ) {
+        let local_path = path.to_string_lossy().to_string();
+        if matches!(
+            self.storage
+                .update_dm_file_saved_for_peer(peer_id, file_id, &local_path),
+            Ok(true)
+        ) {
+            self.event_tx.send(Event::DmFileSaved {
+                peer_id: peer_id.to_string(),
+                file_id: file_id.to_string(),
+                local_path,
+            });
+            let _ = self
+                .send_dm(peer_id, &DmMessage::Ack { id: file_id.to_string() })
+                .await;
+        } else {
+            let _ = tokio::fs::remove_file(&path).await;
+        }
+    }
+
+    pub(super) fn handle_voice_note(
+        &self,
+        peer_id: &str,
+        id: &str,
+        hash: &str,
+        mime: &str,
+        size: u64,
+        duration_ms: u64,
+        data_base64: Option<&str>,
+        mut dm_msg: DmMessage,
+    ) {
+        if !crate::blobs::is_valid_transfer_id(id) {
+            tracing::warn!("Ignoring voice note with invalid id from {peer_id}");
+            return;
+        }
+        let clean_mime: String = mime.chars().take(64).collect();
+        if !clean_mime.starts_with("audio/") {
+            tracing::warn!("Ignoring voice note with non-audio mime from {peer_id}");
+            return;
+        }
+
+        // Inline base64 path (browser/PWA peers or small native voice notes).
+        let inline_bytes = match data_base64.filter(|b| !b.is_empty()) {
+            Some(b64) => {
+                use base64::Engine as _;
+                match base64::engine::general_purpose::STANDARD.decode(b64.as_bytes()) {
+                    Ok(bytes)
+                        if !bytes.is_empty()
+                            && (bytes.len() as u64) <= crate::blobs::MAX_VOICE_NOTE_SIZE =>
+                    {
+                        Some(bytes)
+                    }
+                    Ok(_) => {
+                        tracing::warn!("Ignoring inline voice note with invalid size from {peer_id}");
+                        return;
+                    }
+                    Err(_) => {
+                        tracing::warn!("Ignoring voice note with invalid base64 from {peer_id}");
+                        return;
+                    }
+                }
+            }
+            None => None,
+        };
+
+        let validated_hash = if !hash.is_empty() {
+            crate::blobs::parse_hash(hash).ok()
+        } else {
+            None
+        };
+
+        let parsed_hash = if inline_bytes.is_some() {
+            None
+        } else {
+            if size == 0 || size > crate::blobs::MAX_VOICE_NOTE_SIZE {
+                tracing::warn!("Ignoring voice note with invalid size ({size}) from {peer_id}");
+                return;
+            }
+            match validated_hash {
+                Some(h) => Some(h),
+                None => {
+                    tracing::warn!("Ignoring voice note with invalid hash from {peer_id}");
+                    return;
+                }
+            }
+        };
+
+        // Ensure storage/download prerequisites are ready BEFORE persisting a
+        // `"receiving"` row so we never strand an orphan receiving entry.
+        let Some((blobs, voice_dir)) = self.blobs.get().cloned() else {
+            return;
+        };
+        let blob_fetch_params = if inline_bytes.is_none() {
+            let Some(parsed_hash) = parsed_hash else {
+                return;
+            };
+            let Some(endpoint) = self.endpoint.get().cloned() else {
+                return;
+            };
+            let Ok(peer_key) = peer_id.parse::<iroh::PublicKey>() else {
+                return;
+            };
+            Some((parsed_hash, endpoint, peer_key))
+        } else {
+            None
+        };
+
+        let effective_size = inline_bytes
+            .as_ref()
+            .map(|b| b.len() as u64)
+            .unwrap_or(size);
+        let row = crate::storage::StoredDmMessage {
+            id: id.to_string(),
+            peer_id: peer_id.to_string(),
+            direction: "in".into(),
+            kind: "voice".into(),
+            content: String::new(),
+            file_name: Some(clean_mime.clone()),
+            file_size: Some(effective_size),
+            file_hash: validated_hash.map(|h| h.to_hex()),
+            local_path: None,
+            status: "receiving".into(),
+            fail_reason: None,
+            timestamp: crate::storage::Storage::now_ms(),
+            is_read: false,
+            is_request: false,
+            reply_to_id: None,
+            reply_preview: None,
+            voice_duration_ms: Some(duration_ms),
+        };
+        let inserted = match self.storage.insert_dm_message(&row) {
+            Ok(inserted) => inserted,
+            Err(e) => {
+                tracing::warn!("Failed to persist voice note from {peer_id}: {e}");
+                return;
+            }
+        };
+        if !inserted {
+            let manager = self.clone();
+            let peer_id = peer_id.to_string();
+            let id = id.to_string();
+            tokio::spawn(async move {
+                let _ = manager
+                    .send_dm_frame_strict(&peer_id, &DmMessage::Ack { id })
+                    .await;
+            });
+            return;
+        }
+        if let DmMessage::VoiceNote { data_base64, .. } = &mut dm_msg {
+            *data_base64 = None;
+        }
+        self.event_tx.send(Event::DmReceived {
+            peer_id: peer_id.to_string(),
+            message: dm_msg,
+            is_request: false,
+            stored: Some(row),
+        });
+
+        if let Some(bytes) = inline_bytes {
+            let manager = self.clone();
+            let peer_id = peer_id.to_string();
+            let file_id = id.to_string();
+            tokio::spawn(async move {
+                let ext = voice_extension_for_mime(&clean_mime);
+                if let Err(e) = tokio::fs::create_dir_all(&voice_dir).await {
+                    manager.fail_incoming_transfer(
+                        &peer_id,
+                        &file_id,
+                        format!("could not create voice note dir: {e}"),
+                    );
+                    return;
+                }
+                let unique = uuid::Uuid::new_v4();
+                let temp = voice_dir.join(format!(".nafaq-part-{unique}"));
+                let dest = voice_dir.join(format!("{unique}-{file_id}.{ext}"));
+                let written = async {
+                    tokio::fs::write(&temp, &bytes).await?;
+                    tokio::fs::rename(&temp, &dest).await?;
+                    std::io::Result::Ok(())
+                }
+                .await;
+                match written {
+                    Ok(()) => {
+                        manager
+                            .complete_incoming_voice_note(&peer_id, &file_id, dest)
+                            .await;
+                    }
+                    Err(e) => {
+                        let _ = tokio::fs::remove_file(&temp).await;
+                        manager.fail_incoming_transfer(
+                            &peer_id,
+                            &file_id,
+                            format!("could not save voice note: {e}"),
+                        );
+                    }
+                }
+            });
+            return;
+        }
+
+        let Some((parsed_hash, endpoint, peer_key)) = blob_fetch_params else {
+            return;
+        };
+        let manager = self.clone();
+        let peer_id = peer_id.to_string();
+        let file_id = id.to_string();
+        tokio::spawn(async move {
+            let relay = crate::relay_config::resolve_peer_relay(&manager.storage, &peer_id);
+            let fetched = blobs
+                .fetch_from_peer(&endpoint, peer_key, relay, parsed_hash, size, |_| {})
+                .await;
+            if let Err(e) = fetched {
+                manager.fail_incoming_transfer(&peer_id, &file_id, e.to_string());
+                return;
+            }
+            let ext = voice_extension_for_mime(&clean_mime);
+            let file_name = format!("{}-{file_id}.{ext}", uuid::Uuid::new_v4());
+            match blobs.export_unique(parsed_hash, &voice_dir, &file_name).await {
+                Ok(path) => {
+                    blobs.remove_blob(parsed_hash).await;
+                    manager
+                        .complete_incoming_voice_note(&peer_id, &file_id, path)
+                        .await;
+                }
+                Err(e) => {
+                    manager.fail_incoming_transfer(
+                        &peer_id,
+                        &file_id,
+                        format!("could not save voice note: {e}"),
+                    );
+                }
+            }
+        });
+    }
+
+    // ── Group DMs ──────────────────────────────────────────────────────
+
+    pub(super) async fn handle_group_invite(
+        &self,
+        peer_id: &str,
+        room_id: &str,
+        room_name: &str,
+        members: &[String],
+        _timestamp: i64,
+    ) {
+        const MAX_GROUP_MEMBERS: usize = 64;
+        if !crate::blobs::is_valid_transfer_id(room_id) {
+            return;
+        }
+        let clean_name: String = room_name.trim().chars().take(64).collect();
+        if clean_name.is_empty() {
+            return;
+        }
+        let existing = match self.storage.get_group_room(room_id) {
+            Ok(room) => room,
+            Err(e) => {
+                tracing::warn!("Failed to look up group room {room_id}: {e}");
+                return;
+            }
+        };
+        if let Some(ref room) = existing {
+            if !room.members.iter().any(|m| m.peer_id == peer_id) {
+                tracing::warn!(
+                    "Ignoring GroupInvite update from non-member {peer_id} for existing room {room_id}"
+                );
+                return;
+            }
+        }
+        let now = crate::storage::Storage::now_ms();
+        if let Err(e) = self
+            .storage
+            .upsert_group_room(room_id, &clean_name, peer_id, now, now)
+        {
+            tracing::warn!("Failed to save group room {room_id}: {e}");
+            return;
+        }
+        let mut all_members: Vec<String> = Vec::with_capacity(members.len().min(MAX_GROUP_MEMBERS));
+        all_members.push(peer_id.to_string());
+        if let Some(local_id) = self.local_node_id().await {
+            if local_id != peer_id {
+                all_members.push(local_id);
+            }
+        }
+        for raw in members {
+            if all_members.len() >= MAX_GROUP_MEMBERS {
+                break;
+            }
+            if let Some(canon) = canonical_node_id(raw) {
+                if !all_members.contains(&canon) {
+                    all_members.push(canon);
+                }
+            }
+        }
+        let mut current_count = existing.as_ref().map(|r| r.members.len()).unwrap_or(0);
+        let existing_set: HashSet<String> = existing
+            .as_ref()
+            .map(|r| r.members.iter().map(|m| m.peer_id.clone()).collect())
+            .unwrap_or_default();
+        for member in all_members {
+            if !existing_set.contains(&member) {
+                if current_count >= MAX_GROUP_MEMBERS {
+                    break;
+                }
+                current_count += 1;
+            }
+            let display_name = self
+                .storage
+                .get_contact(&member)
+                .ok()
+                .flatten()
+                .map(|c| c.display_name);
+            let _ = self
+                .storage
+                .add_group_member(room_id, &member, display_name.as_deref(), now);
+        }
+        if let Ok(Some(room)) = self.storage.get_group_room(room_id) {
+            self.event_tx.send(Event::GroupRoomUpdated { room });
+        }
+    }
+
+    pub(super) async fn handle_group_text(
+        &self,
+        peer_id: &str,
+        id: &str,
+        room_id: &str,
+        content: &str,
+        reply_to_id: Option<String>,
+        _timestamp: i64,
+    ) {
+        if !crate::blobs::is_valid_transfer_id(id)
+            || !crate::blobs::is_valid_transfer_id(room_id)
+            || content.is_empty()
+            || content.len() > MAX_DM_TEXT_BYTES
+        {
+            return;
+        }
+        // Only accept messages for rooms we belong to and from current members.
+        let Ok(Some(room)) = self.storage.get_group_room(room_id) else {
+            return;
+        };
+        if !room.members.iter().any(|m| m.peer_id == peer_id) {
+            tracing::warn!("Ignoring GroupText from non-member {peer_id} for room {room_id}");
+            return;
+        }
+        let sender_name = self
+            .storage
+            .get_contact(peer_id)
+            .ok()
+            .flatten()
+            .map(|c| c.display_name);
+        let msg = crate::storage::GroupMessage {
+            id: id.to_string(),
+            room_id: room_id.to_string(),
+            sender_id: peer_id.to_string(),
+            sender_name,
+            content: content.to_string(),
+            reply_to_id: reply_to_id.filter(|r| crate::blobs::is_valid_transfer_id(r)),
+            timestamp: crate::storage::Storage::now_ms(),
+        };
+        match self.storage.insert_group_message(&msg) {
+            Ok(true) => {
+                self.event_tx.send(Event::GroupMessageReceived {
+                    room_id: room_id.to_string(),
+                    message: msg,
+                });
+                if let Ok(Some(room)) = self.storage.get_group_room(room_id) {
+                    self.event_tx.send(Event::GroupRoomUpdated { room });
+                }
+            }
+            Ok(false) => {}
+            Err(e) => tracing::warn!("Failed to persist group message {id}: {e}"),
+        }
+    }
+
+    pub(super) async fn handle_group_leave(&self, peer_id: &str, room_id: &str) {
+        if !crate::blobs::is_valid_transfer_id(room_id) {
+            return;
+        }
+        if self.storage.remove_group_member(room_id, peer_id).unwrap_or(false) {
+            if let Ok(Some(room)) = self.storage.get_group_room(room_id) {
+                self.event_tx.send(Event::GroupRoomUpdated { room });
+            }
         }
     }
 
@@ -1508,5 +2188,191 @@ mod tests {
             arbitrate_dm_candidate(None, "node-a", Outbound, Inbound),
             DmArbitration::Undecidable
         );
+    }
+
+    #[test]
+    fn voice_extension_and_mime_roundtrip() {
+        for (mime, ext) in [
+            ("audio/ogg", "ogg"),
+            ("audio/mp4", "m4a"),
+            ("audio/mpeg", "mp3"),
+            ("audio/wav", "wav"),
+            ("audio/webm", "webm"),
+        ] {
+            assert_eq!(voice_extension_for_mime(mime), ext);
+            assert_eq!(
+                voice_mime_for_extension(std::path::Path::new(&format!("clip.{ext}"))),
+                mime
+            );
+        }
+    }
+
+    fn make_dm_test_manager() -> (ConnectionManager, broadcast::Receiver<Event>) {
+        let (ui_tx, ui_rx) = broadcast::channel::<Event>(64);
+        let (audio_tx, _) = broadcast::channel::<AudioPacket>(8);
+        let (video_tx, _) = broadcast::channel::<VideoPacket>(8);
+        let (bus, _internal_rx) = crate::events::EventBus::with_ui(ui_tx);
+        let storage = Storage::open_in_memory().unwrap();
+        let mgr = ConnectionManager::new(
+            bus,
+            audio_tx,
+            video_tx,
+            Arc::new(Mutex::new(None)),
+            storage,
+        );
+        (mgr, ui_rx)
+    }
+
+    fn trust_peer(mgr: &ConnectionManager, peer_id: &str) {
+        mgr.storage
+            .upsert_contact(&crate::messages::Contact {
+                node_id: peer_id.to_string(),
+                display_name: "Trusted".into(),
+                added_at: 1,
+                last_seen: 1,
+                source: crate::messages::ContactSource::Manual,
+                blocked: false,
+                relay_url: None,
+                relay_updated_at: None,
+            })
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn group_dm_enforces_membership_cap_and_local_timestamps() {
+        let (mgr, _rx) = make_dm_test_manager();
+        let member_a = iroh::SecretKey::generate().public().to_string();
+        let outsider = iroh::SecretKey::generate().public().to_string();
+        trust_peer(&mgr, &member_a);
+        trust_peer(&mgr, &outsider);
+
+        // Send 100 members and a malicious i64::MAX timestamp.
+        let many: Vec<String> = (0..100)
+            .map(|_| iroh::SecretKey::generate().public().to_string())
+            .collect();
+        mgr.handle_group_invite(&member_a, "room-1", "Crew", &many, i64::MAX)
+            .await;
+
+        let room = mgr.storage.get_group_room("room-1").unwrap().unwrap();
+        assert!(room.members.len() <= 64, "member count must be capped at 64");
+        assert!(room.updated_at < i64::MAX as u64, "must use local timestamp");
+
+        // Outsider cannot hijack an existing room via GroupInvite or inject GroupText.
+        mgr.handle_group_invite(&outsider, "room-1", "Hijacked", &[outsider.clone()], 1)
+            .await;
+        let room_after = mgr.storage.get_group_room("room-1").unwrap().unwrap();
+        assert_eq!(room_after.name, "Crew");
+        assert!(!room_after.members.iter().any(|m| m.peer_id == outsider));
+
+        mgr.handle_group_text(&outsider, "gm-1", "room-1", "spoof", None, i64::MAX)
+            .await;
+        assert!(mgr.storage.list_group_messages("room-1", 10, None).unwrap().is_empty());
+
+        // Real member can post, and local timestamp is used.
+        mgr.handle_group_text(&member_a, "gm-1", "room-1", "hello", None, i64::MAX)
+            .await;
+        let msgs = mgr.storage.list_group_messages("room-1", 10, None).unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert!(msgs[0].timestamp < i64::MAX as u64);
+    }
+
+    #[tokio::test]
+    async fn unsolicited_call_decline_and_untrusted_call_signals_do_not_pollute_history() {
+        let (mgr, mut rx) = make_dm_test_manager();
+        let trusted = iroh::SecretKey::generate().public().to_string();
+        let unknown = iroh::SecretKey::generate().public().to_string();
+        trust_peer(&mgr, &trusted);
+
+        // Untrusted CallDecline and CallCancel are dropped completely.
+        let decline_bytes = serde_json::to_vec(&DmMessage::CallDecline).unwrap();
+        let cancel_bytes = serde_json::to_vec(&DmMessage::CallCancel).unwrap();
+        handle_dm_frame_payload(&mgr, &decline_bytes, &unknown).await;
+        handle_dm_frame_payload(&mgr, &cancel_bytes, &unknown).await;
+        assert!(rx.try_recv().is_err());
+        assert!(mgr.storage.list_call_history(None, 10).unwrap().is_empty());
+
+        // Unsolicited CallDecline from a trusted peer emits event but does not add history.
+        handle_dm_frame_payload(&mgr, &decline_bytes, &trusted).await;
+        assert!(matches!(rx.try_recv(), Ok(Event::CallDeclineReceived { .. })));
+        assert!(mgr.storage.list_call_history(None, 10).unwrap().is_empty());
+
+        // Solicited CallDecline (pending invitee) records history.
+        mgr.record_pending_invitee(&trusted);
+        handle_dm_frame_payload(&mgr, &decline_bytes, &trusted).await;
+        let hist = mgr.storage.list_call_history(Some(&trusted), 10).unwrap();
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0].status, "declined");
+    }
+
+    #[tokio::test]
+    async fn inline_voice_notes_use_unique_files_and_strip_base64_from_event() {
+        let (mgr, mut rx) = make_dm_test_manager();
+        let voice_dir = std::env::temp_dir().join(format!("nafaq-voice-test-{}", uuid::Uuid::new_v4()));
+        mgr.set_blobs(crate::blobs::BlobsService::open_mem(), voice_dir.clone());
+
+        let peer_a = iroh::SecretKey::generate().public().to_string();
+        let peer_b = iroh::SecretKey::generate().public().to_string();
+        trust_peer(&mgr, &peer_a);
+        trust_peer(&mgr, &peer_b);
+
+        use base64::Engine as _;
+        let b64_a = base64::engine::general_purpose::STANDARD.encode(b"voice-from-a");
+        let b64_b = base64::engine::general_purpose::STANDARD.encode(b"voice-from-b");
+
+        let msg_a = DmMessage::VoiceNote {
+            id: "same-voice-id".into(),
+            hash: "not-a-valid-hash".into(),
+            mime: "audio/ogg".into(),
+            size: 12,
+            duration_ms: 1000,
+            timestamp: 1,
+            data_base64: Some(b64_a),
+        };
+        let msg_b = DmMessage::VoiceNote {
+            id: "same-voice-id".into(),
+            hash: String::new(),
+            mime: "audio/ogg".into(),
+            size: 12,
+            duration_ms: 1000,
+            timestamp: 2,
+            data_base64: Some(b64_b),
+        };
+
+        handle_dm_frame_payload(&mgr, &serde_json::to_vec(&msg_a).unwrap(), &peer_a).await;
+        handle_dm_frame_payload(&mgr, &serde_json::to_vec(&msg_b).unwrap(), &peer_b).await;
+
+        // Verify DmReceived events have data_base64 stripped and invalid hash dropped.
+        let mut received_events = 0;
+        let mut saved_paths = HashMap::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while saved_paths.len() < 2 && tokio::time::Instant::now() < deadline {
+            if let Ok(Ok(evt)) = tokio::time::timeout(Duration::from_secs(1), rx.recv()).await {
+                match evt {
+                    Event::DmReceived {
+                        message: DmMessage::VoiceNote { data_base64, .. },
+                        stored,
+                        ..
+                    } => {
+                        assert!(data_base64.is_none(), "data_base64 must be stripped from DmReceived");
+                        assert!(stored.unwrap().file_hash.is_none(), "invalid hash must not be stored");
+                        received_events += 1;
+                    }
+                    Event::DmFileSaved {
+                        peer_id,
+                        local_path,
+                        ..
+                    } => {
+                        saved_paths.insert(peer_id, local_path);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(received_events, 2);
+        assert_eq!(saved_paths.len(), 2);
+        assert_ne!(saved_paths[&peer_a], saved_paths[&peer_b]);
+        assert_eq!(std::fs::read(&saved_paths[&peer_a]).unwrap(), b"voice-from-a");
+        assert_eq!(std::fs::read(&saved_paths[&peer_b]).unwrap(), b"voice-from-b");
+        let _ = std::fs::remove_dir_all(voice_dir);
     }
 }

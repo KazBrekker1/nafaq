@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { computed, ref, watch } from "vue";
 import { androidAlertBridge, androidBridge } from "~/utils/androidBridge";
 import { useContacts } from "./useContacts";
-import { useNodeRuntime, type RelayStatus } from "./useNodeRuntime";
+import { onIdentityChanged, useNodeRuntime, type RelayStatus } from "./useNodeRuntime";
 import { useSettings } from "./useSettings";
 
 export type CallState = "idle" | "creating" | "waiting" | "ringing" | "joining" | "connected";
@@ -45,13 +45,44 @@ const joinedTicket = ref<string | null>(null);
 
 let ringingTimer: ReturnType<typeof setTimeout> | null = null;
 let answerTimer: ReturnType<typeof setTimeout> | null = null;
+let joinTimer: ReturnType<typeof setTimeout> | null = null;
 let initialized = false;
 let pinnedNameRequested = false;
 let callUnlisteners: Array<() => void> = [];
 
+// Call history tracking for the current 1:1 call.
+let callHistoryPeerId: string | null = null;
+let callHistoryDirection: "in" | "out" = "out";
+let callHistoryVideo = true;
+let callConnectedAt: number | null = null;
+let callEndedAt: number | null = null;
+// Monotonic token guarding async joinCall()/createCall() calls against
+// concurrent terminateCall()/declineInvite() or newer attempts.
+let callAttemptToken = 0;
+
 // Shared by the caller's no-answer timeout and the callee's auto-decline, so
 // neither side gives up while the other is still ringing.
 export const RING_TIMEOUT_MS = 30_000;
+export const JOIN_TIMEOUT_MS = 25_000;
+
+function recordCallEvent(params: {
+  peerId: string;
+  direction: "in" | "out";
+  status: "answered" | "missed" | "declined" | "cancelled";
+  video?: boolean;
+  durationSecs?: number;
+}) {
+  invoke("record_call_event", {
+    peerId: params.peerId,
+    direction: params.direction,
+    status: params.status,
+    video: params.video ?? true,
+    durationSecs: params.durationSecs ?? 0,
+    timestamp: Date.now(),
+  }).catch((e) => {
+    console.warn("[call] record_call_event failed:", e);
+  });
+}
 
 // A fresh object per event so app.vue's toast watcher fires even for
 // repeated misses from the same caller; the toast owns its own dismissal.
@@ -77,6 +108,12 @@ async function loadPinnedName() {
   }
 }
 
+const offIdentityChanged = onIdentityChanged(async () => {
+  displayName.value = "";
+  namePinned.value = null;
+  await loadPinnedName();
+});
+
 function relayUnavailableMessage(relayStatus: RelayStatus) {
   if (relayStatus === "degraded") {
     return "Relay is degraded. New call tickets are unavailable until the relay recovers.";
@@ -95,20 +132,37 @@ function clearAnswerTimer() {
   if (answerTimer) { clearTimeout(answerTimer); answerTimer = null; }
 }
 
+function clearJoinTimer() {
+  if (joinTimer) { clearTimeout(joinTimer); joinTimer = null; }
+}
+
 // Module-level (not inside useCall()) so both the composable's returned API
 // and the module-scope event listeners below can call these directly.
 
 async function joinCall(t: string) {
+  const attempt = ++callAttemptToken;
   error.value = null;
   state.value = "joining";
   ticket.value = t;
   callConnectionProgress.value = "connecting";
+  clearJoinTimer();
+  joinTimer = setTimeout(() => {
+    joinTimer = null;
+    if (attempt === callAttemptToken && state.value === "joining") {
+      error.value = "Connection timed out. Could not reach peer.";
+      void terminateCall({ navigate: false });
+    }
+  }, JOIN_TIMEOUT_MS);
   try {
     callConnectionProgress.value = "securing";
     await invoke("join_call", { ticket: t });
+    if (attempt !== callAttemptToken) return;
     joinedTicket.value = t;
-    callConnectionProgress.value = "connected";
+    // Note: keep joinTimer running until `peer-connected` actually moves
+    // state to "connected", so a silently hung dial never strands the lobby.
   } catch (e) {
+    if (attempt !== callAttemptToken) return;
+    clearJoinTimer();
     error.value = `Failed to join: ${e}`;
     state.value = "idle";
     callConnectionProgress.value = "idle";
@@ -117,13 +171,18 @@ async function joinCall(t: string) {
 
 // Called by the DM page once it has actually sent the CallInvite DM, so we
 // know who we're waiting on and can time out the ring if they never answer.
-function startWaitingForAnswer(targetPeerId: string) {
+function startWaitingForAnswer(targetPeerId: string, opts: { video?: boolean } = {}) {
   invitedPeerId.value = targetPeerId;
+  callHistoryPeerId = targetPeerId;
+  callHistoryDirection = "out";
+  callHistoryVideo = opts.video !== false;
+  callConnectedAt = null;
+  callEndedAt = null;
   clearAnswerTimer();
   answerTimer = setTimeout(() => {
     if (state.value === "waiting" && invitedPeerId.value === targetPeerId) {
       error.value = "No answer.";
-      void cancelPendingCall();
+      void cancelPendingCall({ status: "missed" });
     }
   }, RING_TIMEOUT_MS);
 }
@@ -139,10 +198,15 @@ function startWaitingForAnswer(targetPeerId: string) {
 async function cancelPendingCall({
   notifyPeer = true,
   navigate = true,
-}: { notifyPeer?: boolean; navigate?: boolean } = {}) {
+  status = "cancelled",
+}: { notifyPeer?: boolean; navigate?: boolean; status?: "cancelled" | "declined" | "missed" } = {}) {
   clearAnswerTimer();
   const target = invitedPeerId.value;
   invitedPeerId.value = null;
+  if (target) {
+    recordCallEvent({ peerId: target, direction: "out", status, video: callHistoryVideo, durationSecs: 0 });
+    callHistoryPeerId = null;
+  }
   if (notifyPeer && target) {
     try {
       await invoke("cancel_call", { peerId: target });
@@ -158,10 +222,25 @@ async function cancelPendingCall({
 // fallback) — those callers pass navigate: false since they're already
 // handling (or not needing) the redirect themselves.
 async function terminateCall({ navigate = true }: { navigate?: boolean } = {}) {
+  // Invalidate any in-flight createCall()/joinCall() and snapshot+clear
+  // teardown/history state upfront so overlapping calls cannot emit duplicate
+  // end_call IPCs or duplicate call history rows.
+  callAttemptToken += 1;
+  const peersToEnd = [...peers.value];
+  const historyPeerId = callHistoryPeerId;
+  const historyDirection = callHistoryDirection;
+  const historyVideo = callHistoryVideo;
+  const connectedAt = callConnectedAt;
+  const endedAt = callEndedAt;
+  peers.value = [];
+  callHistoryPeerId = null;
+  callConnectedAt = null;
+  callEndedAt = null;
+
   try {
     // Per-peer: one failed end_call must not leave the remaining peers'
     // backend sessions orphaned.
-    for (const p of peers.value) {
+    for (const p of peersToEnd) {
       await invoke("end_call", { peerId: p }).catch((e) => {
         console.warn(`[call] end_call failed for ${p}:`, e);
       });
@@ -174,14 +253,24 @@ async function terminateCall({ navigate = true }: { navigate?: boolean } = {}) {
   } catch (e) {
     console.warn("[call] end_call cleanup failed:", e);
   }
+  if (connectedAt !== null && historyPeerId) {
+    const durationSecs = Math.max(0, Math.round(((endedAt ?? Date.now()) - connectedAt) / 1000));
+    recordCallEvent({
+      peerId: historyPeerId,
+      direction: historyDirection,
+      status: "answered",
+      video: historyVideo,
+      durationSecs,
+    });
+  }
   useMedia().stopPreview();
   clearRingingTimer();
   clearAnswerTimer();
+  clearJoinTimer();
   invitedPeerId.value = null;
   joinedTicket.value = null;
   state.value = "idle";
   peerId.value = null;
-  peers.value = [];
   peerNames.value = {};
   peerMuted.value = {};
   peerVideoOff.value = {};
@@ -205,16 +294,25 @@ async function endCall({ navigate = true }: { navigate?: boolean } = {}) {
   await terminateCall({ navigate });
 }
 
-async function acceptInvite() {
+async function acceptInvite(opts: { video?: boolean } = {}) {
   if (!incomingInvite.value) return;
   clearRingingTimer();
   const t = incomingInvite.value.ticket;
+  const callerPeerId = incomingInvite.value.peerId;
   incomingInvite.value = null;
+  callHistoryPeerId = callerPeerId;
+  callHistoryDirection = "in";
+  callHistoryVideo = opts.video !== false;
+  callConnectedAt = null;
+  callEndedAt = null;
+  if (opts.video === false) {
+    useMedia().setVideoMuted?.(true);
+  }
   // "joining" must be set before /call mounts: its onMounted redirects to /
   // while the state is still "ringing".
   state.value = "joining";
   ticket.value = t;
-  navigateTo("/call");
+  navigateTo(opts.video === false ? "/call?audio=1" : "/call");
   await joinCall(t);
 }
 
@@ -252,6 +350,7 @@ async function inviteToCall(targetPeerId: string): Promise<void> {
 
 async function declineInvite() {
   if (!incomingInvite.value) return;
+  callAttemptToken += 1;
   clearRingingTimer();
   const callerPeerId = incomingInvite.value.peerId;
   state.value = "idle";
@@ -259,6 +358,7 @@ async function declineInvite() {
   peerId.value = null;
   incomingInvite.value = null;
   callConnectionProgress.value = "idle";
+  recordCallEvent({ peerId: callerPeerId, direction: "in", status: "declined", video: true, durationSecs: 0 });
   try {
     await invoke("send_call_decline", { peerId: callerPeerId });
   } catch (e) {
@@ -297,9 +397,11 @@ export function useCall() {
   }
 
   async function createCall(): Promise<string | null> {
+    const attempt = ++callAttemptToken;
     error.value = null;
     state.value = "creating";
     await nodeRuntime.init();
+    if (attempt !== callAttemptToken) return null;
 
     if (!nodeId.value) {
       error.value = "Node identity is still loading. Try again in a moment.";
@@ -317,6 +419,7 @@ export function useCall() {
       // Always go through create_call even when a ticket is already cached:
       // it's what opens the backend's inbound call gate for this session.
       const t = await invoke<string>("create_call");
+      if (attempt !== callAttemptToken) return null;
       if (!t) {
         throw new Error("ticket unavailable");
       }
@@ -326,6 +429,7 @@ export function useCall() {
       state.value = "waiting";
       return t;
     } catch (e) {
+      if (attempt !== callAttemptToken) return null;
       error.value = `Failed to create call ticket: ${e}`;
       state.value = "idle";
       return null;
@@ -402,10 +506,16 @@ async function initCallListeners() {
       }
 
       clearAnswerTimer();
+      clearJoinTimer();
       invitedPeerId.value = null;
       if (!peers.value.includes(pid)) {
         peers.value.push(pid);
       }
+      if (callConnectedAt === null) {
+        callConnectedAt = Date.now();
+        if (!callHistoryPeerId) callHistoryPeerId = pid;
+      }
+      callEndedAt = null;
       allPeersLeft.value = false;
       peerId.value = pid;
       state.value = "connected";
@@ -440,6 +550,7 @@ async function initCallListeners() {
       if (idx < 0) return;
       const peerName = peerNames.value[pid] || useContacts().displayName(pid) || "Peer";
       peers.value.splice(idx, 1);
+      peerId.value = peers.value[0] ?? null;
       if (pid in peerNames.value) {
         const { [pid]: _n, ...restNames } = peerNames.value;
         peerNames.value = restNames;
@@ -457,6 +568,7 @@ async function initCallListeners() {
 
       if (peers.value.length === 0 && state.value === "connected") {
         allPeersLeft.value = true;
+        if (callEndedAt === null) callEndedAt = Date.now();
       }
     }));
 
@@ -479,6 +591,8 @@ async function initCallListeners() {
       const pid = typeof data === "string" ? data : data?.peer_id;
       const inviteTicket = data?.ticket;
       if (!pid || !inviteTicket) return;
+      // Ignore blocked peers completely: never ring or surface incomingInvite.
+      if (useContacts().isBlocked(pid)) return;
 
       if (state.value === "idle") {
         // Show incoming call banner
@@ -487,10 +601,8 @@ async function initCallListeners() {
         peerId.value = pid;
         incomingInvite.value = { peerId: pid, ticket: inviteTicket };
         // Android only; desktop alerts come from the Rust backend.
-        if (!useContacts().isBlocked(pid)) {
-          androidAlertBridge(useSettings().settings.value.notificationsEnabled)
-            ?.notifyIncomingCall(callerName(pid), pid);
-        }
+        androidAlertBridge(useSettings().settings.value.notificationsEnabled)
+          ?.notifyIncomingCall(callerName(pid), pid);
         clearRingingTimer();
         ringingTimer = setTimeout(() => {
           if (state.value === "ringing") {
@@ -500,6 +612,7 @@ async function initCallListeners() {
             peerId.value = null;
             incomingInvite.value = null;
             showMissedCall(callerName(pid));
+            recordCallEvent({ peerId: pid, direction: "in", status: "missed", video: true, durationSecs: 0 });
             invoke("send_call_decline", { peerId: pid }).catch((e) => {
               console.warn(`[call] failed to send auto-decline to ${pid}:`, e);
             });
@@ -516,6 +629,7 @@ async function initCallListeners() {
           || peers.value.includes(pid);
         if (!partOfThisCall) {
           showMissedCall(callerName(pid));
+          recordCallEvent({ peerId: pid, direction: "in", status: "missed", video: true, durationSecs: 0 });
           invoke("send_call_decline", { peerId: pid }).catch((e) => {
             console.warn(`[call] failed to send busy decline to ${pid}:`, e);
           });
@@ -532,7 +646,7 @@ async function initCallListeners() {
       if (!pid) return;
       if (state.value === "waiting" && invitedPeerId.value === pid) {
         error.value = "Call declined.";
-        void cancelPendingCall({ notifyPeer: false });
+        void cancelPendingCall({ notifyPeer: false, status: "declined" });
       }
     }));
 
@@ -550,6 +664,7 @@ async function initCallListeners() {
         peerId.value = null;
         incomingInvite.value = null;
         showMissedCall(callerName(pid));
+        recordCallEvent({ peerId: pid, direction: "in", status: "missed", video: true, durationSecs: 0 });
       }
     }));
 
@@ -574,6 +689,10 @@ function destroyCallListeners() {
 // second copy that double-fires every call event.
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
+    offIdentityChanged();
+    clearRingingTimer();
+    clearAnswerTimer();
+    clearJoinTimer();
     destroyCallListeners();
     peerMuted.value = {};
     peerVideoOff.value = {};

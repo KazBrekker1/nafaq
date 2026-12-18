@@ -123,6 +123,12 @@ impl NodeRuntime {
             deps.storage.clone(),
         ));
         conn_manager.set_endpoint(endpoint.clone());
+        let voice_notes_dir = deps
+            .blobs_dir
+            .as_ref()
+            .and_then(|d| d.parent().map(|p| p.join("voice_notes")))
+            .unwrap_or_else(|| std::env::temp_dir().join("nafaq-voice-notes"));
+        conn_manager.set_blobs(blobs.clone(), voice_notes_dir);
 
         let gossip = Gossip::builder().spawn(endpoint.clone());
         let presence = Arc::new(PresenceManager::new(
@@ -138,7 +144,7 @@ impl NodeRuntime {
             .accept(node::NAFAQ_ALPN, NafaqProtocol::new(conn_manager.clone()))
             .accept(node::NAFAQ_DM_ALPN, NafaqDmProtocol::new(conn_manager.clone()))
             .accept(iroh_gossip::ALPN, gossip)
-            .accept(iroh_blobs::ALPN, blobs.protocol())
+            .accept(iroh_blobs::ALPN, blobs.authorized_protocol(deps.storage.clone()))
             .spawn();
 
         let mut tasks = Vec::new();

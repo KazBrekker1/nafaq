@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { shouldStayForeground, type Os } from "./androidBridge";
+import { parsePendingNotificationTap, shouldStayForeground } from "./androidBridge";
+import type { Os } from "./platform";
 
 vi.mock("@tauri-apps/plugin-os", () => ({ platform: () => "macos" }));
 
@@ -29,5 +30,15 @@ describe("shouldStayForeground", () => {
   it("always backgrounds on iOS and unknown platforms", () => {
     expect(stay("ios", { runInBackground: true, androidServiceRunning: true })).toBe(false);
     expect(stay(null, { runInBackground: true })).toBe(false);
+  });
+});
+
+describe("parsePendingNotificationTap", () => {
+  it("parses valid payloads and rejects invalid ones", () => {
+    expect(parsePendingNotificationTap('{"peerId":"abc","kind":"dm"}')).toEqual({ peerId: "abc", kind: "dm" });
+    expect(parsePendingNotificationTap('{"peerId":"abc","kind":"call"}')).toEqual({ peerId: "abc", kind: "call" });
+    expect(parsePendingNotificationTap('{"peerId":"abc","kind":"other"}')).toBeNull();
+    expect(parsePendingNotificationTap("not-json")).toBeNull();
+    expect(parsePendingNotificationTap(null)).toBeNull();
   });
 });

@@ -55,6 +55,21 @@ describe("useAppUpdate (desktop)", () => {
     expect(updater.updatePlatform.value).toBe("web");
     expect(updater.status.value).toBe("unsupported");
     expect(tauriMocks.check).not.toHaveBeenCalled();
+
+    // PWA mode reports "web" even when Tauri internals are shimmed
+    tauriMocks.isTauri.mockReturnValue(true);
+    tauriMocks.platform.mockReturnValue("web" as never);
+    (window as unknown as { __NAFAQ_PWA__?: boolean }).__NAFAQ_PWA__ = true;
+    try {
+      ({ useAppUpdate } = await freshUpdater());
+      updater = useAppUpdate();
+      await updater.checkForUpdate();
+      expect(updater.updatePlatform.value).toBe("web");
+      expect(updater.status.value).toBe("unsupported");
+      expect(tauriMocks.check).not.toHaveBeenCalled();
+    } finally {
+      delete (window as unknown as { __NAFAQ_PWA__?: boolean }).__NAFAQ_PWA__;
+    }
   });
 
   it("stores available update metadata", async () => {

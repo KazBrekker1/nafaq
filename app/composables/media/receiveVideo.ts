@@ -8,6 +8,16 @@ import {
   type PeerMediaState,
   type PendingVideoFrame,
 } from "./shared";
+import {
+  closeScheduledFrames,
+  computeSyncDelayMs,
+  DECODER_CODEC,
+  MAX_DECODE_QUEUE,
+  pushScheduledFrame,
+  takeLatestDueFrame,
+  wallMs,
+  type ScheduledFrame,
+} from "./videoSync";
 import type { VideoWorkerEvent, VideoWorkerRequest } from "./videoWorkerProtocol";
 
 // Remote video: raw H.264 decoded in the WebView (WebCodecs) where supported,
@@ -16,9 +26,6 @@ import type { VideoWorkerEvent, VideoWorkerRequest } from "./videoWorkerProtocol
 // that decodes, syncs and draws off the main thread; this module keeps the
 // keyframe / error-storm / fallback policy for both paths.
 
-// Constrained Baseline, level 3.1: covers openh264's output and the Android
-// WebView encoder (which declares 3.1).
-const DECODER_CODEC = "avc1.42E01F";
 // A VideoDecoder global doesn't guarantee H.264 support (e.g. Linux WebKitGTK
 // without the codec plugins); probe once and reuse the answer.
 let webCodecsDecodeSupport: Promise<boolean> | null = null;
@@ -26,13 +33,6 @@ let webCodecsDecodeSupport: Promise<boolean> | null = null;
 // session: every new call goes straight to JPEG instead of sitting through
 // another 10–20 s of black video while the error storms repeat.
 let webCodecsDisabled = false;
-/** Drop deltas once this many chunks are waiting in a decoder. */
-const MAX_DECODE_QUEUE = 3;
-// A/V sync: a decoded frame this far ahead of the peer's audio playout waits
-// (bounded); outside the window it's drawn immediately.
-const SYNC_MIN_AHEAD_US = 35_000;
-const SYNC_MAX_AHEAD_US = 400_000;
-const MAX_SCHEDULED_FRAMES = 6;
 const WORKER_PROBE_TIMEOUT_MS = 2000;
 
 // ── Decode worker ───────────────────────────────────────────────────
@@ -53,10 +53,6 @@ let nextCanvasId = 1;
 const canvasRegistry = typeof FinalizationRegistry === "undefined"
   ? null
   : new FinalizationRegistry<number>((canvasId) => postToWorker({ type: "release", canvasId }));
-
-function wallMs() {
-  return performance.timeOrigin + performance.now();
-}
 
 function postToWorker(message: VideoWorkerRequest, transfer: Transferable[] = []) {
   videoWorker?.postMessage(message, transfer);
@@ -271,11 +267,6 @@ function getOrCreateVideoDecoder(peerId: string, canvas: HTMLCanvasElement): Vid
 
 // ── Presentation (A/V sync) ─────────────────────────────────────────
 
-interface ScheduledFrame {
-  frame: VideoFrame;
-  dueAt: number;
-}
-
 interface PeerFrameQueue {
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
@@ -299,17 +290,14 @@ function drawFrame(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, fra
 
 /** How long (ms) to hold a frame so it lines up with the peer's audio. */
 function syncDelayMs(peerId: string, tsUs: number): number {
-  const playoutUs = getPeerAudioPlayoutUs(peerId);
-  if (playoutUs === null) return 0;
-  const aheadUs = tsUs - playoutUs;
-  return aheadUs > SYNC_MIN_AHEAD_US && aheadUs < SYNC_MAX_AHEAD_US ? aheadUs / 1000 : 0;
+  return computeSyncDelayMs(tsUs, getPeerAudioPlayoutUs(peerId));
 }
 
 function clearScheduledFrames(peerId: string) {
   const queue = scheduledFrames.get(peerId);
   if (!queue) return;
   if (queue.timer !== null) clearTimeout(queue.timer);
-  for (const { frame } of queue.frames) frame.close();
+  closeScheduledFrames(queue.frames);
   scheduledFrames.delete(peerId);
 }
 
@@ -331,18 +319,8 @@ function armFrameTimer(peerId: string, queue: PeerFrameQueue) {
 // closed immediately (never leak GPU memory), later ones keep waiting.
 function flushDueFrames(peerId: string, queue: PeerFrameQueue) {
   if (scheduledFrames.get(peerId) !== queue) return;
-  const now = performance.now() + 2;
-  let due = -1;
-  for (let i = 0; i < queue.frames.length; i++) {
-    if (queue.frames[i]!.dueAt <= now) due = i;
-    else break;
-  }
-  if (due >= 0) {
-    const ready = queue.frames.splice(0, due + 1);
-    const latest = ready.pop()!;
-    for (const { frame } of ready) frame.close();
-    drawFrame(queue.canvas, queue.ctx, latest.frame);
-  }
+  const latest = takeLatestDueFrame(queue.frames);
+  if (latest) drawFrame(queue.canvas, queue.ctx, latest);
   armFrameTimer(peerId, queue);
 }
 
@@ -363,8 +341,7 @@ function presentFrame(peerId: string, canvas: HTMLCanvasElement, ctx: CanvasRend
     queue = { canvas, ctx, frames: [], timer: null };
     scheduledFrames.set(peerId, queue);
   }
-  queue.frames.push({ frame, dueAt: performance.now() + delayMs });
-  while (queue.frames.length > MAX_SCHEDULED_FRAMES) queue.frames.shift()!.frame.close();
+  pushScheduledFrame(queue.frames, frame, performance.now() + delayMs);
   if (queue.frames.length === 1 || queue.timer === null) armFrameTimer(peerId, queue);
 }
 

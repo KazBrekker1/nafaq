@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ref } from "vue";
 import { truncateNodeId } from "~/utils/format";
 import { onIdentityChanged } from "./useNodeRuntime";
@@ -56,11 +56,16 @@ async function applyMutationResult(result: unknown) {
 
 // A trusted contact announced a relay change: patch it in place.
 let relayListener: Promise<unknown> | null = null;
+let unlistenRelay: UnlistenFn | null = null;
 function listenForRelayUpdates() {
   relayListener ??= listen<ContactRelayUpdatedPayload>("contact-relay-updated", ({ payload }) => {
-    contacts.value = contacts.value.map(c => c.node_id === payload.peer_id
+    revision += 1;
+    const peerLower = payload.peer_id.toLowerCase();
+    contacts.value = contacts.value.map(c => c.node_id.toLowerCase() === peerLower
       ? { ...c, relay_url: payload.relay_url, relay_updated_at: payload.updated_at }
       : c);
+  }).then((unlisten) => {
+    unlistenRelay = unlisten;
   }).catch((e) => {
     console.warn("[contacts] contact-relay-updated listener failed:", e);
     relayListener = null;
@@ -68,7 +73,7 @@ function listenForRelayUpdates() {
 }
 
 // A new identity has its own contact book.
-onIdentityChanged(async () => {
+const offIdentityChanged = onIdentityChanged(async () => {
   contacts.value = [];
   await fetchContacts();
 });
@@ -123,7 +128,8 @@ export function useContacts() {
   }
 
   function find(nodeId: string): Contact | undefined {
-    return contacts.value.find(c => c.node_id === nodeId);
+    const lower = nodeId.toLowerCase();
+    return contacts.value.find(c => c.node_id.toLowerCase() === lower);
   }
 
   // A saved, non-blocked contact.
@@ -151,4 +157,14 @@ export function useContacts() {
     contacts, add, remove, rename, setRelay, setBlocked, starFromCall,
     find, isContact, isBlocked, displayName, refresh: fetchContacts,
   };
+}
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    offIdentityChanged();
+    unlistenRelay?.();
+    unlistenRelay = null;
+    relayListener = null;
+    initialLoad = null;
+  });
 }

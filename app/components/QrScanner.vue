@@ -111,12 +111,12 @@ onBeforeUnmount(stopScanner);
         v-if="error"
         color="error"
         variant="subtle"
-        icon="i-heroicons-exclamation-triangle"
+        icon="i-lucide-triangle-alert"
         :description="error"
       />
       <div v-else class="relative aspect-square w-full overflow-hidden rounded-[5px] border border-seam bg-black">
         <div v-if="!streaming" class="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-black">
-          <UIcon name="i-heroicons-camera" class="text-2xl text-dimmed" />
+          <UIcon name="i-lucide-camera" class="text-2xl text-dimmed" />
           <p class="text-xs text-muted">Opening camera...</p>
         </div>
         <video ref="video" playsinline muted autoplay class="h-full w-full object-cover" />

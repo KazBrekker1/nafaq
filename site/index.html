@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <title>Nafaq: Peer-to-Peer Encrypted Video Calls, No Account Needed</title>
-<meta name="description" content="Nafaq is a free, open-source app for peer-to-peer encrypted video calls, chat and file transfer. No account, no phone number. macOS, Windows, Linux, Android.">
+<meta name="description" content="Nafaq is a free, open-source app for peer-to-peer encrypted video calls, voice notes, group chat and file transfer. No account, no phone number. macOS, Windows, Linux, Android and Web/iOS PWA.">
 <link rel="canonical" href="https://kazbrekker1.github.io/nafaq/">
 <meta name="theme-color" content="#111111">
 <meta name="color-scheme" content="dark">
@@ -20,7 +20,7 @@
 <meta property="og:locale" content="en_US">
 <meta property="og:url" content="https://kazbrekker1.github.io/nafaq/">
 <meta property="og:title" content="Nafaq: peer-to-peer encrypted video calls and chat, no account">
-<meta property="og:description" content="Free, open-source P2P video calls, chat and file transfer over Iroh (QUIC). No accounts, no phone number. macOS, Windows, Linux and Android.">
+<meta property="og:description" content="Free, open-source P2P video calls, voice notes, group chat and file transfer over Iroh (QUIC). No accounts, no phone number. Desktop, Android and Web/iOS PWA.">
 <meta property="og:image" content="https://kazbrekker1.github.io/nafaq/og.png">
 <meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
@@ -28,7 +28,7 @@
 <meta property="og:image:alt" content="Nafaq logo, a violet tunnel mark, beside the text: peer-to-peer encrypted video calls and chat.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Nafaq: peer-to-peer encrypted video calls and chat, no account">
-<meta name="twitter:description" content="Free, open-source P2P video calls, chat and file transfer over Iroh (QUIC). No accounts, no phone number. macOS, Windows, Linux and Android.">
+<meta name="twitter:description" content="Free, open-source P2P video calls, voice notes, group chat and file transfer over Iroh (QUIC). No accounts, no phone number. Desktop, Android and Web/iOS PWA.">
 <meta name="twitter:image" content="https://kazbrekker1.github.io/nafaq/og.png">
 <meta name="twitter:image:alt" content="Nafaq logo, a violet tunnel mark, beside the text: peer-to-peer encrypted video calls and chat.">
 
@@ -42,8 +42,8 @@
   "url": "https://kazbrekker1.github.io/nafaq/",
   "image": "https://kazbrekker1.github.io/nafaq/og.png",
   "applicationCategory": "CommunicationApplication",
-  "operatingSystem": "macOS, Windows, Linux, Android",
-  "softwareVersion": "0.15.0",
+  "operatingSystem": "macOS, Windows, Linux, Android, Web (PWA / iOS Safari)",
+  "softwareVersion": "0.16.0",
   "license": "https://www.gnu.org/licenses/agpl-3.0.html",
   "isAccessibleForFree": true,
   "offers": {
@@ -60,10 +60,12 @@
     "https://kazbrekker1.github.io/nafaq/assets/screenshots/settings.png"
   ],
   "featureList": [
-    "Peer-to-peer end-to-end encrypted video and voice calls",
+    "Peer-to-peer end-to-end encrypted video and audio-only voice calls",
     "Small group calls (full mesh) with the active speaker in HD",
-    "Direct messages that deliver when the contact comes online",
-    "File transfer with progress",
+    "Direct messages and persistent group chats that deliver when contacts come online",
+    "Voice notes, reply quotes, in-chat search and local call history",
+    "File transfer with progress, cancel/resend and offline queueing",
+    "Browser & iOS Safari PWA powered by Iroh WebAssembly (messaging, voice notes and group chats; live audio/video calls require the native apps)",
     "No account, phone number or email",
     "Contacts and messages stored locally on your device",
     "Direct hole-punched connections with an encrypted relay fallback",
@@ -120,7 +122,7 @@
     {
       "@type": "Question",
       "name": "Which platforms does Nafaq support? Is there an iPhone app?",
-      "acceptedAnswer": { "@type": "Answer", "text": "macOS (Apple Silicon and Intel), Windows (x64), Linux (AppImage, .deb and .rpm) and Android. There is no iOS app." }
+      "acceptedAnswer": { "@type": "Answer", "text": "Native apps for macOS (Apple Silicon and Intel), Windows (x64), Linux (AppImage, .deb and .rpm) and Android — plus a Browser / iOS Safari PWA at kazbrekker1.github.io/nafaq/app/ powered by Iroh WebAssembly for messaging, voice notes and group chats (live audio and video calls require the native apps). On iPhone or iPad, open the Web App in Safari and tap Share → Add to Home Screen." }
     },
     {
       "@type": "Question",
@@ -197,8 +199,8 @@
         </p>
         <h1 id="hero-title">Peer-to-peer encrypted video calls and chat, without an&nbsp;account</h1>
         <p class="lede">
-          Nafaq (<span lang="ar" dir="rtl">نفق</span>, Arabic for “tunnel”) is a private video calling and messaging app
-          for desktop and Android. It connects your device to the people you call over an end-to-end encrypted
+          Nafaq (<span lang="ar" dir="rtl">نفق</span>, Arabic for “tunnel”) is a private video calling, voice note and messaging app
+          for desktop, Android and the web (including an iOS Safari PWA for messaging, voice notes and group chats). It connects your device to the people you call over an end-to-end encrypted
           connection. No sign-up, no phone number, no email: your identity is a key made on your device.
         </p>
         <div class="cta">
@@ -206,9 +208,10 @@
             <svg class="ic" width="18" height="18" aria-hidden="true" focusable="false"><use href="#i-download"/></svg>
             <span data-dl-label>Download from GitHub</span>
           </a>
+          <a class="key key--lg" href="./app/" data-pwa-link>Open Web App (PWA)</a>
           <a class="key key--lg" href="#download">All platforms</a>
         </div>
-        <p class="hint" data-dl-hint>macOS, Windows, Linux and Android. No iOS app.</p>
+        <p class="hint" data-dl-hint>macOS, Windows, Linux, Android and Web/iOS PWA.</p>
       </div>
 
       <aside class="module hero__module" aria-label="Spec sheet">
@@ -236,7 +239,7 @@
           <div><dt>Path</dt><dd>Direct, relay fallback</dd></div>
           <div><dt>Accounts</dt><dd>None</dd></div>
           <div><dt>Messages</dt><dd>On your device</dd></div>
-          <div><dt>Platforms</dt><dd>macOS · Windows · Linux · Android</dd></div>
+          <div><dt>Platforms</dt><dd>macOS · Windows · Linux · Android · Web/iOS PWA</dd></div>
           <div><dt>License</dt><dd>AGPL-3.0</dd></div>
         </dl>
       </aside>
@@ -354,13 +357,13 @@
           <span class="label">A · Calls</span>
           <h3>Encrypted video and voice calls</h3>
           <ul class="ticks">
-            <li>One-to-one calls and small group calls. In a group, every participant connects directly to every other one (a full mesh).</li>
+            <li>One-to-one calls (audio-only or video) and small group calls. In a group, every participant connects directly to every other one (a full mesh).</li>
             <li>Opus audio and H.264 video, encoded in Rust.</li>
             <li>The person you're watching in sharp HD, everyone else as thumbnails.</li>
             <li>Adaptive quality per person: one weak connection lowers quality only for that person, not the whole call.</li>
-            <li>A data saver mode for metered connections.</li>
-            <li>Echo cancellation and an active speaker highlight.</li>
-            <li>Mute, camera on/off, and flip camera on phones.</li>
+            <li>A data saver mode for metered connections, plus local call history &amp; missed-call events in chat.</li>
+            <li>Echo cancellation, an active speaker highlight, and keyboard shortcuts (M, V, C, F).</li>
+            <li>Mute, camera on/off, audio output picker, and flip camera on phones.</li>
           </ul>
         </div>
         <figure class="shot">
@@ -392,9 +395,10 @@
           <span class="label">B · Chat</span>
           <h3>Messages and file transfer</h3>
           <ul class="ticks">
-            <li>Direct messages that queue while your contact is offline and deliver when they come online.</li>
-            <li>Delivery status and online presence.</li>
-            <li>Send files straight to a contact, with a progress readout.</li>
+            <li>Direct messages and persistent Group DMs that queue while contacts are offline and deliver when they come online.</li>
+            <li>Voice notes with inline playback, reply/quote threads, single-message delete and in-chat search.</li>
+            <li>Delivery status, online presence, clickable links and local call history.</li>
+            <li>Send files straight to a contact, with progress, cancel/resend and offline offer queueing.</li>
             <li>Notifications for messages, files and calls while Nafaq runs in the tray or in the background on Android.</li>
           </ul>
         </div>
@@ -503,7 +507,7 @@
         <li class="cell"><span class="label">Both need Nafaq</span><p>It only talks to other Nafaq installs. There is no bridge to phone numbers or other apps.</p></li>
         <li class="cell"><span class="label">No push server</span><p>Nothing wakes Nafaq once it's fully quit. Keep it in the tray (desktop) or in background mode (Android) to stay reachable.</p></li>
         <li class="cell"><span class="label">Small groups</span><p>Group calls are a mesh, so every person adds upload traffic for everyone. Best for a few people.</p></li>
-        <li class="cell"><span class="label">No iOS, unsigned</span><p>No iPhone app. Installers aren't signed by Apple or Microsoft yet, so expect a warning on first open.</p></li>
+        <li class="cell"><span class="label">Unsigned installers</span><p>Desktop installers aren't signed by Apple or Microsoft yet, so expect a warning on first open. On iOS, use the Web App (PWA) in Safari for messaging, voice notes and group chats (live A/V calls require the native apps).</p></li>
       </ul>
     </div>
   </section>
@@ -515,7 +519,7 @@
       <h2 id="download-title">Download Nafaq</h2>
       <p class="section__lede">
         Every build is on the <a href="https://github.com/KazBrekker1/nafaq/releases/latest">latest GitHub release</a>.
-        Open it and pick the file for your system (<code>&lt;version&gt;</code> is the release number, for example 0.15.0).
+        Open it and pick the file for your system (<code>&lt;version&gt;</code> is the release number, for example 0.16.0).
       </p>
 
       <ul class="dl">
@@ -539,9 +543,9 @@
           <div class="dl__os"><span class="label">Android</span><strong>Phones and tablets</strong><span class="dl__here" hidden>Your system</span></div>
           <div class="dl__files"><code>nafaq-v&lt;version&gt;-universal-release.apk</code></div>
         </li>
-        <li class="dl__row dl__row--off" data-os="ios">
-          <div class="dl__os"><span class="label">iOS</span><strong>iPhone and iPad</strong><span class="dl__here" hidden>Your system</span></div>
-          <div class="dl__files"><span class="dl__note">Not available</span></div>
+        <li class="dl__row" data-os="ios">
+          <div class="dl__os"><span class="label">Web · iOS · iPadOS</span><strong>Browser &amp; Safari PWA</strong><span class="dl__here" hidden>Your system</span></div>
+          <div class="dl__files"><a href="./app/"><code>kazbrekker1.github.io/nafaq/app/</code></a> <span class="dl__note">Add to Home Screen in Safari · messaging, voice notes &amp; group chats (live A/V calls require native apps)</span></div>
         </li>
       </ul>
       <p class="fineprint">
@@ -610,7 +614,7 @@
         </details>
         <details>
           <summary><h3>Which platforms does Nafaq support? Is there an iPhone app?</h3></summary>
-          <p>macOS (Apple Silicon and Intel), Windows (x64), Linux (AppImage, .deb and .rpm) and Android. There is no iOS app.</p>
+          <p>Native apps for macOS (Apple Silicon and Intel), Windows (x64), Linux (AppImage, .deb and .rpm) and Android — plus a <a href="./app/">Browser / iOS Safari PWA</a> powered by Iroh WebAssembly. On iPhone or iPad, open the Web App in Safari and tap <b>Share → Add to Home Screen</b> to install it without the App Store. The Web App supports messaging, voice notes and group chats over encrypted WebSockets through the relay and interoperates directly with desktop and Android installs; live audio and video calls require the native apps.</p>
         </details>
         <details>
           <summary><h3>Will I get messages and calls when Nafaq is closed?</h3></summary>

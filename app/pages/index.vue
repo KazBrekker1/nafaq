@@ -5,7 +5,8 @@ const {
   nodeId, displayName, namePinned, state: callState, error: callError, createCall,
 } = useCall();
 const { irohVersion } = useNodeRuntime();
-const { contacts, displayName: contactDisplayName, isContact } = useContacts();
+const { getShareAddress } = useRelayConfig();
+const { contacts, displayName: contactDisplayName, isContact, isBlocked } = useContacts();
 const { isOnline } = usePresence();
 const { conversationList } = useDM();
 const toast = useToast();
@@ -52,8 +53,14 @@ async function startCall() {
 // ── Identity ─────────────────────────────────────────────
 
 const { copy: copyToClipboard, copied: nodeIdCopied } = useClipboard();
-function copyNodeId() {
-  if (nodeId.value) copyToClipboard(nodeId.value);
+async function copyNodeId() {
+  if (!nodeId.value) return;
+  try {
+    const share = await getShareAddress();
+    await copyToClipboard(share.address || nodeId.value);
+  } catch {
+    await copyToClipboard(nodeId.value);
+  }
 }
 const qrModalOpen = ref(false);
 
@@ -100,15 +107,17 @@ interface RecentItem {
   unread: number;
 }
 
-// Chats only: message requests live on the Messages page.
+// Chats only: message requests live on the Messages page; blocked peers are hidden.
 const recentItems = computed<RecentItem[]>(() => conversationList.value
-  .filter(item => item.lastMessage && (!item.isRequest || isContact(item.peerId)))
+  .filter(item => item.lastMessage && !isBlocked(item.peerId) && (!item.isRequest || isContact(item.peerId)))
   .slice(0, 5)
   .map((item) => {
     const last = item.lastMessage!;
     const preview = last.kind === "text"
       ? (last.content.length > 40 ? last.content.slice(0, 40) + "…" : last.content)
-      : `[File] ${last.fileName ?? "file"}`;
+      : last.kind === "voice"
+        ? "[Voice note]"
+        : `[File] ${last.fileName ?? "file"}`;
     return {
       nodeId: item.peerId,
       name: contactDisplayName(item.peerId),
@@ -285,8 +294,8 @@ const recentItems = computed<RecentItem[]>(() => conversationList.value
                   color="neutral"
                   icon="i-lucide-phone"
                   class="w-auto flex-1"
-                  :aria-label="`Call ${contact.display_name}`"
-                  :to="`/dm/${contact.node_id}?call=1`"
+                  :aria-label="`Voice call ${contact.display_name}`"
+                  :to="`/dm/${contact.node_id}?call=1&audio=1`"
                 />
               </div>
             </li>

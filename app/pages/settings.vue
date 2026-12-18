@@ -8,14 +8,21 @@ const { displayName, nodeId } = useCall();
 const {
   irohVersion, storageBackend, exportIdentityBackup, importIdentityBackup, resetIdentity,
 } = useNodeRuntime();
+const { getShareAddress } = useRelayConfig();
 const { settings, save: saveSettings } = useSettings();
 const toast = useToast();
 
 // ── Node ID ───────────────────────────────────────────────
 const qrModalOpen = ref(false);
 const { copy: copyNodeIdText, copied: nodeIdCopied } = useClipboard();
-function copyNodeId() {
-  if (nodeId.value) copyNodeIdText(nodeId.value);
+async function copyNodeId() {
+  if (!nodeId.value) return;
+  try {
+    const share = await getShareAddress();
+    await copyNodeIdText(share.address || nodeId.value);
+  } catch {
+    await copyNodeIdText(nodeId.value);
+  }
 }
 
 // ── Identity security ─────────────────────────────────────
@@ -210,18 +217,11 @@ interface SelectField {
   apply?: (value: string) => void;
 }
 
-// Choosing an output device needs setSinkId (missing in WebKit/Android
-// WebViews); without it the choice would silently do nothing.
-const canPickSpeaker = typeof window !== "undefined" && (
-  "setSinkId" in (globalThis.AudioContext?.prototype ?? {})
-  || "setSinkId" in (globalThis.HTMLMediaElement?.prototype ?? {})
-);
-
 const deviceFields = computed<SelectField[]>(() => [
   { key: "preferredMic", label: "Microphone", icon: "i-lucide-mic", options: deviceOptions("audioinput", "Microphone"), placeholder: "— Default —", apply: v => media.switchMic(v) },
   { key: "preferredCamera", label: "Camera", icon: "i-lucide-video", options: deviceOptions("videoinput", "Camera"), placeholder: "— Default —", apply: v => media.switchCamera(v) },
-  ...(canPickSpeaker
-    ? [{ key: "preferredSpeaker", label: "Speaker", icon: "i-lucide-volume-2", options: deviceOptions("audiooutput", "Speaker"), placeholder: "— Default —" } satisfies SelectField]
+  ...(media.canPickSpeaker
+    ? [{ key: "preferredSpeaker", label: "Speaker", icon: "i-lucide-volume-2", options: deviceOptions("audiooutput", "Speaker"), placeholder: "— Default —", apply: v => media.switchSpeaker(v) } satisfies SelectField]
     : []),
 ]);
 
@@ -237,11 +237,22 @@ const qualityField: SelectField = {
   ],
 };
 
+const themeOptions: SettingSelectOption[] = [
+  { value: "system", label: "System" },
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+];
+
 async function onSelect(field: SelectField, value: string) {
   if (await save({ [field.key]: value || null } as Partial<AppSettings>)) field.apply?.(value);
 }
 
 onMounted(loadDevices);
+if (typeof navigator !== "undefined" && navigator.mediaDevices) {
+  useEventListener(navigator.mediaDevices, "devicechange", () => {
+    void loadDevices();
+  });
+}
 
 // ── Background ────────────────────────────────────────────
 const os = currentOs();
@@ -274,10 +285,12 @@ async function onBackgroundToggle(key: BackgroundKey, value: boolean) {
     }
     if (!value) android.stopBackgroundService();
   }
+  if (key === "notificationsEnabled" && value) {
+    android?.requestNotificationPermission?.();
+  }
   const saved = await save({ [key]: value } as Partial<AppSettings>);
-  if (!saved) {
-    if (key === "runInBackground" && android && value) android.stopBackgroundService();
-    toast.add({ title: "Couldn't update setting", color: "error" });
+  if (!saved && key === "runInBackground" && android && value) {
+    android.stopBackgroundService();
   }
 }
 
@@ -486,10 +499,49 @@ const MODULE = "md:overflow-hidden md:rounded-[6px] md:border md:border-seam md:
           </div>
         </PanelSection>
 
-        <!-- ── 05 BACKGROUND ── -->
+        <!-- ── 05 APPEARANCE & SOUND ── -->
+        <PanelSection :index="5" label="Appearance & Sound" class="pt-5" :class="MODULE" header-class="px-4 mb-1">
+          <div class="divide-y divide-seam-soft border-b border-seam-soft md:border-b-0">
+            <div class="px-4 pt-2 pb-3.5">
+              <p id="theme-label" class="label mb-2">Theme</p>
+              <UToggleGroup
+                :model-value="settings.theme"
+                :items="themeOptions"
+                color="neutral"
+                variant="subtle"
+                active-color="primary"
+                active-variant="subtle"
+                size="sm"
+                aria-labelledby="theme-label"
+                class="flex w-full"
+                :ui="{ item: 'h-[38px] flex-1 justify-center rounded-md data-[state=on]:translate-y-px data-[state=on]:bg-well data-[state=on]:shadow-(--nf-key-pressed)' }"
+                @update:model-value="(value) => typeof value === 'string' && value && save({ theme: value as AppSettings['theme'] })"
+              >
+                <template #leading="{ pressed }">
+                  <StatusLed v-if="pressed" color="primary" size="sm" />
+                </template>
+              </UToggleGroup>
+            </div>
+
+            <div class="flex items-center justify-between gap-4 px-4 py-3.5">
+              <div>
+                <p id="sound-effects-label" class="label mb-1">Sound effects</p>
+                <p class="text-[12px] text-muted">Chimes for incoming calls, joins, leaves and messages</p>
+              </div>
+              <USwitch
+                :model-value="settings.soundEffectsEnabled"
+                aria-labelledby="sound-effects-label"
+                class="shrink-0"
+                @update:model-value="(val) => save({ soundEffectsEnabled: val })"
+              />
+            </div>
+          </div>
+        </PanelSection>
+
+        <!-- ── 06 BACKGROUND ── -->
         <PanelSection
           v-if="backgroundToggles.length || os === 'ios'"
-          :index="5"
+          :index="6"
           :label="isDesktop ? 'Background & Tray' : 'Background'"
           class="pt-5"
           :class="MODULE"
@@ -541,8 +593,8 @@ const MODULE = "md:overflow-hidden md:rounded-[6px] md:border md:border-seam md:
           </div>
         </PanelSection>
 
-        <!-- ── 06 ABOUT ── -->
-        <PanelSection :index="6" label="About" class="pt-5" :class="MODULE" header-class="px-4 mb-1">
+        <!-- ── 07 ABOUT ── -->
+        <PanelSection :index="7" label="About" class="pt-5" :class="MODULE" header-class="px-4 mb-1">
           <div class="divide-y divide-seam-soft border-b border-seam-soft md:border-b-0">
             <div class="flex items-center justify-between gap-3 px-4 py-3">
               <p class="label">Version</p>

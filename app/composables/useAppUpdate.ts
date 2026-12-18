@@ -1,8 +1,8 @@
-import { isTauri } from "@tauri-apps/api/core";
-import { platform } from "@tauri-apps/plugin-os";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { computed, readonly, ref } from "vue";
+import { androidBridge } from "~/utils/androidBridge";
+import { currentOs, isDesktopOs, isPwaMode, isTauriRuntime } from "~/utils/platform";
 
 const REPO = "KazBrekker1/nafaq";
 const LATEST_RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
@@ -39,7 +39,6 @@ interface AndroidApkCallbacks {
 }
 
 type UpdateWindow = Window & {
-  __NAFAQ_ANDROID__?: { installApk?: (url: string, callbackId: string) => void };
   __NAFAQ_ANDROID_APK__?: AndroidApkCallbacks;
 };
 
@@ -172,11 +171,12 @@ export function formatReleaseNotes(body: string | null | undefined): string | nu
 }
 
 function detectPlatform(): UpdatePlatform {
-  if (typeof window === "undefined" || !isTauri()) return "web";
-  const os = platform();
+  if (typeof window === "undefined" || isPwaMode() || !isTauriRuntime()) return "web";
+  const os = currentOs();
   if (os === "android") return "android";
   if (os === "ios") return "ios";
-  return "desktop";
+  if (isDesktopOs(os)) return "desktop";
+  return "web";
 }
 
 // The OS never changes at runtime, so this is resolved once on first use.
@@ -350,17 +350,20 @@ function checkForUpdateOnce(): Promise<void> {
  * foreground after that long (Android resumes, the desktop window reopens). Idempotent.
  */
 let scheduled = false;
+let recheckTimer: ReturnType<typeof setInterval> | null = null;
+let visibilityHandler: (() => void) | null = null;
 function startUpdateChecks(): void {
   if (scheduled || typeof window === "undefined") return;
   scheduled = true;
   void checkForUpdateOnce();
   const due = () => !lastCheckedAt.value || Date.now() - lastCheckedAt.value >= RECHECK_MS;
-  setInterval(() => {
+  recheckTimer = setInterval(() => {
     if (due()) void startCheck(true);
   }, 30 * 60 * 1000);
-  document.addEventListener("visibilitychange", () => {
+  visibilityHandler = () => {
     if (document.visibilityState === "visible" && due()) void startCheck(true);
-  });
+  };
+  document.addEventListener("visibilitychange", visibilityHandler);
 }
 
 /**
@@ -404,8 +407,8 @@ function ensureApkCallbacks(win: UpdateWindow) {
 /** Resolves once the system installer is on screen; progress lands in downloadedBytes/totalBytes. */
 function installApk(url: string): Promise<void> {
   const win = window as UpdateWindow;
-  const bridge = win.__NAFAQ_ANDROID__;
-  if (typeof bridge?.installApk !== "function") {
+  const install = androidBridge()?.installApk;
+  if (typeof install !== "function") {
     return Promise.reject(new Error("This version of the app can't install updates. Download the latest APK from GitHub."));
   }
   ensureApkCallbacks(win);
@@ -413,7 +416,7 @@ function installApk(url: string): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     apkRequests.set(callbackId, { resolve, reject });
     try {
-      bridge.installApk!(url, callbackId);
+      install.call(androidBridge(), url, callbackId);
     } catch (error) {
       apkRequests.delete(callbackId);
       reject(error instanceof Error ? error : new Error(String(error)));
@@ -520,4 +523,18 @@ export function useAppUpdate() {
     downloadAndInstall,
     formatReleaseNotes,
   };
+}
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    if (recheckTimer !== null) {
+      clearInterval(recheckTimer);
+      recheckTimer = null;
+    }
+    if (visibilityHandler) {
+      document.removeEventListener("visibilitychange", visibilityHandler);
+      visibilityHandler = null;
+    }
+    scheduled = false;
+  });
 }

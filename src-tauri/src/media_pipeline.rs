@@ -270,9 +270,9 @@ pub fn spawn_audio_forwarder(ctx: MediaContext, audio_tx: broadcast::Sender<Audi
         let mut mixer = AudioMixer::default();
         let mut last_prune = Instant::now();
         let mut flush_tick = tokio::time::interval(Duration::from_millis(AUDIO_FRAME_MS));
-        // Every tick plays exactly one 20 ms frame: catch up after a stall
-        // instead of skipping, so playback keeps pace with arrival.
-        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
+        // Skip missed ticks (e.g. after OS sleep) so we don't fire thousands
+        // of catch-up frames in a burst.
+        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mix_epoch = flush_tick.tick().await;
         loop {
             tokio::select! {

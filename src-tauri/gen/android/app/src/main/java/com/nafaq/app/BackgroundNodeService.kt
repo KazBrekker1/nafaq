@@ -23,19 +23,22 @@ class BackgroundNodeService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    if (intent?.action == ACTION_STOP) {
+    if (intent == null || intent.action != ACTION_START) {
+      // ACTION_STOP, or a null intent if Android restarts the service after killing the
+      // process (when the WebView / Rust Iroh node is no longer running): never show a
+      // zombie "reachable" notification.
       isRunning = false
       stopForegroundCompat()
       stopSelf()
       return START_NOT_STICKY
     }
-    // ACTION_START, or a null intent when Android restarts the sticky service.
     if (!enterForeground()) {
+      isRunning = false
       stopSelf()
       return START_NOT_STICKY
     }
     isRunning = true
-    return START_STICKY
+    return START_NOT_STICKY
   }
 
   override fun onDestroy() {
@@ -119,6 +122,6 @@ class BackgroundNodeService : Service() {
 
     @Volatile
     var isRunning: Boolean = false
-      private set
+      internal set
   }
 }

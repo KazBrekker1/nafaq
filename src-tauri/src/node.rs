@@ -10,11 +10,11 @@ use std::time::Duration;
 /// v2: one QUIC uni-stream per video frame (see video_transport.rs).
 /// v3: every connection starts with a mandatory `CallAuth` frame proving
 /// possession of the call's room secret (see call_auth.rs).
-pub const NAFAQ_ALPN: &[u8] = b"nafaq/call/3";
+pub const NAFAQ_ALPN: &[u8] = nafaq_protocol::NAFAQ_CALL_ALPN;
 /// Iroh minor version this build links against (Cargo.toml `iroh`).
 pub const IROH_VERSION: &str = "1.6";
-pub const NAFAQ_DM_ALPN: &[u8] = b"nafaq/dm/1";
-pub const RELAY_URL: &str = "https://iroh-relay.sanad.ink";
+pub use nafaq_protocol::NAFAQ_DM_ALPN;
+pub const RELAY_URL: &str = nafaq_protocol::DEFAULT_RELAY_URL;
 pub static RELAY_URL_PARSED: LazyLock<RelayUrl> =
     LazyLock::new(|| RELAY_URL.parse().expect("invalid relay URL"));
 const TICKET_ONLINE_TIMEOUT: Duration = Duration::from_secs(20);

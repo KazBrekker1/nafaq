@@ -1,7 +1,7 @@
 name: Pages
 
-# Deploys the static landing page in site/ to GitHub Pages
-# (https://kazbrekker1.github.io/nafaq/). No build step: site/ is uploaded as-is.
+# Deploys both the static landing page (site/) at https://kazbrekker1.github.io/nafaq/
+# and the live Browser/iOS PWA at https://kazbrekker1.github.io/nafaq/app/.
 # Requires Settings → Pages → Source: "GitHub Actions".
 
 on:
@@ -10,6 +10,13 @@ on:
       - main
     paths:
       - "site/**"
+      - "app/**"
+      - "public/**"
+      - "crates/**"
+      - "scripts/build-wasm.sh"
+      - "nuxt.config.ts"
+      - "package.json"
+      - "bun.lock"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -24,19 +31,71 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install clang for ring wasm32 compilation
+        run: sudo apt-get update && sudo apt-get install -y clang
+
+      - name: Setup Rust (wasm32-unknown-unknown)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo (nafaq-wasm)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            crates/nafaq-wasm/target/
+          key: ${{ runner.os }}-nafaq-wasm-${{ hashFiles('crates/nafaq-wasm/Cargo.lock') }}
+
+      - name: Install wasm-bindgen-cli matching Cargo.lock
+        run: |
+          WB_VERSION=$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/"/, "", $3); print $3; exit}' crates/nafaq-wasm/Cargo.lock)
+          if ! command -v wasm-bindgen >/dev/null 2>&1 || [ "$(wasm-bindgen --version | awk '{print $2}')" != "$WB_VERSION" ]; then
+            cargo install --locked wasm-bindgen-cli --version "$WB_VERSION"
+          fi
+
+      - name: Build nafaq-wasm WebAssembly module
+        run: ./scripts/build-wasm.sh
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Generate Nuxt static PWA for /nafaq/app/
+        env:
+          NUXT_APP_BASE_URL: /nafaq/app/
+        run: bun run generate
+
+      - name: Assemble combined Pages output (_site + _site/app)
+        run: |
+          rm -rf _site
+          mkdir -p _site/app
+          cp -r site/. _site/
+          cp -r .output/public/. _site/app/
+          touch _site/.nojekyll
 
       - uses: actions/configure-pages@v5
 
       - uses: actions/upload-pages-artifact@v4
         with:
-          path: site
+          path: _site
 
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - id: deployment
         uses: actions/deploy-pages@v4
